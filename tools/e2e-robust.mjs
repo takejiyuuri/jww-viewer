@@ -211,16 +211,78 @@ for (const s of SCREENS) {
       { ...s, same, last });
   }
 
-  // 同じ部品を何度も配置する入れ子（数 KB）：打ち切って表示し、途中までしか表示していないと知らせる
+  // 一部未表示の印：上限に当たって実際に図形が欠けた図面だけ、図面名の下に「⚠ 一部未表示」を出し続ける
+  const missingUi = () => page.evaluate(() => ({
+    line: !document.getElementById('btn-missing').classList.contains('hidden'),
+    full: !document.getElementById('btn-missing-full').classList.contains('hidden'),
+    hint: document.getElementById('hint').textContent,
+  }));
+  {
+    const ui = await missingUi();
+    check('欠けていない図面では「⚠ 一部未表示」を出さない', !ui.line && !ui.full, ui);
+  }
+
+  // 同じ部品を何度も配置する入れ子（数 KB）：打ち切って表示し、一部を表示していないと知らせる
   {
     const bomb = { name: 'bomb.jww', mimeType: 'application/octet-stream', buffer: Buffer.from(nestedBomb(9, 10)) };
     const t0 = Date.now();
     await page.setInputFiles('#file', bomb);
     await titled('bomb.jww');
     const ms = Date.now() - t0;
-    const hint = await page.evaluate(() => document.getElementById('hint').textContent);
-    check('入れ子の部品の爆弾は、打ち切って表示し、途中までしか表示していないと知らせる',
-      /途中まで/.test(hint) && ms < 60000, { ms, hint, bytes: bomb.buffer.length });
+    const ui = await missingUi();
+    check('入れ子の部品の爆弾は、打ち切って表示し、一部を表示していないと知らせて「⚠ 一部未表示」を出す',
+      /一部の図形を表示していません/.test(ui.hint) && ui.line && ms < 60000, { ms, ...ui, bytes: bomb.buffer.length });
+  }
+
+  // 線分の上限：大きな円・寸法・部品の図面。内訳は数えた数のとおり、全画面でも印が残り、累進のパネルにも注意を出す
+  {
+    const entities = [];
+    for (let i = 0; i < 4200; i++) entities.push({ arc: [i * 100, 0, 5000, 0, Math.PI * 2, true] });
+    for (let i = 0; i < 10; i++) entities.push({ dim: [0, 100 + i * 10, 100, 100 + i * 10], value: '100' });
+    for (let i = 0; i < 3; i++) entities.push({ ref: 2, at: [0, 500 + i * 10] });
+    const file = { name: 'circles.jww', mimeType: 'application/octet-stream', buffer: Buffer.from(makeJww({ entities, defs: [{ no: 2, entities: [{ line: [0, 0, 5, 0] }] }] })) };
+    await page.setInputFiles('#file', file);
+    await titled('circles.jww');
+    const ui = await missingUi();
+    const missing = await page.evaluate(() => window.__jww.scene.missing);
+    check('線分の上限で欠けた図面は「⚠ 一部未表示」を出す', ui.line && /一部の図形を表示していません/.test(ui.hint), ui);
+    await page.click('#btn-missing');
+    await page.waitForTimeout(200);
+    const detail = await page.evaluate(() => ({
+      open: !document.getElementById('missing-panel').classList.contains('hidden'),
+      text: document.getElementById('missing-body').textContent,
+    }));
+    const want = [`${missing.none.arc.toLocaleString()} 個`, '寸法：線が欠けている（数字は表示）10 個', '部品（ブロック）の配置：まったく表示していない3 個', '線分の数が上限'];
+    check('押すと内訳（種類・数・原因）を出す', detail.open && want.every((w) => detail.text.includes(w)), { missing, text: detail.text });
+    await page.click('#btn-missing-close');
+    await page.click('#btn-ui-hide');
+    await page.waitForTimeout(200);
+    const full = await page.evaluate(() => {
+      const b = document.getElementById('btn-missing-full');
+      return { shown: getComputedStyle(b).display !== 'none', topbar: getComputedStyle(document.getElementById('topbar')).display };
+    });
+    check('ボタンを隠しても、一部未表示の印は残る', full.shown && full.topbar === 'none', full);
+    await page.click('#btn-missing-full');
+    await page.waitForTimeout(200);
+    const back = await page.evaluate(() => ({
+      hidden: document.body.classList.contains('ui-hidden'),
+      open: !document.getElementById('missing-panel').classList.contains('hidden'),
+    }));
+    check('隠しているあいだの印を押すと、ボタンを戻して内訳を出す', !back.hidden && back.open, back);
+    await page.click('#btn-missing-close');
+    await page.click('#btn-tool-ruishin');
+    await page.waitForTimeout(200);
+    const rs = await page.evaluate(() => ({
+      note: document.querySelector('#ruishin-body .missing-ruishin')?.textContent ?? '',
+      hint: document.getElementById('hint').textContent,
+    }));
+    check('累進のパネルに「寸法が欠けている可能性」を出し、初めて開いたときはお知らせにも出す',
+      /寸法が欠けている可能性/.test(rs.note) && /寸法が欠けている可能性/.test(rs.hint), rs);
+    await page.click('#btn-tool-measure');
+    await page.setInputFiles('#file', small);
+    await titled('small.jww');
+    const after = await missingUi();
+    check('欠けていない図面を開き直すと「⚠ 一部未表示」を消す', !after.line && !after.full, after);
   }
 
   // 開いている途中で落ちた図面は、次に起動したとき自動では開かない。別の図面を開き直せば元に戻る

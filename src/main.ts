@@ -20,7 +20,10 @@ import {
 } from './render/theme.ts';
 import { LayerVisibility, renderLayerList, type LayerSnapshot } from './ui/layers.ts';
 import { describeEntity, entityShape, pickCandidates, pickEntity } from './ui/inspect.ts';
-import { KIND, TRUNCATED_WARNING, fitScene, type Bounds } from './render/geometry.ts';
+import {
+  KIND, MAX_DEPTH, MAX_ENTITIES, MAX_EXPANSIONS, MAX_LINE_FLOATS, MAX_TEXTS, MAX_TRI_FLOATS, fitScene,
+  type Bounds, type MissingCause, type MissingKind, type MissingReport,
+} from './render/geometry.ts';
 import { hex1, layerTag } from './jww/names.ts';
 import { DETECT_BYTES, NATIVE_FORMATS, WEB_FORMATS, detectFormat, unsupportedReason, type DetectedFormat } from './formats/detect.ts';
 import { drawingsInZip, isZipHead, type ZipEntry } from './jww/zip.ts';
@@ -84,10 +87,10 @@ interface Insets {
   /** 右に寄せたパネルの上端（CSS ピクセル）。無ければ画面の高さ */
   rightTop: number;
 }
-type Sheet = 'info-panel' | 'display-panel' | 'layer-panel' | 'files-panel' | 'records-panel';
+type Sheet = 'info-panel' | 'display-panel' | 'layer-panel' | 'files-panel' | 'records-panel' | 'missing-panel';
 /** 指で大きさを変えられるシート（レイヤと表示。操作は同じ） */
 type SizedSheet = 'layer-panel' | 'display-panel';
-const SHEETS: Sheet[] = ['info-panel', 'display-panel', 'layer-panel', 'files-panel', 'records-panel'];
+const SHEETS: Sheet[] = ['info-panel', 'display-panel', 'layer-panel', 'files-panel', 'records-panel', 'missing-panel'];
 
 /** 計測の記録。図面を開いているあいだだけ覚えておき、端末には残さない */
 interface MeasureRecord {
@@ -196,6 +199,78 @@ function openingMark(): OpeningMark | null {
   return { name: raw };
 }
 
+/** 欠けた図形の種類の呼び名（一部未表示の内訳） */
+const MISSING_KIND_NAMES: Record<MissingKind, string> = {
+  block: '部品（ブロック）の配置',
+  dim: '寸法',
+  line: '線',
+  arc: '円・円弧',
+  polyline: '折れ線・曲線',
+  solid: 'ソリッド（塗り）',
+  hatch: 'ハッチング',
+  text: '文字',
+  point: '点',
+  other: 'その他の図形',
+};
+
+/** 欠けた原因（当たった上限）の説明 */
+const MISSING_CAUSES: Record<MissingCause, string> = {
+  entities: `図形の数が上限（${MAX_ENTITIES.toLocaleString()} 個）に達しました`,
+  lines: `線分の数が上限（${(MAX_LINE_FLOATS / 4).toLocaleString()} 本）に達しました`,
+  tris: `塗りの三角形の数が上限（${(MAX_TRI_FLOATS / 6).toLocaleString()} 枚）に達しました`,
+  texts: `文字の数が上限（${MAX_TEXTS.toLocaleString()} 個）に達しました`,
+  expansions: `部品を展開した回数が上限（${MAX_EXPANSIONS.toLocaleString()} 回）に達しました`,
+  depth: `部品の入れ子が ${MAX_DEPTH} 段を超えました`,
+};
+
+/** 計測で、一部未表示の図面だと知らせる文 */
+const MISSING_MEASURE_NOTE = '⚠ この図面は一部未表示です。表示していない図形には吸着しないので、その位置は測れません';
+/** 累進寸法で、一部未表示の図面だと知らせる文 */
+const MISSING_RUISHIN_NOTE = '⚠ この図面は一部未表示です。寸法が欠けている可能性があります';
+
+/** 一部未表示の内訳（数えた数だけを出し、推測した数は出さない） */
+function missingDetail(m: MissingReport): string {
+  const rows: string[] = [];
+  const order = Object.keys(MISSING_KIND_NAMES) as MissingKind[];
+  for (const k of order) {
+    const none = m.none[k] ?? 0;
+    const part = m.part[k] ?? 0;
+    const name = MISSING_KIND_NAMES[k];
+    if (none > 0) {
+      rows.push(`<li><span>${name}：まったく表示していない</span><span class="n">${none.toLocaleString()} 個</span></li>`);
+    }
+    if (part > 0) {
+      const what = k === 'dim' ? '線が欠けている（数字は表示）' : k === 'block' ? '中身の一部を表示していない' : '線の一部を表示していない';
+      rows.push(`<li><span>${name}：${what}</span><span class="n">${part.toLocaleString()} 個</span></li>`);
+    }
+  }
+  if (m.deep > 0) {
+    rows.push(`<li><span>入れ子が深すぎて出していない部品の配置（部品の中の配置も 1 つずつ数えています）</span><span class="n">${m.deep.toLocaleString()} 個</span></li>`);
+  }
+  const notes: string[] = [];
+  if (m.uncounted) notes.push('ほかにも、種類と数を数えられなかった欠けがあります。');
+  const causes = m.causes.map((c) => `<li><span>${MISSING_CAUSES[c]}</span></li>`).join('');
+  const arcCenters = (m.none.arc ?? 0) + (m.part.arc ?? 0) > 0
+    ? '<li><span>線を表示していない円・円弧でも、中心の点には吸着することがあります。</span></li>'
+    : '';
+  return [
+    '<p class="missing-lead">この図面は、アプリで扱える量の上限に当たったため、一部の図形を表示していません。',
+    '表示していない図形は、画面に出ず、吸着・計測・累進寸法にも使われません。図面のファイルそのものは変わっていません。</p>',
+    '<div class="missing-head">表示していない図形（いちばん外側の図形ごとの数。部品と寸法は、中身ごと 1 つと数えます）</div>',
+    `<ul class="missing-list">${rows.join('')}</ul>`,
+    notes.map((n) => `<p class="missing-note">${n}</p>`).join(''),
+    '<div class="missing-head">原因</div>',
+    `<ul class="missing-list">${causes}</ul>`,
+    '<div class="missing-head">使うときの注意</div>',
+    '<ul class="missing-list">',
+    '<li><span>計測：表示していない図形の位置は測れません。</span></li>',
+    '<li><span>累進寸法：線を表示していない寸法は使いません。並んだ寸法の一部が欠けると、列が途中で切れたり、',
+    '累計が実際と違ったりするおそれがあります。施工に使う数値は、元の図面で確かめてください。</span></li>',
+    arcCenters,
+    '</ul>',
+  ].join('');
+}
+
 /**
  * 開いている途中でアプリが終わったときの知らせ。原因は分からないので決めつけず、考えられることと、できることだけを書く
  * （終わったのが図面のせいとは限らない。利用者がアプリを閉じた・端末が再起動したなどでも残る）
@@ -250,6 +325,8 @@ class App {
    * 「もう一度開く」で開き、ほかの図面を開けたら写しを片付ける
    */
   private heldIncoming: { name: string; retry: () => Promise<boolean>; discard: () => Promise<void> } | null = null;
+  /** 一部未表示の図面で、計測・累進の注意をこの図面で出したか（図面ごとに 1 回ずつ） */
+  private missingNoted = { measure: false, ruishin: false };
   /** 開いている途中の印を置いた読み込みの番号。印を消すのは、いちばん新しい読み込みが終わったときだけ */
   private openingId = 0;
   private snapIndex: SnapIndex | null = null;
@@ -841,6 +918,30 @@ class App {
     el('btn-retry-open').classList.toggle('hidden', !held);
   }
 
+  /** 一部未表示の印（上のバーと、ボタンを隠しているあいだの丸）を、いまの図面に合わせる */
+  private updateMissingUi(): void {
+    const missing = !!this.scene?.missing;
+    el('btn-missing').classList.toggle('hidden', !missing);
+    el('btn-missing-full').classList.toggle('hidden', !missing);
+    if (!missing && !el('missing-panel').classList.contains('hidden')) this.openSheet(null);
+  }
+
+  /** 一部未表示の内訳を出す（ボタンを隠していれば戻してから） */
+  private showMissing(): void {
+    const m = this.scene?.missing;
+    if (!m) return;
+    this.setUiHidden(false);
+    el('missing-body').innerHTML = missingDetail(m);
+    this.openSheet('missing-panel');
+  }
+
+  /** 一部未表示の図面で、この図面で初めて累進を使うときは、寸法が欠けている可能性を添える */
+  private withRuishinNote(text: string): string {
+    if (!this.scene?.missing || this.missingNoted.ruishin) return text;
+    this.missingNoted.ruishin = true;
+    return `${MISSING_RUISHIN_NOTE}\n${text}`;
+  }
+
   /** 止めていた渡された図面を開き直す */
   private retryHeld(): void {
     const held = this.heldIncoming;
@@ -952,6 +1053,8 @@ class App {
     this.defaultScale = this.measureScale;
 
     el('title').textContent = info.name;
+    this.missingNoted = { measure: false, ruishin: false };
+    this.updateMissingUi();
     this.updatePanels();
     this.updateReadout();
     this.updateInspect();
@@ -968,9 +1071,9 @@ class App {
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);
     // 渡された図面（共有・ドラッグ）では開く前に聞けないので、前の図面の記録が消えたことをここで知らせる
     if (droppedRecords > 0) notes.push(`前の図面の計測の記録（${droppedRecords} 件）は消えました`);
-    if (info.warnings.includes(TRUNCATED_WARNING)) {
-      // 図形が多すぎて途中で打ち切ったときは、欠けていることを長めに知らせる（欠けた所の線は測れない）
-      this.hint(['図形が多すぎるため、途中までしか表示していません', ...notes].join('\n'), 8000);
+    if (scene.missing) {
+      // 上限に当たって実際に図形が欠けたときは、長めに知らせる（上のバーの「⚠ 一部未表示」は出し続ける）
+      this.hint(['⚠ 一部の図形を表示していません。図面名の下の「⚠ 一部未表示」を押すと内訳を確かめられます', ...notes].join('\n'), 8000);
     } else if (notes.length > 0) {
       this.hint(`読み込みました。${notes.join('。')}`);
     } else {
@@ -2141,7 +2244,10 @@ class App {
     };
     el('btn-ruishin-on').addEventListener('click', () => {
       this.setRuishinOn(!this.ruishinOn);
-      this.hint(this.ruishinOn ? '累進寸法で表示します' : '元の寸法で表示します');
+      const base = this.ruishinOn ? '累進寸法で表示します' : '元の寸法で表示します';
+      // 一部未表示の図面で初めて累進を使うときは、寸法が欠けている可能性を添えて長めに出す
+      const text = this.ruishinOn ? this.withRuishinNote(base) : base;
+      this.hint(text, text !== base ? 6000 : undefined);
     });
     el('btn-ruishin-along').addEventListener('click', () => {
       this.alongChain = !this.alongChain;
@@ -2274,6 +2380,14 @@ class App {
     el<HTMLButtonElement>('btn-ruishin-reset').disabled = !this.ruishinOn || !this.canResetOrigins();
     tag.classList.toggle('hidden', !(c && c.mismatch));
     tag.textContent = '寸法値を優先';
+    // 一部未表示の図面では、累進のパネルにいつも注意を出す（中身を書き換えたあとで先頭に足す）
+    const lead = this.scene?.missing ? `<p class="note warn missing-ruishin">${MISSING_RUISHIN_NOTE}</p>` : '';
+    this.ruishinPanelBody(body, title, c);
+    if (lead) body.insertAdjacentHTML('afterbegin', lead);
+  }
+
+  /** 累進のパネルの中身（updateRuishinPanel から） */
+  private ruishinPanelBody(body: HTMLElement, title: HTMLElement, c: Chain | undefined): void {
     if (this.chains.length === 0) {
       title.textContent = '累進寸法';
       body.innerHTML = '<p class="note">累進に直せる寸法が見つかりませんでした。一直線に 2 つ以上つながって並んだ寸法が対象です。</p>';
@@ -2401,6 +2515,11 @@ class App {
     this.updateReadout();
     // 1 点目を置くと計測パネルが 2 段に伸びる。置いた点がその下に隠れたら、図面をずらす
     if (this.points.length === 1) this.keepClearOfPanel(p.x, p.y);
+    // 一部未表示の図面では、最初に測り始めたときに一度だけ注意を出す
+    if (this.scene?.missing && !this.missingNoted.measure) {
+      this.missingNoted.measure = true;
+      this.hint(MISSING_MEASURE_NOTE, 6000);
+    }
     if (navigator.vibrate) navigator.vibrate(4);
   }
 
@@ -3392,9 +3511,12 @@ class App {
     this.updatePanels();
     this.requestDraw();
     if (tool === 'ruishin') this.updateRuishinPanel();
-    this.hint(tool === 'inspect' ? (this.ruishinOn ? RUISHIN_INSPECT_HINT : '図形をタップすると属性を表示します')
+    const text = tool === 'inspect' ? (this.ruishinOn ? RUISHIN_INSPECT_HINT : '図形をタップすると属性を表示します')
       : tool === 'ruishin' ? (this.ruishinOn ? (this.anyOperable() ? RUISHIN_PICK_HINT : RUISHIN_ZOOM_HINT) : RUISHIN_OFF_HINT)
-      : this.ruishinOn ? RUISHIN_MEASURE_HINT : 'タップで計測点を置きます');
+      : this.ruishinOn ? RUISHIN_MEASURE_HINT : 'タップで計測点を置きます';
+    // 一部未表示の図面で初めて「累進」を開いたときは、寸法が欠けている可能性を添える
+    const noted = tool === 'ruishin' ? this.withRuishinNote(text) : text;
+    this.hint(noted, noted !== text ? 6000 : undefined);
   }
 
   /** 下のパネル（計測・属性）とツールボタンの状態を、いまのツールに合わせる */
@@ -3639,6 +3761,7 @@ class App {
     }
     el('btn-open').setAttribute('aria-expanded', String(id === 'files-panel'));
     el('btn-records').setAttribute('aria-expanded', String(id === 'records-panel'));
+    el('btn-missing').setAttribute('aria-expanded', String(id === 'missing-panel'));
     // レイヤ・表示のパネルは、前に指で変えた大きさ（なければ既定の大きさ）で出す
     if (id === 'layer-panel' || id === 'display-panel') this.fitSizedPanel(id);
     // 見えている所が変わるので描き直す（拡大鏡の置き場所にも効く）
@@ -3972,6 +4095,13 @@ class App {
       if (this.toggleSheet('info-panel')) this.buildInfoPanel();
     });
     el('btn-info-close').addEventListener('click', () => this.openSheet(null));
+    // 一部未表示：上のバーの印と、ボタンを隠しているあいだの丸から内訳を出す（もう一度押すと閉じる）
+    el('btn-missing').addEventListener('click', () => {
+      if (el('missing-panel').classList.contains('hidden')) this.showMissing();
+      else this.openSheet(null);
+    });
+    el('btn-missing-full').addEventListener('click', () => this.showMissing());
+    el('btn-missing-close').addEventListener('click', () => this.openSheet(null));
 
     // ---- 属性 ----
     el('btn-layer-only').addEventListener('click', () => {
@@ -4502,6 +4632,18 @@ class App {
   }
 
   private buildInfoPanel(): void {
+    this.buildInfoPanelBody();
+    // 一部未表示の図面では、図面情報の先頭にも知らせ、内訳を出せるようにする
+    const m = this.scene?.missing;
+    if (!m || !this.info) return;
+    const note = document.createElement('p');
+    note.className = 'missing-note';
+    note.innerHTML = '⚠ 一部の図形を表示していません。<button class="chip missing-open">内訳を見る</button>';
+    note.querySelector('button')!.addEventListener('click', () => this.showMissing());
+    el('info-body').prepend(note);
+  }
+
+  private buildInfoPanelBody(): void {
     const body = el('info-body');
     const info = this.info;
     if (!info) {

@@ -69,7 +69,14 @@
 <div id="shell">
 <div id="topbar">
   <button id="btn-open" class="chip" aria-haspopup="true" aria-expanded="false">ファイル</button>
-  <div id="title" class="title">図面を開いてください</div>
+  <div class="title-wrap">
+    <div id="title" class="title">図面を開いてください</div>
+    <!--
+      上限に当たって実際に図形が欠けた図面のときだけ、図面名の下に出す（図面名の幅も、上のバーの高さも変えない）。
+      押すと欠けた図形の種類・数・原因を見せる
+    -->
+    <button id="btn-missing" class="missing-line hidden" aria-haspopup="true" aria-expanded="false" aria-label="一部未表示：表示していない図形の内訳を見る">⚠ 一部未表示</button>
+  </div>
   <!-- 計測を記録したときだけ出す。記録の一覧を開く（計測・属性のどちらでも使うので、上のバーに置く） -->
   <button id="btn-records" class="chip hidden" aria-haspopup="true" aria-expanded="false">記録</button>
   <!-- ボタンやパネルを隠して、図面を画面いっぱいに見る -->
@@ -79,6 +86,8 @@
 
 <!-- ボタンを隠しているあいだだけ出す、元に戻すボタン -->
 <button id="btn-ui-show" class="ui-show" aria-label="ボタンを出す"><svg class="ico"><use href="#i-shrink"/></svg></button>
+<!-- ボタンを隠しているあいだも、欠けた図形がある図面ではこの印を残す（押すとボタンを戻して内訳を見せる） -->
+<button id="btn-missing-full" class="missing-full hidden" aria-label="一部未表示：ボタンを出して内訳を見る">⚠</button>
 
 <!-- 計測中の結果と操作 -->
 <!--
@@ -222,6 +231,15 @@
     <button id="btn-info-close" class="chip">閉じる</button>
   </div>
   <div id="info-body" class="sheet-body"></div>
+</div>
+
+<!-- 一部未表示の内訳：上限に当たって表示しなかった図形の種類・数・原因 -->
+<div id="missing-panel" class="overlay-panel sheet hidden">
+  <div class="sheet-head">
+    <strong>一部未表示の内訳</strong>
+    <button id="btn-missing-close" class="chip">閉じる</button>
+  </div>
+  <div id="missing-body" class="sheet-body"></div>
 </div>
 
 <!-- 図面を開く：最近開いた図面の一覧と、ファイルから選ぶボタン -->

@@ -81,6 +81,7 @@ function header(o, scale = 1, layerNames = {}, groupNames = []) {
  * Entity: { line: [x1, y1, x2, y2], color? } | { text: string, at?: [x, y], angle?, size?, color? } | { ref: defNo, at?: [x, y] }
  *   | { dim: [x1, y1, x2, y2], value: string, size?, textLayer? }（寸法図形。値は寸法線の上の中ほどに書く）
  *   | { point: [x, y] } | { solid: [x1, y1, x2, y2, x3, y3, x4, y4] }（4 点を順に回る塗り）
+ *   | { arc: [cx, cy, 半径, 始めの角, 開き角, 円なら true] }（角はラジアン）
  *   どの図形も layer: [グループ, レイヤ]（既定 [0, 0]）を付けられる。寸法の値だけ別のレイヤにするなら textLayer
  * doc.scale はすべてのレイヤグループの縮尺の分母（既定 1）。
  * doc.layerNames は { グループ × 16 + レイヤ: 名前 }、doc.groupNames はグループ名の配列（どちらも ASCII のみ）
@@ -98,7 +99,9 @@ export function makeJww(doc) {
       classes.set(name, mapCount);
       mapCount += 2;
     } else {
-      o.u16(0x8000 | idx);
+      // 番号が 0x7FFF 以上ならビッグタグ（0x7FFF と DWORD）で書く（MFC の CArchive と同じ）
+      if (idx < 0x7fff) o.u16(0x8000 | idx);
+      else { o.u16(0x7fff); o.u32((0x80000000 | idx) >>> 0); }
       mapCount += 1;
     }
   };
@@ -120,6 +123,11 @@ export function makeJww(doc) {
       tag('CDataSen');
       common(e.style ?? 1, e.color ?? 1, L);
       for (const v of e.line) o.f64(v);
+    } else if (e.arc) {
+      const [cx, cy, rad, st, sw, circle] = e.arc;
+      tag('CDataEnko');
+      common(e.style ?? 1, e.color ?? 1, L);
+      o.f64(cx); o.f64(cy); o.f64(rad); o.f64(st); o.f64(sw); o.f64(0); o.f64(1); o.u32(circle ? 1 : 0);
     } else if (e.point) {
       tag('CDataTen');
       common(1, e.color ?? 1, L);

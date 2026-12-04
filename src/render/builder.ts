@@ -92,6 +92,31 @@ export interface Scene {
    * Float32 で持つと桁が落ちるので、図面の中ほどを原点に寄せる。ずらしていなければ無い
    */
   origin?: [number, number];
+  /** 上限に当たって実際に表示しなかった図形の数え（欠けていなければ無い） */
+  missing?: MissingReport;
+}
+
+/**
+ * 表示しなかった図形の種類。いちばん外側の図形ごとに数える（部品の配置は中身ごと 1 つ、寸法は寸法線・補助線・値で 1 つ）
+ */
+export type MissingKind = 'line' | 'arc' | 'polyline' | 'solid' | 'hatch' | 'text' | 'point' | 'dim' | 'block' | 'other';
+/** 当たった上限。depth は部品の入れ子の深さ */
+export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth';
+
+/**
+ * 上限に当たって実際に表示しなかった図形。推測は入れず、出さなかった・削った所で数えたものだけ。
+ * none は線・塗り・文字のどれも出なかったもの、part は一部だけ出たもの（寸法線が消えて値だけ残った寸法、
+ * 中身の一部が出なかった部品など）
+ */
+export interface MissingReport {
+  none: Partial<Record<MissingKind, number>>;
+  part: Partial<Record<MissingKind, number>>;
+  /** 部品の入れ子が深すぎて出さなかった配置の数（部品の中にある配置も 1 つずつ数える） */
+  deep: number;
+  /** 欠けた原因になった上限（当たった順） */
+  causes: MissingCause[];
+  /** 種類と数を数えられなかった欠けがある（数は出さず、あることだけを知らせる） */
+  uncounted: boolean;
 }
 
 /** curves の 1 件あたりの数 */
@@ -241,8 +266,21 @@ export const MAX_ENTITIES = 1_000_000;
 export const MAX_TEXTS = 300_000;
 export const MAX_EXPANSIONS = 200_000;
 
-/** 打ち切ったときの警告（読み込んだときの知らせにも使う） */
+/** 打ち切ったときの警告（図面情報に出す。上限に当たっても実際に欠けた図形が無ければ出さない） */
 export const TRUNCATED_WARNING = '図形が多すぎたため、描画データを途中で打ち切りました';
+/** 部品の入れ子が深すぎて一部を出さなかったときの警告 */
+export const DEEP_WARNING = '部品の入れ子が深すぎるため、一部の部品を表示していません';
+/** 部品の入れ子をたどる深さの上限（これより深い配置は出さない） */
+export const MAX_DEPTH = 16;
+
+/** 欠けた図形があれば、図面情報に出す警告 */
+export function missingWarnings(m: MissingReport | null): string[] {
+  if (!m) return [];
+  const out: string[] = [];
+  if (m.causes.some((c) => c !== 'depth')) out.push(TRUNCATED_WARNING);
+  if (m.causes.includes('depth')) out.push(DEEP_WARNING);
+  return out;
+}
 
 /**
  * 座標や大きさとして受け付ける値の上限（図面上の mm）。これを超える値は壊れたファイルのものとして捨てる。
@@ -453,8 +491,22 @@ export class Builder {
   private curDist = 0;
 
   minX = Infinity; minY = Infinity; maxX = -Infinity; maxY = -Infinity;
-  /** 壊れたファイルで際限なく膨らむのを防ぐための打ち切り */
+  /** 壊れたファイルで際限なく膨らむのを防ぐための打ち切り（立てるのは cut で） */
   truncated = false;
+  /** 最初に打ち切りの印を立てた上限 */
+  private truncCause: MissingCause | null = null;
+  /** 図形を欠かした回数（線分・三角形を捨てた、部品を出さなかった） */
+  private lost = 0;
+  private causes: MissingCause[] = [];
+  private none: Partial<Record<MissingKind, number>> = {};
+  private part: Partial<Record<MissingKind, number>> = {};
+  private deep = 0;
+  /** どの図形にも数えられなかった欠けの数 */
+  private orphan = 0;
+  /** いちばん外側の図形を書き出している入れ子の深さと、書き始めたときの lost・drawn */
+  private itemDepth = 0;
+  private itemLost = 0;
+  private itemDrawn = 0;
   /** 図形の一覧を展開した回数（いちばん外側と、部品を配置するたびのその中身） */
   expanded = 0;
 
@@ -494,8 +546,10 @@ export class Builder {
     kind: number, pen: number, style: number, layer: number, color: number, block: number,
     rgb = -1, group = layer >> 4,
   ): number {
-    // 上限に達したら打ち切りの印だけ立てる（書き始めた図形は閉じられるよう、ここでは積む。以後の部品は展開しない）
-    if (this.entKind.len >= MAX_ENTITIES || this.texts.length >= MAX_TEXTS) this.truncated = true;
+    // 上限に達したら打ち切りの印だけ立てる（書き始めた図形は閉じられるよう、ここでは積む。以後の部品は展開しない）。
+    // 印を立てただけでは何も欠けていない。欠けたかどうかは、出さなかった所で lose・skip を呼んで数える
+    if (this.entKind.len >= MAX_ENTITIES) this.cut('entities');
+    else if (this.texts.length >= MAX_TEXTS) this.cut('texts');
     this.cur = this.entKind.len;
     // ソリッドの線種番号は円ソリッドの種類なので、線（円周ソリッド）は実線で描く。
     // 模様の表にない番号（壊れたファイルの大きな値など）も実線にする（下位の桁だけで別の線種や実点の印に化けないように）
@@ -543,7 +597,7 @@ export class Builder {
     // 壊れたファイルでは座標が NaN や Infinity になりうる。
     // そのまま入れると範囲計算も索引も総崩れになるので、ここで落とす。
     if (!finite4(x1, y1, x2, y2)) return;
-    if (this.linePos.len >= MAX_LINE_FLOATS) { this.truncated = true; return; }
+    if (this.linePos.len >= MAX_LINE_FLOATS) { this.cut('lines'); this.lose('lines'); return; }
     this.linePos.push(x1, y1, x2, y2);
     this.lineColor.push(color);
     this.lineLayer.push(layer);
@@ -562,7 +616,7 @@ export class Builder {
     color: number, layer: number,
   ): void {
     if (!finite4(x1, y1, x2, y2) || !finite4(x3, y3, 0, 0)) return;
-    if (this.triPos.len >= MAX_TRI_FLOATS) { this.truncated = true; return; }
+    if (this.triPos.len >= MAX_TRI_FLOATS) { this.cut('tris'); this.lose('tris'); return; }
     this.triPos.push(x1, y1, x2, y2, x3, y3);
     this.triColor.push(color, color, color);
     this.triLayer.push(layer, layer, layer);
@@ -598,6 +652,65 @@ export class Builder {
     if (!(Math.abs(ux * vy - uy * vx) > 1e-9 * (ux * ux + uy * uy + vx * vx + vy * vy))) return;
     this.curves.push(this.cur, ...v);
     this.curveLines.push(from, this.lineLayer.len - from);
+  }
+
+  /** 打ち切りの印を立てる。cause は当たった上限（最初のものを覚える） */
+  cut(cause: MissingCause): void {
+    this.truncated = true;
+    if (!this.truncCause) this.truncCause = cause;
+  }
+
+  /** 図形の一部を出さなかった（線分・三角形を捨てた、部品の中身を展開しなかった）。cause を省けば打ち切った上限 */
+  lose(cause: MissingCause = this.truncCause ?? 'entities'): void {
+    this.lost++;
+    if (this.itemDepth === 0) this.orphan++;
+    if (!this.causes.includes(cause)) this.causes.push(cause);
+  }
+
+  /**
+   * 図形を n 個まるごと出さなかった。いちばん外側なら種類ごとに数え、
+   * 外側の図形（部品の配置など）を書き出している途中なら、その図形が欠けたことにする
+   */
+  skip(kind: MissingKind, n: number, cause: MissingCause = this.truncCause ?? 'entities'): void {
+    if (n <= 0) return;
+    this.lose(cause);
+    if (this.itemDepth > 0) return;
+    this.orphan--;
+    this.none[kind] = (this.none[kind] ?? 0) + n;
+  }
+
+  /** 入れ子が深すぎて、部品の配置を n 個出さなかった */
+  skipDeep(n: number): void {
+    if (n <= 0) return;
+    this.deep += n;
+    this.skip('block', n, 'depth');
+  }
+
+  /** 画面に出したものの量（線分・三角形・文字・丸の数の和。増えたかどうかだけを見る。吸着点は見えないので入れない） */
+  private get drawn(): number {
+    return this.linePos.len + this.triPos.len + this.texts.length + this.dotPos.len;
+  }
+
+  /** いちばん外側の図形（部品の配置・寸法も 1 つ）を書き出し始める。入れ子で呼んでもよい（外側だけを数える） */
+  itemStart(): void {
+    if (this.itemDepth++ > 0) return;
+    this.itemLost = this.lost;
+    this.itemDrawn = this.drawn;
+  }
+
+  /** itemStart で始めた図形を閉じる。途中で欠けていれば、何か出たかどうかで「一部だけ」か「まったく出ない」に数える */
+  itemEnd(kind: MissingKind): void {
+    if (--this.itemDepth > 0 || this.lost === this.itemLost) return;
+    const into = this.drawn !== this.itemDrawn ? this.part : this.none;
+    into[kind] = (into[kind] ?? 0) + 1;
+  }
+
+  /** 実際に欠けた図形の数え。何も欠けていなければ null（上限に当たっただけなら null） */
+  missingReport(): MissingReport | null {
+    if (this.lost === 0) return null;
+    return {
+      none: { ...this.none }, part: { ...this.part }, deep: this.deep, causes: [...this.causes], uncounted: this.orphan > 0,
+    };
   }
 
   /** 実点を描くための丸。radius は用紙上の mm（0 なら画面で決めた大きさ） */
@@ -679,6 +792,8 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
     curveLines: Uint32Array.from(b.curveLines),
   };
   if (x.origin) scene.origin = x.origin;
+  const missing = b.missingReport();
+  if (missing) scene.missing = missing;
   scene.fitBounds = fitScene(scene, () => true);
   return scene;
 }
