@@ -5,6 +5,7 @@ import path from 'node:path';
 import { startServer, projectRoot as root } from './serve.mjs';
 import { defaultSample } from './samples.mjs';
 import { makeJww, nestedBomb } from './jww-synth.mjs';
+import fs from 'node:fs';
 
 const sample = process.argv[2] ?? defaultSample();
 const outDir = process.argv[3] ?? '.';
@@ -279,10 +280,72 @@ for (const s of SCREENS) {
     check('累進のパネルに「寸法が欠けている可能性」を出し、初めて開いたときはお知らせにも出す',
       /寸法が欠けている可能性/.test(rs.note) && /寸法が欠けている可能性/.test(rs.hint), rs);
     await page.click('#btn-tool-measure');
+    await page.waitForTimeout(200);
+    const flag = await page.evaluate(() => {
+      const b = document.getElementById('readout-missing');
+      const r = b.getBoundingClientRect();
+      const p = document.getElementById('readout').getBoundingClientRect();
+      return { shown: !b.classList.contains('hidden') && r.width > 0, onEdge: r.top < p.top && r.bottom > p.top };
+    });
+    check('計測のあいだも、計測のパネルの縁に「⚠ 一部未表示」を出す（パネルの高さは変えない）', flag.shown && flag.onEdge, flag);
+    const marks = await page.evaluate(() => window.__jww.scene.texts.filter((t) => t.lost).length);
+    check('寸法線の出ない寸法の数字（10 個）に印を付ける', marks === 10, { marks });
     await page.setInputFiles('#file', small);
     await titled('small.jww');
     const after = await missingUi();
-    check('欠けていない図面を開き直すと「⚠ 一部未表示」を消す', !after.line && !after.full, after);
+    const flagAfter = await page.evaluate(() => document.getElementById('readout-missing').classList.contains('hidden'));
+    check('欠けていない図面を開き直すと「⚠ 一部未表示」を消す', !after.line && !after.full && flagAfter, after);
+  }
+
+  // 寸法の列の途中で上限に当たった図面：累進の列を「一部欠け」として見分ける
+  {
+    const per = 720, cap = 3_000_000, keep = 5;
+    const before = cap - keep * 3;
+    const circles = Math.floor(before / per);
+    const entities = [];
+    for (let i = 0; i < before - circles * per; i++) entities.push({ line: [-1000, -1000 - i, -990, -1000 - i] });
+    for (let i = 0; i < circles; i++) entities.push({ arc: [100000 + i * 100, 0, 5000, 0, Math.PI * 2, true] });
+    for (let k = 0; k < 10; k++) entities.push({ dim: [k * 1000, 500, (k + 1) * 1000, 500], value: '1000' });
+    const file = { name: 'chain.jww', mimeType: 'application/octet-stream', buffer: Buffer.from(makeJww({ entities })) };
+    await page.setInputFiles('#file', file);
+    await titled('chain.jww');
+    await page.click('#btn-tool-ruishin');
+    await page.click('#btn-ruishin-on');
+    await page.waitForTimeout(200);
+    const list = await page.evaluate(() => ({
+      body: document.getElementById('ruishin-body').textContent,
+      broken: window.__jww.chains.map((c) => c.broken ?? null),
+    }));
+    check('一部欠けの列があることを累進のパネルに書く', /一部欠けの列が 1 列/.test(list.body) && JSON.stringify(list.broken) === '[[5000]]', list);
+    const picked = await page.evaluate(() => {
+      const a = window.__jww;
+      a.activeChain = a.chains[0].id;
+      a.updateRuishinPanel();
+      return {
+        tag: !document.getElementById('ruishin-broken').classList.contains('hidden'),
+        body: document.getElementById('ruishin-body').textContent,
+      };
+    });
+    check('一部欠けの列を選ぶと「⚠ 一部欠け」の札と、累計が列の全体ではないことを出す',
+      picked.tag && /累計は列の全体ではありません/.test(picked.body), picked);
+    await page.evaluate(() => { const a = window.__jww; a.activeChain = -1; a.setRuishinOn(false); });
+    await page.click('#btn-tool-measure');
+  }
+
+  // 大きい検証図面（あれば）：ボルトの 50MB の ZIP（線 1,020,056 本だけ）。何も欠けておらず、「一部未表示」を出さない
+  {
+    const zip = path.join(root, 'samples', 'large', 'JWW_test_50MB.zip');
+    if (fs.existsSync(zip)) {
+      const t0 = Date.now();
+      await page.setInputFiles('#file', zip);
+      await titled('JWW_test_50MB.jww');
+      const ui = await missingUi();
+      const segs = await page.evaluate(() => window.__jww.scene.linePos.length / 4);
+      check('50MB の検証図面（ZIP）は全部の線を出し、「⚠ 一部未表示」も警告も出さない',
+        !ui.line && !ui.full && segs === 1_020_056 && !/一部の図形/.test(ui.hint), { ...ui, segs, ms: Date.now() - t0 });
+    } else {
+      console.log('SKIP: samples/large/JWW_test_50MB.zip が無いので 50MB の検証図面は確かめていません');
+    }
   }
 
   // 開いている途中で落ちた図面は、次に起動したとき自動では開かない。別の図面を開き直せば元に戻る

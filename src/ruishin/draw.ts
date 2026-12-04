@@ -23,11 +23,18 @@ export interface OrdinateLayer {
   lineColorOf?: (c: Chain) => string | null;
 }
 
-const COLORS: Record<Background, { text: string; ink: string; halo: string; activeBand: string }> = {
-  // text は選んだ列の強調の色、ink は元の寸法値の色が分からないときの色
-  dark: { text: '#fb923c', ink: '#e5e7eb', halo: 'rgba(11,12,16,0.85)', activeBand: 'rgba(251,146,60,0.28)' },
-  light: { text: '#c2410c', ink: '#111827', halo: 'rgba(255,255,255,0.9)', activeBand: 'rgba(194,65,12,0.22)' },
+const COLORS: Record<Background, { text: string; ink: string; halo: string; activeBand: string; warn: string }> = {
+  // text は選んだ列の強調の色、ink は元の寸法値の色が分からないときの色、
+  // warn は上限で出なかった寸法とつながっている（一部欠けた）列の値の色
+  dark: { text: '#fb923c', ink: '#e5e7eb', halo: 'rgba(11,12,16,0.85)', activeBand: 'rgba(251,146,60,0.28)', warn: '#facc15' },
+  light: { text: '#c2410c', ink: '#111827', halo: 'rgba(255,255,255,0.9)', activeBand: 'rgba(194,65,12,0.22)', warn: '#a16207' },
 };
+
+/** 一部欠けた列で、欠けた寸法とつながっている所の値に付ける印 */
+export const BROKEN_MARK = '⚠';
+
+/** 列の端点と欠けた寸法の端が同じ所とみなす隔たり（図面座標 mm。ordinate.ts の JOIN_TOL と同じ） */
+const BROKEN_TOL = 0.05;
 
 /** 起点まで伸ばした寸法線の太さ（CSS ピクセル）。図面の線（render/renderer.ts の LINE_WIDTH_MAX）に合わせる */
 const EXTENSION_WIDTH = 0.8;
@@ -86,7 +93,8 @@ export function drawOrdinates(
     const origin = layer.origins.get(c.id);
     if (!origin) continue;
     const active = c.id === layer.active || c.id === layer.dragging;
-    const ink = active ? col.text : layer.colorOf?.(c) ?? col.ink;
+    // 一部欠けた列は、選んでいないときも元の寸法値の色ではなく警告の色で書き、完全な列と見分けられるようにする
+    const ink = active ? col.text : c.broken ? col.warn : layer.colorOf?.(c) ?? col.ink;
     drawChain(ctx, toScreen, zoom, k, col, ink, c, origin, active, layer.signed, labels);
   }
   drawLabels(ctx, k, col, labels);
@@ -332,11 +340,13 @@ function drawChain(
       const len = Math.max(Math.min(arrowLen, room * 0.45), 2 * k);
       arrow(ctx, px, py, dx * dir, dy * dir, len, ink);
     }
-    // 起点には値（0）を書かない。丸だけで起点と分かる
-    if (s.isOrigin) continue;
+    // 欠けた寸法とつながっている所には印を付ける（そこから先にも寸法があり、累計は列の全体ではない）
+    const broken = c.broken?.some((b) => Math.abs(b - s.t) <= BROKEN_TOL) ?? false;
+    // 起点には値（0）を書かない。丸だけで起点と分かる（欠けた所なら印だけを書く）
+    if (s.isOrigin && !broken) continue;
     if (px < -W || px > 2 * W || py < -H || py > 2 * H) continue;
     // 値は引出線の真上ではなく、引出線の脇に書く（置き場所は drawLabels で決める）
-    const text = formatValue(s.value, c.format, signed);
+    const text = s.isOrigin ? BROKEN_MARK : (broken ? BROKEN_MARK : '') + formatValue(s.value, c.format, signed);
     mine.push({
       text, font, fontPx, ink, active,
       x: px + sx * gap, y: py + sy * gap, ox: sx, oy: sy, px, py, dx, dy, angle, flip,

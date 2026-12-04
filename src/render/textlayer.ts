@@ -38,6 +38,9 @@ export function specialRuns(s: string): Run[] {
 }
 
 /** 特殊文字の記号を取り除いた文字列（属性の表示などに使う） */
+/** 寸法線が出なかった寸法の数字に付ける印 */
+export const LOST_MARK = '⚠';
+
 export function plainText(s: string): string {
   return s.includes('^') ? specialRuns(s).map((r) => r.text).join('') : s;
 }
@@ -62,6 +65,9 @@ export class TextLayer {
   private layerVisible: Uint8Array = new Uint8Array(256).fill(1);
   /** 描かない文字（texts の添字）。無ければ null */
   private hidden: ReadonlySet<number> | null = null;
+
+  /** 寸法線が上限で出なかった寸法の数字（SceneText.lost）を描く色。数字の前には警告の印も付ける */
+  warnStyle = '#fbbf24';
 
   /** 画面上でこの高さ未満の文字は描かない（デバイスピクセル） */
   minHeight = 6;
@@ -208,7 +214,7 @@ export class TextLayer {
         ctx.font = next;
         font = next;
       }
-      const next2 = this.styles[t.color];
+      const next2 = t.lost ? this.warnStyle : this.styles[t.color];
       if (next2 !== style) {
         ctx.fillStyle = next2;
         style = next2;
@@ -217,6 +223,13 @@ export class TextLayer {
       ctx.save();
       ctx.translate(sx, sy);
       if (Math.abs(t.angle) > 0.01) ctx.rotate((-t.angle * Math.PI) / 180);
+      // 寸法線が出なかった寸法の数字は、数字の前（始点の手前）に警告の印を付ける。数字そのものの幅と位置は変えない
+      if (t.lost) {
+        const mark = LOST_MARK;
+        ctx.textAlign = 'right';
+        ctx.fillText(mark, -px * 0.15, 0);
+        ctx.textAlign = 'left';
+      }
       if (t.text.includes('^')) {
         drawRuns(ctx, specialRuns(t.text), px, wpx, next2);
         // 字の大きさを変えたので、次の文字で設定し直させる

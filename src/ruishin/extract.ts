@@ -4,7 +4,7 @@
 //    数字が線の長さ（実寸）と合うものだけを寸法とみなす（たまたま線の近くにある数字を拾わないように）
 import { KIND, type Scene, type SceneText } from '../render/geometry.ts';
 import { plainText } from '../render/textlayer.ts';
-import { buildChains, parseDimValue, type Chain, type DimInput } from './ordinate.ts';
+import { buildChains, markBroken, parseDimValue, type Chain, type DimInput } from './ordinate.ts';
 
 /** 文字の中ほど（始点は左下なので、進む向きに幅の半分、上に高さの半分） */
 function textCenter(t: SceneText): [number, number] {
@@ -175,5 +175,8 @@ export function extractChains(scene: Scene, opts: ExtractOptions = {}): Chain[] 
     const used = new Set(all.map((d) => d.textIndex).filter((t) => t >= 0));
     dims.push(...looseDims(scene, used, opts));
   }
-  return buildChains(dims, opts.minSpans ?? 2);
+  const chains = buildChains(dims, opts.minSpans ?? 2);
+  // 上限で出なかった寸法とつながっている列は、累計が列の全体ではないことを記す
+  if (scene.lostDims) markBroken(chains, scene.lostDims);
+  return chains;
 }
