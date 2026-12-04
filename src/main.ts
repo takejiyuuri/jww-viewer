@@ -157,23 +157,53 @@ const LOAD_TIMEOUT_S = 60;
  */
 const OPENING_KEY = 'jww-viewer:opening';
 
-/** 開いている途中の印を置く。null なら消す（使えない環境では何もしない） */
-function markOpening(name: string | null): void {
+/** 開いている途中の印。source は、iOS アプリで渡された図面ならその写しの印（native.ts の incomingId） */
+interface OpeningMark {
+  name: string;
+  source?: string;
+}
+
+/**
+ * 開いている途中の印を置く。null なら消す（使えない環境では何もしない）。
+ * 渡された図面でなければ、1.4 までと同じく名前だけを置く（更新の前後で同じ印として読めるように）
+ */
+function markOpening(mark: OpeningMark | null): void {
   try {
-    if (name === null) localStorage.removeItem(OPENING_KEY);
-    else localStorage.setItem(OPENING_KEY, name);
+    if (mark === null) localStorage.removeItem(OPENING_KEY);
+    else localStorage.setItem(OPENING_KEY, mark.source ? JSON.stringify(mark) : mark.name);
   } catch {
     // 印を置けなくても開くことはできる
   }
 }
 
-/** 前に開いている途中で終わった図面の名前。無ければ null */
-function openingMark(): string | null {
+/** 前に開いている途中で終わった図面。無ければ null */
+function openingMark(): OpeningMark | null {
+  let raw: string | null;
   try {
-    return localStorage.getItem(OPENING_KEY);
+    raw = localStorage.getItem(OPENING_KEY);
   } catch {
     return null;
   }
+  if (raw === null) return null;
+  if (raw.startsWith('{')) {
+    try {
+      const v = JSON.parse(raw) as Partial<OpeningMark>;
+      if (typeof v.name === 'string') return { name: v.name, source: typeof v.source === 'string' ? v.source : undefined };
+    } catch {
+      // 名前として読む
+    }
+  }
+  return { name: raw };
+}
+
+/**
+ * 開いている途中でアプリが終わったときの知らせ。原因は分からないので決めつけず、考えられることと、できることだけを書く
+ * （終わったのが図面のせいとは限らない。利用者がアプリを閉じた・端末が再起動したなどでも残る）
+ */
+function interruptedNote(name: string, canRetry: boolean): string {
+  return `前回「${name}」を開いている途中でアプリが終了したため、自動では開いていません。`
+    + '図面がとても大きい場合などに起こることがあります。ほかのアプリを閉じてから、'
+    + (canRetry ? 'もう一度お試しください。' : '「図面を開く」から開き直してください。');
 }
 
 /** 大きさと先頭のバイト列（DETECT_BYTES まで）から、開けないファイルならその理由を返す（開けそうなら null） */
@@ -215,6 +245,11 @@ class App {
   private loadSettle: () => void = () => {};
   /** 解析している図面の名前（worker があるあいだ）。受け取り中の知らせのあとで「読み込み中」の名前を戻すのに使う */
   private loadingName = '';
+  /**
+   * 起動時に渡されたが、前回その図面を開いている途中でアプリが終わっていたので、自動では開かずに止めている図面。
+   * 「もう一度開く」で開き、ほかの図面を開けたら写しを片付ける
+   */
+  private heldIncoming: { name: string; retry: () => Promise<boolean>; discard: () => Promise<void> } | null = null;
   /** 開いている途中の印を置いた読み込みの番号。印を消すのは、いちばん新しい読み込みが終わったときだけ */
   private openingId = 0;
   private snapIndex: SnapIndex | null = null;
@@ -470,6 +505,8 @@ class App {
     window.addEventListener('pagehide', () => {
       if (this.openingId > 0) markOpening(null);
     });
+    // 前回、開いている途中で終わっていた図面（起動した時点のもの。このあと開く図面で印は置き直される）
+    const interrupted = openingMark();
     let launched = false;
     // 渡された図面を読み取れなかったときは、前回の図面を出し直さない（読めなかった知らせがすぐ消えて、
     // 前回の図面が渡された図面のように見えないように）。前回の図面は「最近開いた図面」から開ける
@@ -482,10 +519,17 @@ class App {
           this.loadSeq++;
           this.showLoading(name);
         },
-        open: (buffer, name) => this.openBuffer(buffer, name),
+        open: (buffer, name, source) => this.openBuffer(buffer, name, false, source),
         fail: (m) => {
           launchFailed = true;
           this.fail(m);
+        },
+        // 前回この写しを開いている途中で終わっていたら（WebView が読み直されると、同じ図面が起動時の URL としてまた届く）、
+        // 自動では開かずに最初の画面で知らせ、開き直すかどうかを選んでもらう
+        hold: (name, source, retry, discard) => {
+          if (!interrupted || interrupted.source !== source) return false;
+          this.heldIncoming = { name, retry, discard };
+          return true;
         },
       });
     } catch {
@@ -521,8 +565,10 @@ class App {
       // 復元できなくても起動は続ける
     }
     if (this.loadSeq !== seq) return;
-    if (last && last.name === opening) {
-      this.showWelcome(`前回「${last.name}」を開いている途中でアプリが終了したため、自動では開いていません。「図面を開く」から開き直せます`);
+    if (opening) {
+      // 開いている途中で終わった図面が前回の図面でなくても（ほかの図面を開こうとして終わったときも）、自動では何も開かない。
+      // 前回の図面は「最近開いた図面」から、渡された図面は「もう一度開く」から開ける
+      this.showInterrupted(opening.name);
     } else if (last) {
       this.load(last.buffer, last.name, false);
     } else {
@@ -541,7 +587,7 @@ class App {
    * 図面を読み込む。返す Promise は、読み込みと端末への保存が済むか、失敗・中止したときに決着する
    * （渡された図面の写しを、保存が済むまで消さないために使う）
    */
-  private load(buffer: ArrayBuffer, name: string, persist = true): Promise<void> {
+  private load(buffer: ArrayBuffer, name: string, persist = true, source?: string): Promise<void> {
     this.loadSeq++;
     // 前の図面の読み込みはここで打ち切るので、待っている側には終わったと知らせる
     this.loadSettle();
@@ -581,7 +627,7 @@ class App {
     this.loadingName = name;
     // 開いている途中でアプリが落ちたら、次に起動したとき同じ図面を自動で開き直して落ち続けないよう、描き終えるまで印を置く
     const id = ++this.openingId;
-    markOpening(name);
+    markOpening({ name, source });
     const unmark = (): void => {
       if (this.openingId === id) markOpening(null);
     };
@@ -624,6 +670,8 @@ class App {
         return;
       }
       this.shownKey = key;
+      // 止めていた渡された図面の写しは、ほかの図面を開けたら片付ける（もう一度開くかは聞かない）
+      this.discardHeld();
       if (copy) void this.remember(name, copy, key).then(settle);
       else settle();
       // 最初に描き終えたら（文字は少し遅れて描くので、それも待ってから）、開いている途中の印を消す
@@ -702,8 +750,8 @@ class App {
    * 1 つならそのまま開き、いくつもあれば「図面を開く」の一覧に並べて選んでもらう。
    * agreed は、記録が消えることを確かめてあるか（一覧から選ぶときに聞き直さない）
    */
-  private async openBuffer(buffer: ArrayBuffer, name: string, agreed = false): Promise<void> {
-    if (!isZipHead(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)))) return this.load(buffer, name);
+  private async openBuffer(buffer: ArrayBuffer, name: string, agreed = false, source?: string): Promise<void> {
+    if (!isZipHead(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)))) return this.load(buffer, name, true, source);
     this.loadSeq++;
     this.showLoading(name);
     let entries: ZipEntry[];
@@ -719,7 +767,7 @@ class App {
       this.fail(`${name} の中に図面（${OPEN_EXTS.join('・')}）がありません`);
       return;
     }
-    if (entries.length === 1) return this.load(entries[0].buffer, entries[0].name);
+    if (entries.length === 1) return this.load(entries[0].buffer, entries[0].name, true, source);
     this.zipChoices = entries;
     this.zipAgreed = agreed;
     const size = (b: number): string => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`);
@@ -771,6 +819,7 @@ class App {
   /** 最初の画面を出す。note があれば、はじめの案内の文の代わりに出す（読み込めなかった知らせなど） */
   private showWelcome(note?: string, error = false): void {
     const w = el('welcome');
+    el('btn-retry-open').classList.add('hidden');
     const body = w.querySelector<HTMLElement>('.welcome-body p');
     if (body) {
       if (body.dataset.text === undefined) body.dataset.text = body.textContent ?? '';
@@ -780,6 +829,34 @@ class App {
     // ボタンを隠したままだと、「図面を開く」で出す一覧も隠れて見えないので戻す
     this.setUiHidden(false);
     w.classList.remove('hidden');
+  }
+
+  /**
+   * 前回、図面を開いている途中でアプリが終了していたことを、最初の画面で知らせる。
+   * 止めている渡された図面があれば「もう一度開く」を出す（押したときだけ開く）
+   */
+  private showInterrupted(name: string): void {
+    const held = this.heldIncoming;
+    this.showWelcome(interruptedNote(held?.name ?? name, !!held));
+    el('btn-retry-open').classList.toggle('hidden', !held);
+  }
+
+  /** 止めていた渡された図面を開き直す */
+  private retryHeld(): void {
+    const held = this.heldIncoming;
+    if (!held) return;
+    this.heldIncoming = null;
+    el('btn-retry-open').classList.add('hidden');
+    void held.retry();
+  }
+
+  /** 止めていた渡された図面の写しを片付ける（元の場所のファイルには触れない） */
+  private discardHeld(): void {
+    const held = this.heldIncoming;
+    if (!held) return;
+    this.heldIncoming = null;
+    el('btn-retry-open').classList.add('hidden');
+    void held.discard();
   }
 
   private onLoaded(scene: Scene, info: LoadedInfo): void {
@@ -3725,6 +3802,7 @@ class App {
     el('btn-open').addEventListener('click', () => this.openFiles());
     el('btn-open-2').addEventListener('click', () => this.openFiles());
     el('btn-sample').addEventListener('click', () => this.openSample());
+    el('btn-retry-open').addEventListener('click', () => this.retryHeld());
     // 最初の画面の「使い方を見る」の中身（図面情報の「使い方を見る」と同じ）
     el('welcome-howto').querySelector('.tips')!.innerHTML = HOWTO_ITEMS;
     el('btn-files-close').addEventListener('click', () => this.closeFiles());

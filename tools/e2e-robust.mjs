@@ -250,6 +250,12 @@ for (const s of SCREENS) {
     check('前回その図面を開いている途中で終わっていたら、自動では開かず、最初の画面で知らせる',
       skipped.welcome && !skipped.scene && !skipped.loading && /自動では開いていません/.test(skipped.welcomeText), skipped);
 
+    check('知らせは原因を決めつけず、考えられることと、できることを書く',
+      /とても大きい場合などに起こることがあります/.test(skipped.welcomeText) && /「図面を開く」から開き直してください/.test(skipped.welcomeText)
+        && !/メモリ/.test(skipped.welcomeText), skipped);
+    check('「ファイル」などから選んだ図面のときは「もう一度開く」を出さない',
+      await page.evaluate(() => document.getElementById('btn-retry-open').classList.contains('hidden')), skipped);
+
     // 一覧から開き直して描き終えれば、次からはまた自動で開く
     await page.click('#btn-open-2');
     await page.click('#recent-list .recent-open');
@@ -259,6 +265,58 @@ for (const s of SCREENS) {
     let restored = true;
     await titled('small.jww').catch(() => { restored = false; });
     check('開き直して描き終えれば、次に起動したときはまた前回の図面を開く', restored, await state());
+  }
+
+  // 前回の図面とは別の図面を開いている途中で落ちたときも、自動では何も開かない（前回の図面は一覧から開ける）。
+  // 1.4 までは前回の図面を黙って開き直していたので、落ちたことが分からなかった
+  {
+    await page.evaluate(() => window.addEventListener('pagehide', () => localStorage.setItem('jww-viewer:opening', 'とても大きい図面.jww')));
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => !document.getElementById('welcome').classList.contains('hidden'), null, { timeout: 10000 });
+    await page.waitForTimeout(500);
+    const s = await state();
+    const last = await lastName();
+    check('前回の図面とは別の図面を開いている途中で落ちても、自動では開かず、その図面の名前で知らせる（前回の図面は残る）',
+      s.welcome && !s.scene && !s.loading && /「とても大きい図面\.jww」を開いている途中/.test(s.welcomeText) && last === 'small.jww' && s.recent.includes('small.jww'),
+      { ...s, last });
+    // 一覧から前回の図面を開けば、印は消えて元に戻る
+    await page.click('#btn-open-2');
+    await page.click('#recent-list .recent-open');
+    await titled('small.jww');
+    await page.waitForFunction(() => localStorage.getItem('jww-viewer:opening') === null, null, { timeout: 10000 });
+    check('一覧から開けば、開いている途中の印は消える', (await state()).opening === null);
+  }
+
+  // 渡された図面（iOS アプリ）を止めたとき：最初の画面に「もう一度開く」を出し、押したときだけ開く。
+  // ほかの図面を開けたら、止めた写しを片付ける（ここでは受け取りの口の代わりに、止めた図面を直接置いて確かめる）
+  {
+    const r = await page.evaluate(async () => {
+      const app = window.__jww;
+      const log = { retry: 0, discard: 0 };
+      window.__heldLog = log;
+      app.heldIncoming = { name: '渡された図面.jww', retry: async () => { log.retry++; return true; }, discard: async () => { log.discard++; } };
+      app.showInterrupted('渡された図面.jww');
+      const btn = document.getElementById('btn-retry-open');
+      const shown = !btn.classList.contains('hidden');
+      const text = document.querySelector('#welcome .welcome-body p')?.textContent ?? '';
+      btn.click();
+      await new Promise((res) => setTimeout(res, 50));
+      const afterClick = { retry: log.retry, hidden: btn.classList.contains('hidden'), held: !!app.heldIncoming };
+      // 止めたまま別の図面を開けた → 写しを片付ける
+      app.heldIncoming = { name: '渡された図面.jww', retry: async () => { log.retry++; return true; }, discard: async () => { log.discard++; } };
+      app.showInterrupted('渡された図面.jww');
+      return { shown, text, afterClick, log };
+    });
+    check('止めた渡された図面は、最初の画面に「もう一度開く」を出し、文は再試行を促す',
+      r.shown && /「渡された図面\.jww」を開いている途中/.test(r.text) && /もう一度お試しください/.test(r.text), r);
+    check('「もう一度開く」を押すと 1 回だけ開き直し、ボタンを隠す', r.afterClick.retry === 1 && r.afterClick.hidden && !r.afterClick.held, r);
+    await page.click('#btn-open-2');
+    await page.click('#recent-list .recent-open');
+    await titled('small.jww');
+    await page.waitForTimeout(300);
+    const after = await page.evaluate(() => ({ held: !!window.__jww.heldIncoming, hidden: document.getElementById('btn-retry-open').classList.contains('hidden') }));
+    const discarded = await page.evaluate(() => window.__heldLog.discard === 1 && window.__heldLog.retry === 1);
+    check('止めたまま別の図面を開けたら、止めた写しを片付け、「もう一度開く」を消す', !after.held && after.hidden && discarded, after);
   }
 
   await ctx.close();

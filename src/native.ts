@@ -17,8 +17,14 @@ export interface OpenHandlers {
    * 図面を開く。読み込みと端末への保存が済むと（失敗・中止でも）決着する Promise を返せば、
    * 渡されたときの写しはそれまで消さない（途中でアプリが落とされても、写しから開き直せるように）
    */
-  open: (buffer: ArrayBuffer, name: string) => void | Promise<unknown>;
+  open: (buffer: ArrayBuffer, name: string, source: string) => void | Promise<unknown>;
   fail: (message: string) => void;
+  /**
+   * 起動時の URL として届いた図面を、自動では開かずに止めておくか。前回その図面（source が同じ写し）を開いている途中で
+   * アプリが終わっていたら、true を返して止める（読み直すたびに同じ図面を開き、落ち続けないように）。
+   * 止めた図面は retry で開き直せ、discard で写しを片付けられる（どちらも利用者が選んだときだけ呼ぶ）
+   */
+  hold?: (name: string, source: string, retry: () => Promise<boolean>, discard: () => Promise<void>) => boolean;
 }
 
 /** 受け取った図面を読む方法（テストで差し替えられるように分けておく） */
@@ -45,6 +51,12 @@ const HANDLED_KEY = 'jww-viewer:received';
 function handledId(url: string, stamp: string | null | undefined): string {
   return `${fnv1a(new TextEncoder().encode(url)).toString(16)}:${stamp ?? ''}`;
 }
+
+/**
+ * 渡された写しを見分ける印（場所の指紋と、作られた日時・更新日時・大きさ）。ファイルの名前は入れない。
+ * 同じ図面をまた渡されると写しの日時が変わるので、読み直しで届いた前の URL と、新しく渡された図面を見分けられる
+ */
+export const incomingId = handledId;
 
 function wasHandled(url: string, stamp: string | null | undefined): boolean {
   try {
@@ -97,25 +109,39 @@ export function incomingHandler(
     const result = (async () => {
       const stamp = reader.stamp ? await reader.stamp(url).catch(() => undefined) : undefined;
       if (atLaunch && (stamp === null || (stamp !== undefined && wasHandled(url, stamp)))) return false;
-      h.receiving?.(fileNameOf(url));
-      let buffer: ArrayBuffer;
-      try {
-        buffer = await reader.read(url);
-      } catch {
-        markHandled(url, stamp);
-        h.fail('ファイルを読み取れませんでした');
-        return false;
-      }
-      // 最近の図面としてはアプリの中に取っておくので、渡されたときの写しは消してよい。
-      // ただし消すのは、読み込みと保存が済んでから（途中でアプリが落とされたら、読み直したあと写しから開き直す）
-      Promise.resolve(h.open(buffer, fileNameOf(url)))
-        .catch(() => {})
-        .then(() => {
+      const name = fileNameOf(url);
+      const source = handledId(url, stamp);
+      const deliver = async (): Promise<boolean> => {
+        h.receiving?.(name);
+        let buffer: ArrayBuffer;
+        try {
+          buffer = await reader.read(url);
+        } catch {
           markHandled(url, stamp);
-          if (isInboxCopy(url)) return reader.remove(url);
-        })
-        .catch(() => {});
-      return true;
+          h.fail('ファイルを読み取れませんでした');
+          return false;
+        }
+        // 最近の図面としてはアプリの中に取っておくので、渡されたときの写しは消してよい。
+        // ただし消すのは、読み込みと保存が済んでから（途中でアプリが落とされたら、読み直したあと写しから開き直す）
+        Promise.resolve(h.open(buffer, name, source))
+          .catch(() => {})
+          .then(() => {
+            markHandled(url, stamp);
+            if (isInboxCopy(url)) return reader.remove(url);
+          })
+          .catch(() => {});
+        return true;
+      };
+      // 前回この写しを開いている途中で終わっていたら、自動では開かない（開き直すかどうかは利用者が選ぶ）。
+      // 写しは消さずに残しておく（開き直すときに使う。元の場所のファイルにはどちらにしても触れない）
+      if (atLaunch && h.hold) {
+        const discard = async (): Promise<void> => {
+          markHandled(url, stamp);
+          if (isInboxCopy(url)) await reader.remove(url).catch(() => {});
+        };
+        if (h.hold(name, source, deliver, discard)) return false;
+      }
+      return deliver();
     })();
     recent.set(url, { at: t, result });
     return result;

@@ -1014,6 +1014,11 @@ body[data-bg="light"] #ruishin-panel {
   font-size: 13px;
 }
 
+/* 前回開けなかった図面を「もう一度開く」（「図面を開く」の上に） */
+.welcome-body .retry-btn {
+  margin-bottom: 10px;
+}
+
 /* 見本の図面を開く（「図面を開く」の下に、控えめな枠だけのボタンで） */
 .welcome-body .sample-btn {
   appearance: none;

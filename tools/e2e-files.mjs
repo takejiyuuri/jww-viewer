@@ -347,6 +347,109 @@ await recentHas(1);
   check('受け取りの記録にファイルの名前を残さない', r.markerHasName === false, r);
 }
 
+// ---------- 7c. 開いている途中で落ちた図面が、読み直しのあと起動時の URL としてまた届いたら、自動では開かない ----------
+{
+  const r = await page.evaluate(async () => {
+    const nat = await import('/src/native.ts');
+    localStorage.removeItem('jww-viewer:received');
+    const base = 'file:///private/var/mobile/Containers/Data/Application/X';
+    const log = { opened: [], sources: [], removed: [], held: [] };
+    const stamps = new Map();
+    const reader = {
+      read: async () => new Uint8Array([1, 2, 3]).buffer,
+      remove: async (url) => { log.removed.push(url.replace(base, '')); stamps.delete(url); },
+      stamp: async (url) => stamps.get(url) ?? null,
+    };
+    let clock = 1000;
+    let held = null;
+    let holdSource = null; // この印の写しなら止める（前回、開いている途中で終わった写し）
+    const h = {
+      open: (buf, name, source) => { log.opened.push(name); log.sources.push(source); },
+      fail: () => {},
+      hold: (name, source, retry, discard) => {
+        if (source !== holdSource) return false;
+        log.held.push(name);
+        held = { retry, discard };
+        return true;
+      },
+    };
+    const tick = () => new Promise((res) => setTimeout(res, 10));
+    const big = `${base}/Documents/Inbox/big.jww`;
+    stamps.set(big, 's1');
+
+    // 1 回目：開く（open に写しの印が渡る）。ここで落ちたとする（片付けまで進まない）
+    let handle = nat.incomingHandler(reader, { ...h, open: (buf, name, source) => { log.opened.push(name); log.sources.push(source); return new Promise(() => {}); } }, () => clock);
+    await handle(big);
+    const source = log.sources[0];
+    holdSource = source;
+
+    // 読み直し：起動時の URL として同じ写しが届く → 止める（開かない・写しは消さない・片付け済みにしない）
+    clock += 60000;
+    handle = nat.incomingHandler(reader, h, () => clock);
+    const first = await handle(big, true);
+    await tick();
+    const openedWhileHeld = log.opened.length;
+    const removedWhileHeld = log.removed.length;
+    // もう一度読み直しても、また止める（何度でも自動では開かない）
+    clock += 60000;
+    handle = nat.incomingHandler(reader, h, () => clock);
+    const second = await handle(big, true);
+    await tick();
+    const stillHeld = log.opened.length === openedWhileHeld && log.held.length === 2;
+
+    // 利用者が「もう一度開く」を押したときだけ開く（開けたら写しを片付ける）
+    const retried = await held.retry();
+    await tick();
+    const openedOnRetry = log.opened.length - openedWhileHeld;
+    const removedAfterRetry = log.removed.slice();
+
+    // 止めた写しを片付ける：写しだけ消し、片付け済みにする（読み直しで届いても開かない）
+    const big2 = `${base}/tmp/io.github.takejiyuuri.mitehakaru-Inbox/big2.jww`;
+    stamps.set(big2, 's2');
+    const h2 = { ...h, open: (buf, name, source) => { log.sources.push(source); return new Promise(() => {}); } };
+    clock += 60000;
+    handle = nat.incomingHandler(reader, h2, () => clock);
+    await handle(big2);
+    holdSource = log.sources[log.sources.length - 1];
+    clock += 60000;
+    handle = nat.incomingHandler(reader, h, () => clock);
+    await handle(big2, true);
+    await held.discard();
+    const removedOnDiscard = log.removed.includes('/tmp/io.github.takejiyuuri.mitehakaru-Inbox/big2.jww');
+    stamps.set(big2, 's2'); // 写しが残っていたとしても
+    clock += 60000;
+    handle = nat.incomingHandler(reader, h, () => clock);
+    const afterDiscard = await handle(big2, true);
+
+    // 同じ名前の図面を新しく渡されたとき（写しの日時が変わる）は、止めずに開く
+    holdSource = source;
+    stamps.set(big, 's1-new');
+    const before = log.opened.length;
+    clock += 60000;
+    handle = nat.incomingHandler(reader, h, () => clock);
+    const fresh = await handle(big, true);
+    // 動いている間に渡された図面（起動時の URL ではない）は、止めずに開く
+    stamps.set(big, 's1');
+    clock += 60000;
+    const live = await handle(big, false);
+    await tick();
+    localStorage.removeItem('jww-viewer:received');
+    return {
+      sourceHasName: /big/.test(source ?? 'big'), first, second, openedWhileHeld, removedWhileHeld, stillHeld,
+      retried, openedOnRetry, removedAfterRetry, removedOnDiscard, afterDiscard,
+      fresh, live, freshOpened: log.opened.length - before,
+    };
+  });
+  check('開いている途中で落ちた写しが読み直しで届いても、自動では開かず、写しも消さない（何度読み直しても同じ）',
+    r.first === false && r.second === false && r.openedWhileHeld === 1 && r.removedWhileHeld === 0 && r.stillHeld, r);
+  check('止めた図面は「もう一度開く」を選んだときだけ開き、開けたら写しを片付ける',
+    r.retried === true && r.openedOnRetry === 1 && r.removedAfterRetry.includes('/Documents/Inbox/big.jww'), r);
+  check('止めた写しを片付けると、写しだけを消し、次に届いても開かない', r.removedOnDiscard && r.afterDiscard === false, r);
+  check('同じ名前でも新しく渡された図面や、動いている間に渡された図面は止めずに開く',
+    r.fresh === true && r.live === true && r.freshOpened === 2, r);
+  check('写しの印にファイルの名前を入れない', r.sourceHasName === false, r);
+}
+
 // ---------- 7b. 読めないファイルは最近の一覧に入れず、図面を開いていれば最初の画面で覆わない ----------
 {
   const bad = path.join(root, 'package.json');

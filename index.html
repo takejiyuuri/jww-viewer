@@ -330,6 +330,8 @@
   <div class="sheet-body welcome-body">
     <h1>JWWミテハカール</h1>
     <p>Jw_cad の図面（.jww）をそのまま開いて、実寸で長さを測れます。寸法を累進寸法に直して見ることもできます。</p>
+    <!-- 前回、渡された図面を開いている途中でアプリが終了していたときだけ出す。押したときだけ開き直す -->
+    <button id="btn-retry-open" class="primary retry-btn hidden">もう一度開く</button>
     <button id="btn-open-2" class="primary">図面を開く</button>
     <!-- 手元に図面がなくても試せるように、アプリに入れた見本の図面を開く -->
     <button id="btn-sample" class="sample-btn">見本の図面を開く</button>
