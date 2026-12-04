@@ -237,6 +237,9 @@ check('距離・面積・体積・角度の値（累進を表示したまま）'
   await page.click('#btn-ruishin-on');
   await page.click('#btn-tool-measure');
   await wait(300);
+  // 「記録」を押したあとは、記録したと分かるよう値の段を 1 秒だけ残してから畳む（setIdle）。
+  // 畳み終える前に測ると、値の段のぶんパネルが高く測れてしまう（機械の速さで結果が変わっていた）ので、畳むまで待つ
+  await page.waitForFunction(() => document.getElementById('readout').classList.contains('idle'), null, { timeout: 5000 });
   const offArea = await areaOf();
   const off = await st();
   check('累進を切って計測しているときは「累進」ボタンに点は出ない', !off.on && !off.dot && off.label === '累進' && off.hidden === 0 && !off.layer, off);
