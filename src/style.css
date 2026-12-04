@@ -1428,6 +1428,7 @@ body.ui-hidden #display-panel,
 body.ui-hidden #info-panel,
 body.ui-hidden #files-panel,
 body.ui-hidden #records-panel,
+body.ui-hidden #missing-panel,
 body.ui-hidden #color-pop {
   display: none;
 }
@@ -2534,4 +2535,132 @@ body[data-bg="light"] #inspect-actions {
   #shell {
     --readout-w: 380px;
   }
+}
+
+/* ---- 一部未表示（上限に当たって実際に図形が欠けた図面） ---- */
+/* 図面名と、その下の「⚠ 一部未表示」。図面名の幅は変えず、2 行にしても上のバーの高さ（36px）に収める */
+.title-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.title-wrap .title {
+  flex: none;
+  width: 100%;
+}
+
+.title-wrap:has(> .missing-line:not(.hidden)) .title {
+  font-size: 12px;
+  line-height: 15px;
+}
+
+.missing-line {
+  position: relative;
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 15px;
+  font-weight: 700;
+  color: #fbbf24;
+  white-space: nowrap;
+}
+
+/* 押せる所は図面名の所まで広げる（上のバーの中だけ。左右のボタンとは重ねない） */
+.missing-line::after {
+  content: '';
+  position: absolute;
+  inset: -18px 0 -8px;
+}
+
+body[data-bg="light"] .missing-line {
+  color: #b45309;
+}
+
+/* ボタンを隠しているあいだの印（元に戻すボタンの左隣。小さな丸） */
+.missing-full {
+  display: none;
+  position: absolute;
+  top: calc(var(--safe-top) + 8px);
+  right: calc(var(--safe-right) + 10px + 44px + 8px);
+  z-index: 30;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  border-radius: 50%;
+  background: rgba(22, 24, 32, 0.72);
+  color: #fbbf24;
+  font-size: 18px;
+  padding: 0;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+body.ui-hidden .missing-full:not(.hidden) {
+  display: flex;
+}
+
+.missing-lead {
+  margin: 0 0 12px;
+  line-height: 1.6;
+}
+
+.missing-list {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+.missing-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.5;
+}
+
+.missing-list li .n {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.missing-head {
+  margin: 14px 0 4px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.missing-note {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #fbbf24;
+}
+
+/* 横向きでは上のバーのぼかしが無いので、題名と同じく縁取りで読めるようにする */
+@media (orientation: landscape) and (max-height: 500px) {
+  .missing-line {
+    text-shadow: 0 0 3px rgba(11, 12, 16, 0.95), 0 0 8px rgba(11, 12, 16, 0.8);
+  }
+
+  body[data-bg="light"] .missing-line {
+    text-shadow: 0 0 3px #fff, 0 0 8px rgba(255, 255, 255, 0.9);
+  }
+}
+
+/* 累進のパネルの一部未表示の注意は、ほかの文と横に並べず、それぞれ 1 行を使う */
+.ruishin-body:has(> .missing-ruishin) > * {
+  grid-column: 1 / -1;
 }

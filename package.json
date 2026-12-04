@@ -37,6 +37,7 @@
     "verify:sxf": "node tools/verify-sxf.ts",
     "e2e:sxf": "node tools/e2e-sxf.mjs",
     "verify:ruishin": "node tools/verify-ruishin.ts",
+    "verify:missing": "node tools/verify-missing.ts",
     "e2e:ruishin": "node tools/e2e-ruishin.mjs",
     "e2e:upgrade": "node tools/e2e-upgrade.mjs",
     "e2e:usability": "node tools/e2e-usability.mjs",

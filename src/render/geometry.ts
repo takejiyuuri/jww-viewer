@@ -3,8 +3,9 @@ import type {
   JwwArc, JwwBlockDef, JwwCommon, JwwDim, JwwDocument, JwwEntities, JwwHeader, JwwLine, JwwSolid, JwwText,
 } from '../jww/types.ts';
 import {
-  AUX_LINE_STYLE, AUX_STYLE_PEN, Builder, DASH_STYLES, IDENTITY, KIND, MAX_EXPANSIONS, Palette, SNAP_FLAG, TRUNCATED_WARNING,
-  apply, colorref, compose, finishScene, finite4, type Bounds, type ColorSource, type Scene, type Xform,
+  AUX_LINE_STYLE, AUX_STYLE_PEN, Builder, DASH_STYLES, IDENTITY, KIND, MAX_DEPTH, MAX_EXPANSIONS, Palette, SNAP_FLAG,
+  apply, colorref, compose, finishScene, finite4, missingWarnings,
+  type Bounds, type ColorSource, type MissingKind, type Scene, type Xform,
 } from './builder.ts';
 
 export * from './builder.ts';
@@ -278,20 +279,37 @@ function emitDim(b: Builder, d: JwwDim, t: Xform, inherit: number | null, block:
   b.end(len);
 }
 
+/**
+ * 図形を並びの順に書き出す。いちばん外側（top）では 1 つずつを欠けたかどうか数える単位にする
+ * （部品の中では、配置した部品の側でまとめて数える）
+ */
+function each<T>(b: Builder, top: boolean, kind: MissingKind, list: readonly T[], emit: (x: T) => void): void {
+  if (!top) {
+    for (const x of list) emit(x);
+    return;
+  }
+  for (const x of list) {
+    b.itemStart();
+    emit(x);
+    b.itemEnd(kind);
+  }
+}
+
 function emitEntities(
   b: Builder, defs: Map<number, JwwBlockDef>, e: JwwEntities, t: Xform, depth: number,
   open: Set<number>, inherit: number | null, block: number,
 ): void {
   // 上限に達したら、それ以上は展開しない（同じ部品を何重にも配置した入れ子で、時間とメモリを使い果たさないように）
-  if (b.truncated) return;
-  if (++b.expanded > MAX_EXPANSIONS) { b.truncated = true; return; }
-  for (const l of e.lines) emitLine(b, l, t, inherit, block);
-  for (const a of e.arcs) emitArc(b, a, t, inherit, block);
-  for (const s of e.solids) emitSolid(b, s, t, inherit, block);
-  for (const m of e.texts) emitText(b, m, t, inherit, block);
+  if (b.truncated) { b.lose(); return; }
+  if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); b.lose(); return; }
+  const top = depth === 0;
+  each(b, top, 'line', e.lines, (l) => emitLine(b, l, t, inherit, block));
+  each(b, top, 'arc', e.arcs, (a) => emitArc(b, a, t, inherit, block));
+  each(b, top, 'solid', e.solids, (s) => emitSolid(b, s, t, inherit, block));
+  each(b, top, 'text', e.texts, (m) => emitText(b, m, t, inherit, block));
 
-  for (const p of e.points) {
-    if (p.temporary) continue;
+  each(b, top, 'point', e.points, (p) => {
+    if (p.temporary) return;
     const [x, y] = apply(t, p.x, p.y);
     const layer = layerOf(p, inherit);
     const color = b.palette.entry(p.penColor);
@@ -301,13 +319,31 @@ function emitEntities(
     b.addDot(x, y, b.pointRadius(p.penColor), color, layer);
     b.end();
     b.track(x, y);
+  });
+
+  each(b, top, 'dim', e.dims, (d) => emitDim(b, d, t, inherit, block));
+
+  // 自分や祖先を参照し返すブロック・定義の無いブロックは、もともと出さないので、欠けた数には入れない
+  const drawable = (from: number): number => {
+    let n = 0;
+    for (let i = from; i < e.blocks.length; i++) {
+      const ref = e.blocks[i];
+      if (!open.has(ref.defNo) && defs.has(ref.defNo)) n++;
+    }
+    return n;
+  };
+  if (depth >= MAX_DEPTH) {
+    // 入れ子が深すぎる配置は出さない（壊れたファイル向けの守り）。出さなかった数は数えて知らせる
+    if (b.truncated) b.skip('block', drawable(0));
+    else b.skipDeep(drawable(0));
+    return;
   }
-
-  for (const d of e.dims) emitDim(b, d, t, inherit, block);
-
-  if (depth >= 16) return;
-  for (const ref of e.blocks) {
-    if (b.truncated) return;
+  for (let i = 0; i < e.blocks.length; i++) {
+    if (b.truncated) {
+      b.skip('block', drawable(i));
+      return;
+    }
+    const ref = e.blocks[i];
     // 自分や祖先を参照し返すブロックがあると際限なく展開されるので、
     // 展開中の定義番号を覚えておいて、戻る辺を捨てる。
     if (open.has(ref.defNo)) continue;
@@ -323,10 +359,12 @@ function emitEntities(
     open.add(ref.defNo);
     // 部品の中身は、いちばん外側で配置したレイヤに従って表示・非表示が決まる。
     // 部品の名前は、その図形をじかに含んでいる部品のものを使う。
+    if (top) b.itemStart();
     emitEntities(
       b, defs, def.entities, compose(local, t), depth + 1, open,
       inherit ?? layerOf(ref, null), b.blockOf(ref.defNo, () => blockName(def, ref.defNo)),
     );
+    if (top) b.itemEnd('block');
     open.delete(ref.defNo);
   }
 }
@@ -377,9 +415,8 @@ export function buildScene(doc: JwwDocument): Scene {
     },
   });
   emitEntities(b, doc.blockDefs, doc.entities, IDENTITY, 0, new Set(), null, -1);
-  if (b.truncated) {
-    doc.warnings.push(TRUNCATED_WARNING);
-  }
+  // 上限に当たっても、実際に欠けた図形が無ければ知らせない
+  doc.warnings.push(...missingWarnings(b.missingReport()));
 
   const scales = new Float64Array(16);
   for (let i = 0; i < 16; i++) scales[i] = h.groups[i]?.scale || 1;

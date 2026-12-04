@@ -4,8 +4,8 @@
  * 縮尺は「単位を mm に直す倍率」。利用者が選んだ縮尺は画面の側で掛け直す
  */
 import {
-  Builder, IDENTITY, KIND, MAX_EXPANSIONS, Palette, SNAP_FLAG, TRUNCATED_WARNING, apply, compose, finishScene,
-  type Scene, type Xform,
+  Builder, IDENTITY, KIND, MAX_DEPTH, MAX_EXPANSIONS, Palette, SNAP_FLAG, apply, compose, finishScene, missingWarnings,
+  type MissingKind, type Scene, type Xform,
 } from '../render/builder.ts';
 import {
   bulgeArc, emitConic, emitFill, emitPolyline, emitRings, emitTextItem, fitPoints, hatchSegments, splinePoints,
@@ -20,8 +20,21 @@ import type {
   DxfCommon, DxfDocument, DxfEntity, DxfHatch, DxfLayer, DxfMText, DxfText, HatchLoop,
 } from './types.ts';
 
-/** 部品の入れ子の深さの上限 */
-const MAX_DEPTH = 16;
+/** 欠けた図形を数えるときの、DXF の図形の種類の分け方 */
+function missingKind(type: string): MissingKind {
+  switch (type) {
+    case 'LINE': case 'XLINE': case 'RAY': return 'line';
+    case 'ARC': case 'CIRCLE': case 'ELLIPSE': return 'arc';
+    case 'POLYLINE': case 'SPLINE': case 'LEADER': return 'polyline';
+    case 'SOLID': case '3DFACE': return 'solid';
+    case 'HATCH': return 'hatch';
+    case 'TEXT': case 'MTEXT': return 'text';
+    case 'POINT': return 'point';
+    case 'DIMENSION': return 'dim';
+    case 'INSERT': return 'block';
+    default: return 'other';
+  }
+}
 /** ハッチングの模様の線の上限（図面全体） */
 const MAX_PATTERN_SEGMENTS = 200_000;
 /** 座標が OCS（押し出しの向きで決まる座標系）の図形。ほかは WCS */
@@ -169,11 +182,21 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
   const layerByIndex = (k: number): DxfLayer => layers[k] ?? layers[0];
 
   const emitList = (list: DxfEntity[], ctx: Context, open: Set<string>): void => {
-    if (b.truncated) return;
-    if (++b.expanded > MAX_EXPANSIONS) { b.truncated = true; return; }
-    for (const e of list) {
-      if (b.truncated) return;
+    if (b.truncated) { b.lose(); return; }
+    if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); b.lose(); return; }
+    // いちばん外側では 1 つずつを、欠けたかどうか数える単位にする（部品の中は配置した側でまとめて数える）
+    const top = ctx.depth === 0 && !ctx.dim;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (b.truncated) {
+        // 打ち切ったあとの図形は出さない。いちばん外側なら種類ごとに数える
+        if (top) for (let k = i; k < list.length; k++) b.skip(missingKind(list[k].type), 1);
+        else b.lose();
+        return;
+      }
+      if (top) b.itemStart();
       emitEntity(e, ctx, open);
+      if (top) b.itemEnd(missingKind(e.type));
     }
   };
 
@@ -193,7 +216,11 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
       const def = doc.blocks.get(e.block.toUpperCase());
       if (!def) {
         missing.add(e.block);
-      } else if (ctx.depth < MAX_DEPTH && !open.has(def.name.toUpperCase())) {
+      } else if (ctx.depth >= MAX_DEPTH && !open.has(def.name.toUpperCase())) {
+        // 入れ子が深すぎる配置は出さない（壊れたファイル向けの守り）。出さなかった数は数えて知らせる
+        if (b.truncated) b.lose();
+        else b.skipDeep(1);
+      } else if (!open.has(def.name.toUpperCase())) {
         const rot = (e.rotation * Math.PI) / 180;
         const cos = Math.cos(rot), sin = Math.sin(rot);
         const a = e.sx * cos, bb = e.sx * sin, c = -e.sy * sin, d = e.sy * cos;
@@ -208,8 +235,11 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
           depth: ctx.depth + 1, dim: ctx.dim,
         };
         open.add(key);
+        // 打ち切ったら残りの繰り返しは出さない。出さなかった繰り返しがあれば、この配置は欠けたことにする
+        let done = 0;
         for (let r = 0; r < rows && !b.truncated; r++) {
           for (let k = 0; k < cols && !b.truncated; k++) {
+            done++;
             const gx = k * (e.colSpacing || 0), gy = r * (e.rowSpacing || 0);
             const ox = e.x + cos * gx - sin * gy, oy = e.y + sin * gx + cos * gy;
             // 基点を原点に寄せてから倍率・回転を掛け、配置点へ動かす
@@ -217,6 +247,7 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
             emitList(def.entities, { ...inner, t: compose(local, t) }, open);
           }
         }
+        if (done < rows * cols) b.lose();
         open.delete(key);
       }
       // 属性は配置した側の座標で持っている
@@ -231,7 +262,12 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
       const def = doc.blocks.get(e.block.toUpperCase());
       if (!def) { missing.add(e.block); return; }
       const key = def.name.toUpperCase();
-      if (ctx.depth >= MAX_DEPTH || open.has(key)) return;
+      if (open.has(key)) return;
+      if (ctx.depth >= MAX_DEPTH) {
+        if (b.truncated) b.lose();
+        else b.skipDeep(1);
+        return;
+      }
       const dim: DimContext = { x3: e.x3, y3: e.y3, x4: e.x4, y4: e.y4, members: [], text: -1, length: NaN };
       open.add(key);
       // 寸法の匿名部品の中身は WCS（基点は原点）
@@ -460,7 +496,8 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
   emitList(doc.entities, {
     t: base, layer: null, color: { pen: 7, rgb: -1 }, ltype: 'CONTINUOUS', block: -1, depth: 0, dim: null,
   }, new Set());
-  if (b.truncated) warnings.push(TRUNCATED_WARNING);
+  // 上限に当たっても、実際に欠けた図形が無ければ知らせない
+  warnings.push(...missingWarnings(b.missingReport()));
   if (missing.size) warnings.push(`見つからない部品があります（${missing.size} 種類）`);
   if (gridCut) warnings.push(`MINSERT の繰り返しが多すぎるため、${MAX_GRID} 個までにしました`);
   if (patternCut) warnings.push('ハッチングの模様の線が多すぎるため、一部を省きました');

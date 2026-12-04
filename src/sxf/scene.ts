@@ -5,8 +5,8 @@
  * 枠のまま。レイヤはレイヤコード k を 0〜255 の k − 1 に。レイヤは受け継がない（中の図形が自分のレイヤを持つ）
  */
 import {
-  ARC_TOLERANCE, Builder, IDENTITY, KIND, MAX_EXPANSIONS, Palette, SNAP_FLAG, TRUNCATED_WARNING, apply, compose,
-  finishScene, type Bounds, type Scene, type Xform,
+  ARC_TOLERANCE, Builder, IDENTITY, KIND, MAX_DEPTH, MAX_EXPANSIONS, Palette, SNAP_FLAG, apply, compose,
+  finishScene, missingWarnings, type Bounds, type MissingKind, type Scene, type Xform,
 } from '../render/builder.ts';
 import {
   emitConic, emitRings, emitTextItem, fitPoints, hatchSegments, ringArea, splinePoints, type Conic, type PatternFamily,
@@ -17,8 +17,22 @@ import type {
   SxfArrow, SxfCompositeCurve, SxfDocument, SxfFeature, SxfStyle, SxfText,
 } from './types.ts';
 
-/** 複合図形の入れ子の深さの上限（OCF の実装規約は 10 階層） */
-const MAX_DEPTH = 16;
+// 複合図形の入れ子の深さの上限は MAX_DEPTH（16。OCF の実装規約は 10 階層）
+
+/** 欠けた図形を数えるときの、SXF の図形の種類の分け方 */
+function missingKind(f: SxfFeature): MissingKind {
+  switch (f.t) {
+    case 'line': return 'line';
+    case 'circle': case 'ellipse': case 'arc': case 'ellipseArc': return 'arc';
+    case 'polyline': case 'spline': case 'bspline': case 'clothoid': return 'polyline';
+    case 'point': case 'symbol': return 'point';
+    case 'text': return 'text';
+    case 'locate': return 'block';
+    case 'dim': return 'dim';
+    case 'hatch': return f.kind === 'fill' ? 'solid' : 'hatch';
+    default: return 'other';
+  }
+}
 /** ハッチングの模様の線の上限（図面全体） */
 const MAX_PATTERN_SEGMENTS = 200_000;
 /** 矢印の長さ（倍率 1 のとき。図形の座標）。仕様の本文で確かめられなかった値（未確認） */
@@ -119,7 +133,14 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
   let tiles = 0;
   let symbols = 0;
 
-  interface Ctx { t: Xform; slot: number; block: number; depth: number }
+  /** top は、欠けたかどうかを 1 つずつ数える段（用紙と、そこに配置した部分図の中） */
+  interface Ctx { t: Xform; slot: number; block: number; depth: number; top: boolean }
+  /** 部分図（複合図形の種類 1・2）の配置か。部分図は図面の大部分を収めるので、中の図形を 1 つずつ数える */
+  const isSheet = (f: SxfFeature): boolean => {
+    if (f.t !== 'locate') return false;
+    const kind = doc.figures.get(f.name)?.kind;
+    return kind === 1 || kind === 2;
+  };
 
   const count = (k: string): void => { counts[k] = (counts[k] ?? 0) + 1; };
 
@@ -298,11 +319,26 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
   };
 
   const emitList = (list: SxfFeature[], ctx: Ctx, open: Set<string>): void => {
-    if (b.truncated) return;
-    if (++b.expanded > MAX_EXPANSIONS) { b.truncated = true; return; }
-    for (const f of list) {
-      if (b.truncated) return;
+    // 中身をまったく出さないとき、数える段（部分図の中）なら中の図形を種類ごとに数える
+    const drop = (): void => {
+      if (ctx.top) for (const f of list) b.skip(missingKind(f), 1);
+      else b.lose();
+    };
+    if (b.truncated) { drop(); return; }
+    if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); drop(); return; }
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (b.truncated) {
+        // 打ち切ったあとの図形は出さない。数える段なら種類ごとに数える（部分図の配置は中身を数えられないので 1 つの部品として）
+        if (ctx.top) for (let k = i; k < list.length; k++) b.skip(missingKind(list[k]), 1);
+        else b.lose();
+        return;
+      }
+      // 部分図の配置は、中の図形を 1 つずつ数えるので、配置そのものは単位にしない
+      const unit = ctx.top && !isSheet(f);
+      if (unit) b.itemStart();
       emitFeature(f, ctx, open);
+      if (unit) b.itemEnd(missingKind(f));
     }
   };
 
@@ -377,7 +413,13 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
         count('locate');
         const fig = doc.figures.get(f.name);
         if (!fig) { missing.add(f.name); break; }
-        if (ctx.depth >= MAX_DEPTH || open.has(f.name)) break;
+        if (open.has(f.name)) break;
+        if (ctx.depth >= MAX_DEPTH) {
+          // 入れ子が深すぎる配置は出さない（壊れたファイル向けの守り）。出さなかった数は数えて知らせる
+          if (b.truncated) b.lose();
+          else b.skipDeep(1);
+          break;
+        }
         const r = (f.angle * Math.PI) / 180;
         const cos = Math.cos(r), sin = Math.sin(r);
         const rx = Number.isFinite(f.rx) && f.rx !== 0 ? f.rx : 1;
@@ -401,7 +443,9 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
           block = b.blockOf(f.name, () => f.name);
         }
         open.add(f.name);
-        emitList(fig.features, { t: compose(local, t), slot, block, depth: ctx.depth + 1 }, open);
+        emitList(fig.features, {
+          t: compose(local, t), slot, block, depth: ctx.depth + 1, top: ctx.top && (fig.kind === 1 || fig.kind === 2),
+        }, open);
         open.delete(f.name);
         break;
       }
@@ -507,9 +551,10 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
     }
   };
 
-  emitList(doc.sheetFeatures, { t: IDENTITY, slot: 0, block: -1, depth: 0 }, new Set());
+  emitList(doc.sheetFeatures, { t: IDENTITY, slot: 0, block: -1, depth: 0, top: true }, new Set());
 
-  if (b.truncated) warnings.push(TRUNCATED_WARNING);
+  // 上限に当たっても、実際に欠けた図形が無ければ知らせない
+  warnings.push(...missingWarnings(b.missingReport()));
   if (missing.size) warnings.push(`見つからない複合図形があります（${missing.size} 種類）`);
   if (slotCut) warnings.push('部分図が多すぎるため、255 個目からは同じ縮尺の枠にまとめました');
   if (patternCut) warnings.push('ハッチングの模様の線が多すぎるため、一部を省きました');
