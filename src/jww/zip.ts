@@ -6,7 +6,10 @@
 export interface ZipEntry {
   /** フォルダを除いたファイル名 */
   name: string;
-  buffer: ArrayBuffer;
+  /** 展開したあとの大きさ（ZIP に書いてある値） */
+  size: number;
+  /** 展開して中身を返す（呼ぶたびに展開する）。展開するまでは ZIP の中身だけを持つ */
+  extract(): Promise<ArrayBuffer>;
 }
 
 /** 先頭が ZIP の印（PK\x03\x04）か */
@@ -15,8 +18,10 @@ export function isZipHead(b: Uint8Array): boolean {
 }
 
 /**
- * ZIP の中の図面（拡張子が formats のどれか。既定は .jww・.dxf・.sfc・.p21）をすべて取り出す（名前は ZIP の並び順）。
- * 図面がなければ空の配列。展開後の合計が maxBytes を超えるもの（ZIP 爆弾など）は、展開しきる前に止める
+ * ZIP の中の図面（拡張子が formats のどれか。既定は .jww・.dxf・.sfc・.p21）を一覧にする（名前は ZIP の並び順）。
+ * 図面がなければ空の配列。ここでは展開しない（開くと決めた図面だけを extract で展開する。
+ * いくつも入った ZIP で、選ばない図面までメモリに広げないように）。
+ * 展開後の大きさが maxBytes を超えるもの（ZIP 爆弾など）は一覧の時点で断り、展開も記録された大きさを超えたら止める
  */
 export async function drawingsInZip(
   buffer: ArrayBuffer, maxBytes: number, formats: readonly string[] = ['jww', 'dxf', 'sfc', 'p21'],
@@ -37,7 +42,6 @@ export async function drawingsInZip(
   if (count === 0xffff || p === 0xffffffff) throw new Error('この ZIP の形式（ZIP64）には対応していません');
 
   const out: ZipEntry[] = [];
-  let total = 0;
   for (let k = 0; k < count; k++) {
     if (p + 46 > bytes.length || v.getUint32(p, true) !== 0x02014b50) throw new Error('ZIP の形式が読めません');
     const flags = v.getUint16(p + 8, true);
@@ -57,24 +61,38 @@ export async function drawingsInZip(
     if (!formats.includes(ext) || name.startsWith('._') || /(^|[/\\])__MACOSX[/\\]/.test(path)) continue;
     if (flags & 1) throw new Error('パスワード付きの ZIP には対応していません');
     if (method !== 0 && method !== 8) throw new Error('この ZIP の圧縮方式には対応していません');
-    total += usize;
-    if (usize > maxBytes || total > maxBytes) throw new Error('ZIP の中の図面が大きすぎます');
+    if (usize > maxBytes) throw new Error('ZIP の中の図面が大きすぎます');
 
     if (local + 30 > bytes.length || v.getUint32(local, true) !== 0x04034b50) throw new Error('ZIP の形式が読めません');
     const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
     const data = bytes.subarray(start, start + csize);
     if (data.length !== csize) throw new Error('ZIP が途中で切れています');
-    out.push({ name, buffer: method === 0 ? data.slice().buffer : await inflate(data, usize) });
+    out.push({ name, size: usize, extract: () => (method === 0 ? Promise.resolve(data.slice().buffer) : inflate(data, usize)) });
   }
   return out;
 }
 
-/** deflate を展開する。記録された大きさを超えたらそこで止める */
-async function inflate(data: Uint8Array, size: number): Promise<ArrayBuffer> {
+/** 展開の流れに一度に渡す圧縮データの大きさ */
+const FEED = 1 << 20;
+
+/** deflate を展開する。記録された大きさを超えたらそこで止める。圧縮データは複製せずに少しずつ流し込む */
+async function inflate(data: Uint8Array<ArrayBuffer>, size: number): Promise<ArrayBuffer> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('この端末では ZIP を展開できません（iOS 16.4 以降が必要です）');
   }
-  const reader = new Blob([data.slice()]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const stream = new DecompressionStream('deflate-raw');
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  // 書き込みは読み出しと並べて進める（読み出しを待たずに全部書こうとすると、流れが詰まって止まる）
+  const feeding = (async () => {
+    for (let i = 0; i < data.length; i += FEED) {
+      await writer.ready;
+      await writer.write(data.subarray(i, i + FEED));
+    }
+    await writer.close();
+  })();
+  // 読み出し側で止めたときの書き込みの失敗は、下の読み出しの側で知らせる
+  feeding.catch(() => {});
   const out = new Uint8Array(size);
   let n = 0;
   for (;;) {
@@ -87,6 +105,7 @@ async function inflate(data: Uint8Array, size: number): Promise<ArrayBuffer> {
     out.set(value, n);
     n += value.length;
   }
+  await feeding;
   if (n !== size) throw new Error('ZIP を展開できませんでした');
   return out.buffer;
 }
