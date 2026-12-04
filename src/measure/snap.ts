@@ -29,6 +29,8 @@ const WEIGHT: Record<SnapKind, number> = {
 
 /** 1 セルにまたがりすぎる線分は個別に持たず全件走査に回す */
 const BIG_SPAN = 24;
+/** 調べ済みの印（2 バイト）に使う回の番号の上限。ここに届いたら印を全部消して 1 から数え直す */
+export const VISIT_LIMIT = 0xffff;
 
 /** 交点を求めるために掛け合わせる線分の数（指に近い順の先頭から） */
 const CROSS_MAX = 60;
@@ -230,38 +232,114 @@ function arcMidAngle(c: Curve): number {
   return c.start + (c.sweep * (k - 1 + f)) / steps;
 }
 
+/** 線分ごとの元の式の番号（Scene.curves の何件目か）を引く。円・円弧・楕円を折った線分でなければ -1 */
+export interface CurveMap {
+  of(i: number): number;
+}
+
+/** 線分ごとに 1 つずつ番号を持つ形。式の範囲が重なっているときだけ使う */
+class DenseCurveMap implements CurveMap {
+  private readonly table: Int32Array;
+  constructor(table: Int32Array) {
+    this.table = table;
+  }
+  of(i: number): number {
+    return this.table[i] ?? -1;
+  }
+}
+
 /**
- * 線分ごとの元の式の番号（Scene.curves の何件目か）。円・円弧・楕円を折った線分でなければ -1。
- * 1 つの図形が複数の式を持てる（折れ線の中のふくらみの弧）ので、図形ではなく線分で引く
+ * 式ごとの線分の範囲だけを持つ形。範囲は線分の順に並び、重ならないので、
+ * i を含む範囲を二分探索で探せば、線分ごとに番号を持つ形と同じ答えになる
  */
-export function curveIndex(scene: Scene): Int32Array {
+class RangeCurveMap implements CurveMap {
+  private readonly from: Int32Array;
+  private readonly to: Int32Array;
+  private readonly curve: Int32Array;
+  constructor(from: Int32Array, to: Int32Array, curve: Int32Array) {
+    this.from = from;
+    this.to = to;
+    this.curve = curve;
+  }
+  of(i: number): number {
+    const from = this.from;
+    let lo = 0, hi = from.length - 1, at = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (from[mid] <= i) {
+        at = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return at >= 0 && i < this.to[at] ? this.curve[at] : -1;
+  }
+}
+
+/** 式 k が受け持つ線分の範囲 [from, to)。図形の線分の数で切る */
+function curveRange(scene: Scene, k: number, lines: number): [number, number] {
+  const ranges = scene.curveLines;
+  let from: number, count: number;
+  if (ranges && ranges.length >= (k + 1) * 2) {
+    from = ranges[k * 2];
+    count = ranges[k * 2 + 1];
+  } else {
+    // 範囲の無い古い形は、図形の線分すべて
+    const e = scene.entities;
+    const ent = scene.curves[k * CURVE_STRIDE];
+    from = e.lineStart[ent] ?? 0;
+    count = e.lineCount[ent] ?? 0;
+  }
+  return [from, Math.min(lines, from + count)];
+}
+
+/**
+ * 線分ごとの元の式の番号を、線分 1 本ずつの表にしたもの（重なりがあれば後の式が勝つ）。
+ * 吸着の索引は curveIndex（範囲だけを持つ軽い形）を使う。これは同じ答えになるかを確かめるための元の形
+ */
+export function curveIndexArray(scene: Scene): Int32Array {
   const lines = scene.lineEntity.length;
   const out = new Int32Array(lines).fill(-1);
-  const curves = scene.curves;
-  const ranges = scene.curveLines;
-  const e = scene.entities;
-  for (let k = 0; k < curves.length / CURVE_STRIDE; k++) {
-    let from: number, count: number;
-    if (ranges && ranges.length >= (k + 1) * 2) {
-      from = ranges[k * 2];
-      count = ranges[k * 2 + 1];
-    } else {
-      // 範囲の無い古い形は、図形の線分すべて
-      const ent = curves[k * CURVE_STRIDE];
-      from = e.lineStart[ent] ?? 0;
-      count = e.lineCount[ent] ?? 0;
-    }
-    const to = Math.min(lines, from + count);
+  for (let k = 0; k < scene.curves.length / CURVE_STRIDE; k++) {
+    const [from, to] = curveRange(scene, k, lines);
     for (let i = from; i < to; i++) out[i] = k;
   }
   return out;
 }
 
 /**
+ * 線分ごとの元の式の番号（Scene.curves の何件目か）。円・円弧・楕円を折った線分でなければ -1。
+ * 1 つの図形が複数の式を持てる（折れ線の中のふくらみの弧）ので、図形ではなく線分で引く。
+ * ふつうは式ごとの範囲が線分の順に並んで重ならないので、範囲だけを持つ（線分 1 本ごとに 4 バイト持たない）。
+ * 並びが崩れている・重なっているときは、線分ごとの表に戻す（どちらでも答えは curveIndexArray と同じ）
+ */
+export function curveIndex(scene: Scene): CurveMap {
+  const lines = scene.lineEntity.length;
+  const n = Math.floor(scene.curves.length / CURVE_STRIDE);
+  const from = new Int32Array(n);
+  const to = new Int32Array(n);
+  const curve = new Int32Array(n);
+  let m = 0;
+  let end = 0;
+  for (let k = 0; k < n; k++) {
+    const [a, b] = curveRange(scene, k, lines);
+    if (!(b > a)) continue; // 線分の無い式は、どの線分の答えにもならない
+    if (a < end || a < 0) return new DenseCurveMap(curveIndexArray(scene));
+    from[m] = a;
+    to[m] = b;
+    curve[m] = k;
+    m++;
+    end = b;
+  }
+  return new RangeCurveMap(from.slice(0, m), to.slice(0, m), curve.slice(0, m));
+}
+
+/**
  * 線分 i の上で (x, y) にいちばん近い点。円・円弧を折った線分なら、元の曲線の上に移した点。
  * 長さのない線分なら null
  */
-export function onlinePoint(scene: Scene, curveOf: Int32Array, i: number, x: number, y: number): [number, number] | null {
+export function onlinePoint(scene: Scene, curveOf: CurveMap, i: number, x: number, y: number): [number, number] | null {
   const pos = scene.linePos;
   const ax = pos[i * 4], ay = pos[i * 4 + 1];
   const dx = pos[i * 4 + 2] - ax, dy = pos[i * 4 + 3] - ay;
@@ -270,7 +348,7 @@ export function onlinePoint(scene: Scene, curveOf: Int32Array, i: number, x: num
   let t = ((x - ax) * dx + (y - ay) * dy) / len2;
   t = t < 0 ? 0 : t > 1 ? 1 : t;
   const qx = ax + dx * t, qy = ay + dy * t;
-  const k = curveOf[i];
+  const k = curveOf.of(i);
   if (k < 0) return [qx, qy];
   // 弦は曲線より内側を通るので、弦の上の点を曲線の上へ移す
   const c = curveAt(scene.curves, k);
@@ -278,9 +356,9 @@ export function onlinePoint(scene: Scene, curveOf: Int32Array, i: number, x: num
 }
 
 /** 線分 i が円弧（両端のある曲線）の一部なら、その円弧の中点。そうでなければ null */
-export function arcMidpoint(scene: Scene, curveOf: Int32Array, i: number): [number, number] | null {
+export function arcMidpoint(scene: Scene, curveOf: CurveMap, i: number): [number, number] | null {
   const e = scene.lineEntity[i];
-  const k = curveOf[i];
+  const k = curveOf.of(i);
   // 円弧と、折れ線の中のふくらみの弧
   if (k < 0 || (scene.entities.kind[e] !== KIND.arc && scene.entities.kind[e] !== KIND.polyline)) return null;
   const c = curveAt(scene.curves, k);
@@ -295,12 +373,12 @@ export function arcMidpoint(scene: Scene, curveOf: Int32Array, i: number): [numb
  * solved を渡すと、同じ直線と曲線の組は二度解かない（どの弦から辿っても答えは同じなので）
  */
 export function segmentCrossings(
-  scene: Scene, curveOf: Int32Array, i: number, j: number, out: number[], solved?: Set<number>,
+  scene: Scene, curveOf: CurveMap, i: number, j: number, out: number[], solved?: Set<number>,
 ): void {
   const ei = scene.lineEntity[i], ej = scene.lineEntity[j];
   if (ei === ej) return;
   const pos = scene.linePos;
-  const ci = curveOf[i], cj = curveOf[j];
+  const ci = curveOf.of(i), cj = curveOf.of(j);
   if (ci < 0 && cj < 0) {
     const p = intersect(
       pos[i * 4], pos[i * 4 + 1], pos[i * 4 + 2], pos[i * 4 + 3],
@@ -355,11 +433,14 @@ export class SnapIndex {
   /** レイヤ（0〜255）ごとに吸着させるかどうか。null なら全部 */
   private visibleLayer: Uint8Array | null = null;
   /** 図形ごとの元の式の番号（円・円弧・楕円でなければ -1） */
-  private curveOf: Int32Array;
+  private curveOf: CurveMap;
   /** 求めた円弧の中点（元の式の番号ごと） */
   private arcMid = new Map<number, [number, number] | null>();
-  /** 線分ごとに、最後に見た回の番号（いくつものセルに載った線分を一度だけ見るため） */
-  private visited: Uint32Array;
+  /**
+   * 線分ごとに、最後に見た回の番号（いくつものセルに載った線分を一度だけ見るため）。
+   * 2 バイトで持ち、番号が 0xffff に届く前に全部を 0 に戻して 1 から数え直す（前の回の印と取り違えないように）
+   */
+  private visited: Uint16Array;
   private visit = 0;
 
   constructor(scene: Scene) {
@@ -369,7 +450,7 @@ export class SnapIndex {
     const w = Math.max(bounds.maxX - bounds.minX, 1e-6);
     const h = Math.max(bounds.maxY - bounds.minY, 1e-6);
     const segCount = scene.linePos.length / 4;
-    this.visited = new Uint32Array(segCount);
+    this.visited = new Uint16Array(segCount);
 
     // 1 セルあたり数本になるようにセル数を決める
     const targetCells = Math.max(64, Math.min(1 << 18, segCount));
@@ -497,7 +578,7 @@ export class SnapIndex {
     const gy0 = this.clampGy(Math.floor((y - r - this.minY) / this.cell));
     const gy1 = this.clampGy(Math.floor((y + r - this.minY) / this.cell));
     const visited = this.visited;
-    if (++this.visit === 0xffffffff) {
+    if (++this.visit >= VISIT_LIMIT) {
       visited.fill(0);
       this.visit = 1;
     }
@@ -636,7 +717,7 @@ export class SnapIndex {
       if (f & SNAP_FLAG.end) consider(bx, by, 'endpoint', g);
       if (f & SNAP_FLAG.mid) consider((ax + bx) / 2, (ay + by) / 2, 'midpoint', g);
       // 円弧の中点は元の式から求める（図形ごとに一度だけ）
-      const k = this.curveOf[i];
+      const k = this.curveOf.of(i);
       if (k >= 0 && !this.arcMid.has(k)) this.arcMid.set(k, arcMidpoint(this.scene, this.curveOf, i));
       const m = k >= 0 ? this.arcMid.get(k) : null;
       if (m) consider(m[0], m[1], 'midpoint', g);
@@ -648,7 +729,7 @@ export class SnapIndex {
 
     // 交点は組み合わせが増えるので、指に近い順に並んだ先頭だけを掛け合わせる
     const cross = segs.length > CROSS_MAX ? segs.slice(0, CROSS_MAX) : segs;
-    const curved = cross.map((i) => this.curveOf[i] >= 0);
+    const curved = cross.map((i) => this.curveOf.of(i) >= 0);
     const hits: number[] = [];
     const solved = new Set<number>();
     for (let a = 0; a < cross.length; a++) {
@@ -811,7 +892,7 @@ export class SnapIndex {
       const f = snap[i];
 
       // 円・円弧・楕円は、折れ線ではなく元の曲線と拘束線との交点にする（曲線ごとに一度だけ）
-      const k = this.curveOf[i];
+      const k = this.curveOf.of(i);
       if (k >= 0) {
         if (solved.has(k)) continue;
         solved.add(k);

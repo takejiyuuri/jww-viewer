@@ -104,7 +104,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
     const curveOf = curveIndex(scene);
     let worst = 0, arcLines = 0, mid: [number, number] | null = null;
     for (let i = 0; i < p.length / 4; i++) {
-      if (e.kind[scene.lineEntity[i]] !== KIND.polyline || curveOf[i] < 0) continue;
+      if (e.kind[scene.lineEntity[i]] !== KIND.polyline || curveOf.of(i) < 0) continue;
       if (!(p[i * 4] >= 0 && p[i * 4] <= 200 && p[i * 4 + 1] <= 300 && p[i * 4 + 1] > 150)) continue;
       arcLines++;
       const q = onlinePoint(scene, curveOf, i, (p[i * 4] + p[i * 4 + 2]) / 2, (p[i * 4 + 1] + p[i * 4 + 3]) / 2);
@@ -116,7 +116,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
     // POLYLINE の直線の辺は式を持たない
     let straight = 0;
     for (let i = 0; i < p.length / 4; i++) {
-      if (e.kind[scene.lineEntity[i]] === KIND.polyline && near(p[i * 4], 100, 1e-6) && near(p[i * 4 + 2], 100, 1e-6) && curveOf[i] < 0) straight++;
+      if (e.kind[scene.lineEntity[i]] === KIND.polyline && near(p[i * 4], 100, 1e-6) && near(p[i * 4 + 2], 100, 1e-6) && curveOf.of(i) < 0) straight++;
     }
     check('折れ線の直線の辺は直線のまま', straight === 1, straight);
   }

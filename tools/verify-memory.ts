@@ -13,6 +13,8 @@ import { parseJww, parseJwwIndexed } from '../src/jww/parser.ts';
 import { DEEP_WARNING, TRUNCATED_WARNING, buildScene, type Scene } from '../src/render/geometry.ts';
 import { buildInfo, entityCounts } from '../src/jww/info.ts';
 import { makeJww } from './jww-synth.mjs';
+import { SnapIndex, VISIT_LIMIT, curveIndex, curveIndexArray } from '../src/measure/snap.ts';
+import { joinTangents, joinTangentsRange } from '../src/render/renderer.ts';
 
 let failures = 0;
 const check = (msg: string, ok: boolean, info?: unknown): void => {
@@ -312,6 +314,80 @@ const digest = (s: Scene): string => {
       JSON.stringify(info.counts) === JSON.stringify(counts) && !scene.missing
       && !info.warnings.includes(TRUNCATED_WARNING) && !info.warnings.includes(DEEP_WARNING), { counts: info.counts, warnings: info.warnings });
   }
+}
+
+// ---------- 5. 表示したあとのメモリ（吸着の索引を軽く・つながりを小分けに作る） ----------
+{
+  // 曲線の対応：範囲だけを持つ形と、線分 1 本ずつの表とで、全部の線分の答えが同じ
+  const sameCurves = (s: Scene): boolean => {
+    const map = curveIndex(s);
+    const arr = curveIndexArray(s);
+    for (let i = 0; i < arr.length; i++) if (map.of(i) !== arr[i]) return false;
+    return true;
+  };
+  // つながり：どう区切って作っても、一度に作ったものと 1 つも違わない
+  const sameJoins = (s: Scene, per: number): boolean => {
+    const whole = joinTangents(s.linePos, s.lineColor, s.lineLayer);
+    const n = s.linePos.length / 4;
+    const chunk = new Int16Array(Math.max(1, Math.min(n, per)) * 2);
+    for (let from = 0; from < n; from += per) {
+      const to = Math.min(n, from + per);
+      joinTangentsRange(s.linePos, s.lineColor, s.lineLayer, from, to, chunk);
+      for (let k = 0; k < (to - from) * 2; k++) if (chunk[k] !== whole[from * 2 + k]) return false;
+    }
+    return true;
+  };
+  const scenes: [string, Scene][] = [];
+  const many = [];
+  for (let k = 0; k < 400; k++) {
+    const x = (k % 20) * 30, y = Math.floor(k / 20) * 30;
+    many.push({ arc: [x, y, 8, 0, Math.PI * 2, true] }, { arc: [x + 10, y, 6, 0.3, 2.1, false] }, { line: [x - 10, y, x + 20, y] });
+    many.push({ ref: 3, at: [x, y + 12] });
+  }
+  const synth = makeJww({ entities: many, defs: [{ no: 3, entities: [{ arc: [0, 0, 2, 0, Math.PI * 2, true] }] }] }) as Uint8Array;
+  scenes.push(['合成（円・円弧・部品の中の円）', (await loadDrawing(synth.slice().buffer, 's.jww')).scene]);
+  for (const f of ['a-ruishin.jww', 'b-synth.jww', 'large/JWW_test_50MB.jww']) {
+    const file = fileURLToPath(new URL(`../samples/${f}`, import.meta.url));
+    if (!existsSync(file)) { console.log(`SKIP: ${f}`); continue; }
+    const b = readFileSync(file);
+    scenes.push([f, (await loadDrawing(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), f)).scene]);
+  }
+  for (const [name, s] of scenes) {
+    check(`曲線の対応（${name}）：範囲だけを持つ形でも、全部の線分の答えが同じ`, sameCurves(s));
+    check(`つながり（${name}）：区切って作っても一度に作ったものと同じ（1・7・1000・26 万本ずつ）`,
+      [1, 7, 1000, 1 << 18].every((per) => sameJoins(s, per)));
+  }
+  // 範囲が重なる・並びが逆・範囲の無い古い形でも、答えは線分 1 本ずつの表と同じ（重なりは表に戻す）
+  const base = scenes[0][1];
+  const k = base.curveLines!.length / 2;
+  const shuffled = Uint32Array.from(base.curveLines!);
+  for (let i = 0; i + 3 < shuffled.length; i += 4) { const a = shuffled[i], b = shuffled[i + 1]; shuffled[i] = shuffled[i + 2]; shuffled[i + 1] = shuffled[i + 3]; shuffled[i + 2] = a; shuffled[i + 3] = b; }
+  const overlap = Uint32Array.from(base.curveLines!);
+  overlap[3] = overlap[3] + 5; // 2 つ目の範囲を後ろへ伸ばして 3 つ目と重ねる
+  check(`曲線の対応：並びが逆（${k} 個の式）でも同じ`, sameCurves({ ...base, curveLines: shuffled }));
+  check('曲線の対応：範囲が重なっても同じ（後の式が勝つ）', sameCurves({ ...base, curveLines: overlap }));
+  check('曲線の対応：範囲の無い古い形でも同じ', sameCurves({ ...base, curveLines: undefined }));
+  check('曲線の対応：線分の数を超える範囲は切る', sameCurves({ ...base, curveLines: Uint32Array.from([0, base.lineEntity.length + 9]) }));
+
+  // 調べ済みの印（2 バイト）：回の番号が上限を超えて数え直しても、答えは同じ
+  const idx = new SnapIndex(base);
+  const pts: [number, number][] = [];
+  let seed = 7;
+  const rnd = (): number => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+  for (let i = 0; i < 300; i++) pts.push([base.bounds.minX + rnd() * (base.bounds.maxX - base.bounds.minX), base.bounds.minY + rnd() * (base.bounds.maxY - base.bounds.minY)]);
+  const ask = (ix: SnapIndex): string => JSON.stringify(pts.map(([x, y]) => [ix.query(x, y, 15), ix.linesNear(x, y, 15)]));
+  const first = ask(idx);
+  let wraps = 0, last = 0;
+  for (let i = 0; i < VISIT_LIMIT * 2 + 500; i++) {
+    const [x, y] = pts[i % pts.length];
+    idx.linesNear(x, y, 15);
+    const v = (idx as unknown as { visit: number }).visit;
+    if (v < last) wraps++;
+    last = v;
+    if (v <= 0 || v >= VISIT_LIMIT) { wraps = -1e9; break; }
+  }
+  check(`調べ済みの印：回の番号を ${wraps} 回数え直しても 1〜${VISIT_LIMIT - 1} に収まる`, wraps >= 2);
+  check('調べ済みの印：数え直したあとも、同じ場所の答えが最初と同じ', ask(idx) === first && ask(new SnapIndex(base)) === first);
 }
 
 console.log(failures === 0 ? 'すべて OK' : `NG が ${failures} 件`);

@@ -334,7 +334,8 @@ const confirmState = (page) => page.evaluate(() => {
     };
   });
   await page.click('#btn-ruishin-on');
-  await frame(page);
+  // スイッチの色とつまみは 0.15 秒かけて動くので、動き終わってから読む（途中で読むと切ったときの値のままのことがある）
+  await page.waitForTimeout(300);
   const tg2 = await page.evaluate(() => {
     const t = document.querySelector('#btn-ruishin-on .tgl');
     return { pressed: document.getElementById('btn-ruishin-on').getAttribute('aria-pressed'), track: getComputedStyle(t).backgroundColor, knob: getComputedStyle(t, '::after').left };
