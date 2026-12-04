@@ -1,11 +1,11 @@
-import type { JwwDocument } from './types.ts';
+import type { JwwDocument, JwwIndexedDocument } from './types.ts';
 import type { Scene } from '../render/geometry.ts';
 import { JW_SCALE_SLOTS, type LoadedInfo } from '../formats/info.ts';
 
 export type { LayerState, LayerInfo, LayerGroupInfo, LoadedInfo } from '../formats/info.ts';
 
 /** 種類ごとの図形の数（図形の一覧を手放す前に数えておく） */
-export function entityCounts(doc: JwwDocument): LoadedInfo['counts'] {
+export function entityCounts(doc: JwwDocument | JwwIndexedDocument): LoadedInfo['counts'] {
   return {
     lines: doc.entities.lines.length,
     arcs: doc.entities.arcs.length,
@@ -19,7 +19,7 @@ export function entityCounts(doc: JwwDocument): LoadedInfo['counts'] {
 
 /** 画面に出す図面の情報（ヘッダとレイヤの状態）をまとめる。counts は図形の一覧を手放したときに先に数えたもの */
 export function buildInfo(
-  doc: JwwDocument, scene: Scene, name: string, parseMs: number, counts = entityCounts(doc),
+  doc: JwwDocument | JwwIndexedDocument, scene: Scene, name: string, parseMs: number, counts = entityCounts(doc),
 ): LoadedInfo {
   // 図形のあるレイヤグループ（部品の中身は配置した側に数えられている）
   const used = new Set<number>();

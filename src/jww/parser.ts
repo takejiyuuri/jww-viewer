@@ -1,9 +1,10 @@
 import { Reader } from './reader.ts';
 import { parseHeader } from './header.ts';
 import type {
-  JwwArc, JwwBlockDef, JwwBlockRef, JwwCommon, JwwDim, JwwDocument,
-  JwwEntities, JwwLine, JwwPoint, JwwSolid, JwwText,
+  EntityList, JwwArc, JwwBlockDef, JwwBlockRef, JwwCommon, JwwDim, JwwDocument,
+  JwwEntities, JwwEntitySource, JwwIndexedDocument, JwwLine, JwwPoint, JwwSolid, JwwText,
 } from './types.ts';
+import { Buf } from '../render/builder.ts';
 import { emptyEntities } from './types.ts';
 
 /**
@@ -176,27 +177,54 @@ function readBlockDefHead(r: Reader, ctx: Ctx): Omit<JwwBlockDef, 'entities'> {
   return { no, referred, time, name };
 }
 
-/** 1 オブジェクトを読み、entities に追加する */
-function readEntity(r: Reader, ctx: Ctx, out: JwwEntities, className: string): void {
+/** いちばん外側の図形を受け取る先。配列に入れる（parseJww）か、場所だけを覚える（parseJwwIndexed） */
+interface TopSink {
+  /** 本体を読む直前の位置 start の図形を、読んだ結果 x とともに受け取る */
+  line(x: JwwLine, start: number): void;
+  arc(x: JwwArc, start: number): void;
+  point(x: JwwPoint, start: number): void;
+  text(x: JwwText, start: number): void;
+  solid(x: JwwSolid, start: number): void;
+  dim(x: JwwDim, start: number): void;
+  block(x: JwwBlockRef, start: number): void;
+}
+
+/** 配列に入れる受け取り先 */
+function arraySink(out: JwwEntities): TopSink {
+  return {
+    line: (x) => out.lines.push(x),
+    arc: (x) => out.arcs.push(x),
+    point: (x) => out.points.push(x),
+    text: (x) => out.texts.push(x),
+    solid: (x) => out.solids.push(x),
+    dim: (x) => out.dims.push(x),
+    block: (x) => out.blocks.push(x),
+  };
+}
+
+/** 1 オブジェクトを読み、受け取り先に渡す */
+function readEntity(r: Reader, ctx: Ctx, out: TopSink, className: string): void {
+  const start = r.pos;
   switch (className) {
-    case 'CDataSen': out.lines.push(readLine(r, ctx)); break;
-    case 'CDataEnko': out.arcs.push(readArc(r, ctx)); break;
-    case 'CDataTen': out.points.push(readPoint(r, ctx)); break;
+    case 'CDataSen': out.line(readLine(r, ctx), start); break;
+    case 'CDataEnko': out.arc(readArc(r, ctx), start); break;
+    case 'CDataTen': out.point(readPoint(r, ctx), start); break;
     case 'CDataMoji': {
       const m = readText(r, ctx);
       if (m.text.startsWith(IMAGE_TEXT)) ctx.images++;
-      else out.texts.push(m);
+      else out.text(m, start);
       break;
     }
-    case 'CDataSolid': out.solids.push(readSolid(r, ctx)); break;
-    case 'CDataSunpou': out.dims.push(readDim(r, ctx)); break;
-    case 'CDataBlock': out.blocks.push(readBlockRef(r, ctx)); break;
+    case 'CDataSolid': out.solid(readSolid(r, ctx), start); break;
+    case 'CDataSunpou': out.dim(readDim(r, ctx), start); break;
+    case 'CDataBlock': out.block(readBlockRef(r, ctx), start); break;
     default:
       throw new Error(`未対応のクラス "${className}" @${r.pos}`);
   }
 }
 
-export function parseJww(buffer: ArrayBuffer): JwwDocument {
+/** ファイル全体を読む。いちばん外側の図形は top に渡し、部品の定義は中身ごと配列で返す */
+function parseBody(buffer: ArrayBuffer, top: TopSink): { r: Reader; ctx: Ctx; doc: Omit<JwwDocument, 'entities'> } {
   const r = new Reader(buffer);
   const header = parseHeader(r);
   const ctx: Ctx = {
@@ -207,7 +235,6 @@ export function parseJww(buffer: ArrayBuffer): JwwDocument {
     images: 0,
   };
 
-  const entities = emptyEntities();
   const blockDefs = new Map<number, JwwBlockDef>();
 
   // 図形データリスト
@@ -215,7 +242,7 @@ export function parseJww(buffer: ArrayBuffer): JwwDocument {
   for (let i = 0; i < count; i++) {
     const cls = readClassTag(r, ctx);
     if (cls === NULL_CLASS) continue;
-    readEntity(r, ctx, entities, cls);
+    readEntity(r, ctx, top, cls);
   }
 
   // ブロックデータ定義部のリスト
@@ -229,11 +256,12 @@ export function parseJww(buffer: ArrayBuffer): JwwDocument {
       }
       const head = readBlockDefHead(r, ctx);
       const inner = emptyEntities();
+      const sink = arraySink(inner);
       const n = r.count();
       for (let k = 0; k < n; k++) {
         const c2 = readClassTag(r, ctx);
         if (c2 === NULL_CLASS) continue;
-        readEntity(r, ctx, inner, c2);
+        readEntity(r, ctx, sink, c2);
       }
       blockDefs.set(head.no, { ...head, entities: inner });
     }
@@ -242,7 +270,70 @@ export function parseJww(buffer: ArrayBuffer): JwwDocument {
   readTrailer(r, ctx);
   if (ctx.images > 0) ctx.warnings.push(`画像（${ctx.images} 個）は表示していません`);
 
-  return { header, entities, blockDefs, warnings: ctx.warnings };
+  return { r, ctx, doc: { header, blockDefs, warnings: ctx.warnings } };
+}
+
+export function parseJww(buffer: ArrayBuffer): JwwDocument {
+  const entities = emptyEntities();
+  const { doc } = parseBody(buffer, arraySink(entities));
+  return { ...doc, entities };
+}
+
+/** ファイルの中の場所の一覧から、使うときに 1 つずつ読み直す図形の並び */
+class OffsetList<T> implements EntityList<T> {
+  private readonly offsets: Uint32Array;
+  private readonly r: Reader;
+  private readonly read: (r: Reader) => T;
+
+  constructor(offsets: Uint32Array, r: Reader, read: (r: Reader) => T) {
+    this.offsets = offsets;
+    this.r = r;
+    this.read = read;
+  }
+
+  get length(): number {
+    return this.offsets.length;
+  }
+
+  at(index: number): T | undefined {
+    if (!(index >= 0 && index < this.offsets.length)) return undefined;
+    this.r.pos = this.offsets[index];
+    return this.read(this.r);
+  }
+}
+
+/**
+ * 2 回読み。1 回目はファイルを最後まで読んで確かめながら、いちばん外側の図形の場所だけを覚える
+ * （図形 1 つずつの入れ物は読んだそばから手放す）。描画用データに変えるときに、場所から読み直す（2 回目）。
+ * 読み直す内容は 1 回目と同じバイト列なので、結果は parseJww と同じ。部品の定義の中身は今までどおり配列で持つ
+ */
+export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
+  const u32 = (n: number) => new Uint32Array(n);
+  const at = {
+    lines: new Buf(u32), arcs: new Buf(u32), points: new Buf(u32), texts: new Buf(u32),
+    solids: new Buf(u32), dims: new Buf(u32), blocks: new Buf(u32),
+  };
+  const { ctx, doc } = parseBody(buffer, {
+    line: (_, p) => at.lines.push(p),
+    arc: (_, p) => at.arcs.push(p),
+    point: (_, p) => at.points.push(p),
+    text: (_, p) => at.texts.push(p),
+    solid: (_, p) => at.solids.push(p),
+    dim: (_, p) => at.dims.push(p),
+    block: (_, p) => at.blocks.push(p),
+  });
+  // 読み直しは別の読み手で（位置を動かすので）
+  const r = new Reader(buffer);
+  const entities: JwwEntitySource = {
+    lines: new OffsetList(at.lines.trim(), r, (x) => readLine(x, ctx)),
+    arcs: new OffsetList(at.arcs.trim(), r, (x) => readArc(x, ctx)),
+    points: new OffsetList(at.points.trim(), r, (x) => readPoint(x, ctx)),
+    texts: new OffsetList(at.texts.trim(), r, (x) => readText(x, ctx)),
+    solids: new OffsetList(at.solids.trim(), r, (x) => readSolid(x, ctx)),
+    dims: new OffsetList(at.dims.trim(), r, (x) => readDim(x, ctx)),
+    blocks: new OffsetList(at.blocks.trim(), r, (x) => readBlockRef(x, ctx)),
+  };
+  return { ...doc, entities };
 }
 
 /**

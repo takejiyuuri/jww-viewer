@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Buf } from '../src/render/builder.ts';
 import { drawingsInZip } from '../src/jww/zip.ts';
 import { loadDrawing } from '../src/formats/load.ts';
-import { parseJww } from '../src/jww/parser.ts';
+import { parseJww, parseJwwIndexed } from '../src/jww/parser.ts';
 import { DEEP_WARNING, TRUNCATED_WARNING, buildScene, type Scene } from '../src/render/geometry.ts';
 import { buildInfo, entityCounts } from '../src/jww/info.ts';
 import { makeJww } from './jww-synth.mjs';
@@ -286,6 +286,12 @@ const digest = (s: Scene): string => {
   const released = buildScene(doc2, true);
   check('JWW：手放すと図形の一覧は空になる', doc2.entities.lines.length === 0 && doc2.entities.arcs.length === 0 && doc2.blockDefs.size === 0);
   check('JWW：手放しても描画データは同じ', digest(kept) === digest(released));
+  // 2 回読み（場所だけ覚えて読み直す）でも、1 回で読んだときと描画データ・図形の数が同じ
+  const idx = parseJwwIndexed(ab());
+  check('2 回読み：図形の数が 1 回で読んだときと同じ', JSON.stringify(entityCounts(idx)) === JSON.stringify(counts));
+  check('2 回読み：描画データが 1 回で読んだときと同じ（部品・文字・円を含む）', digest(buildScene(idx)) === digest(kept));
+  check('2 回読み：同じ図形を何度読み直しても同じ', JSON.stringify(idx.entities.lines.at(1)) === JSON.stringify(idx.entities.lines.at(1))
+    && JSON.stringify(idx.entities.texts.at(0)) === JSON.stringify(parseJww(ab()).entities.texts[0]) && idx.entities.lines.at(99) === undefined);
   const { info } = await loadDrawing(ab(), 'x.jww');
   check('JWW：読み込んだ図面の情報の図形の数は、手放す前に数えたもの', JSON.stringify(info.counts) === JSON.stringify(counts), info.counts);
   check('JWW：情報の図形の数は、図形の一覧から作る今までの方法と同じ',
