@@ -94,6 +94,11 @@ export interface Scene {
   origin?: [number, number];
   /** 上限に当たって実際に表示しなかった図形の数え（欠けていなければ無い） */
   missing?: MissingReport;
+  /**
+   * 上限で出なかった寸法線の線分 [x1,y1,x2,y2,グループ, ...]。累進寸法の列が欠けた寸法とつながっているかを見分ける。
+   * 欠けた寸法が無ければ無い（欠けた寸法 1 つあたり 20 バイト）
+   */
+  lostDims?: Float32Array;
 }
 
 /**
@@ -168,6 +173,8 @@ export interface SceneText {
   layer: number;
   /** 元の図形の番号 */
   entity: number;
+  /** 寸法線が上限で出なかった寸法の値（数字だけが残っている）。警告の色と印を付けて描く */
+  lost?: true;
 }
 
 /** 図形の種類 */
@@ -503,6 +510,14 @@ export class Builder {
   private deep = 0;
   /** どの図形にも数えられなかった欠けの数 */
   private orphan = 0;
+  /** いま書き出している図形を書き始めたときの lost と、吸着点・曲線の式の数（何も出なかった図形の吸着点を取り消す） */
+  private curLost = 0;
+  private curSnap = 0;
+  private curCurves = 0;
+  private curCurveLines = 0;
+  /** 上限で出なかった寸法線の線分と、その寸法の図形の番号 */
+  private lostDims: number[] = [];
+  private lostDimEnts: number[] = [];
   /** いちばん外側の図形を書き出している入れ子の深さと、書き始めたときの lost・drawn */
   private itemDepth = 0;
   private itemLost = 0;
@@ -551,6 +566,10 @@ export class Builder {
     if (this.entKind.len >= MAX_ENTITIES) this.cut('entities');
     else if (this.texts.length >= MAX_TEXTS) this.cut('texts');
     this.cur = this.entKind.len;
+    this.curLost = this.lost;
+    this.curSnap = this.snapPoint.len;
+    this.curCurves = this.curves.length;
+    this.curCurveLines = this.curveLines.length;
     // ソリッドの線種番号は円ソリッドの種類なので、線（円周ソリッド）は実線で描く。
     // 模様の表にない番号（壊れたファイルの大きな値など）も実線にする（下位の桁だけで別の線種や実点の印に化けないように）
     this.curStyle = kind !== KIND.solid && style > 0 && style < DASH_STYLES ? style : 0;
@@ -573,8 +592,20 @@ export class Builder {
   /** 書き始めた図形を閉じる */
   end(size = 0, length = 0, size2 = 0): void {
     const i = this.cur;
-    this.entLineCount.push(this.lineLayer.len - this.entLineStart.data[i]);
-    this.entTriCount.push(this.triEntity.len - this.entTriStart.data[i]);
+    const lines = this.lineLayer.len - this.entLineStart.data[i];
+    const tris = this.triEntity.len - this.entTriStart.data[i];
+    if (this.lost !== this.curLost && lines === 0 && tris === 0) {
+      // 上限で線も塗りも 1 つも出なかった図形（線の出ない円など）は、吸着点と曲線の式も取り消す。
+      // 見えない所に吸着しないように。一部でも出た図形は今までどおり吸着する
+      this.snapPoint.len = this.curSnap;
+      this.snapPointLayer.len = this.curSnap / 2;
+      this.snapPointColor.len = this.curSnap / 2;
+      this.snapPointEntity.len = this.curSnap / 2;
+      this.curves.length = this.curCurves;
+      this.curveLines.length = this.curCurveLines;
+    }
+    this.entLineCount.push(lines);
+    this.entTriCount.push(tris);
     this.entSize.push(size);
     this.entSize2.push(size2);
     this.entLength.push(length);
@@ -597,7 +628,16 @@ export class Builder {
     // 壊れたファイルでは座標が NaN や Infinity になりうる。
     // そのまま入れると範囲計算も索引も総崩れになるので、ここで落とす。
     if (!finite4(x1, y1, x2, y2)) return;
-    if (this.linePos.len >= MAX_LINE_FLOATS) { this.cut('lines'); this.lose('lines'); return; }
+    if (this.linePos.len >= MAX_LINE_FLOATS) {
+      this.cut('lines');
+      this.lose('lines');
+      // 寸法線は、累進寸法の列が欠けた寸法とつながっているかを見分けるために位置だけ覚えておく
+      if (this.entKind.data[this.cur] === KIND.dim) {
+        this.lostDims.push(x1, y1, x2, y2, this.entGroup.data[this.cur]);
+        this.lostDimEnts.push(this.cur);
+      }
+      return;
+    }
     this.linePos.push(x1, y1, x2, y2);
     this.lineColor.push(color);
     this.lineLayer.push(layer);
@@ -705,6 +745,20 @@ export class Builder {
     into[kind] = (into[kind] ?? 0) + 1;
   }
 
+  /** 上限で出なかった寸法線の線分（無ければ null） */
+  lostDimLines(): Float32Array | null {
+    return this.lostDims.length ? Float32Array.from(this.lostDims) : null;
+  }
+
+  /** 寸法線が 1 本も出なかった寸法の値に、数字だけが残っている印を付ける（finishScene から） */
+  markLostDimTexts(): void {
+    for (const e of this.lostDimEnts) {
+      if (this.entLineCount.data[e] !== 0) continue;
+      const ti = this.entText.data[e];
+      if (ti >= 0 && this.texts[ti]) this.texts[ti].lost = true;
+    }
+  }
+
   /** 実際に欠けた図形の数え。何も欠けていなければ null（上限に当たっただけなら null） */
   missingReport(): MissingReport | null {
     if (this.lost === 0) return null;
@@ -794,6 +848,9 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
   if (x.origin) scene.origin = x.origin;
   const missing = b.missingReport();
   if (missing) scene.missing = missing;
+  const lostDims = b.lostDimLines();
+  if (lostDims) scene.lostDims = lostDims;
+  b.markLostDimTexts();
   scene.fitBounds = fitScene(scene, () => true);
   return scene;
 }

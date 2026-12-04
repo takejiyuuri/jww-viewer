@@ -225,6 +225,8 @@ const MISSING_CAUSES: Record<MissingCause, string> = {
 
 /** 計測で、一部未表示の図面だと知らせる文 */
 const MISSING_MEASURE_NOTE = '⚠ この図面は一部未表示です。表示していない図形には吸着しないので、その位置は測れません';
+/** 選んだ列が一部欠けているときの文 */
+const RUISHIN_BROKEN_NOTE = '⚠ この列は、表示していない寸法とつながっています（⚠ の所の先）。累計は列の全体ではありません';
 /** 累進寸法で、一部未表示の図面だと知らせる文 */
 const MISSING_RUISHIN_NOTE = '⚠ この図面は一部未表示です。寸法が欠けている可能性があります';
 
@@ -250,8 +252,8 @@ function missingDetail(m: MissingReport): string {
   const notes: string[] = [];
   if (m.uncounted) notes.push('ほかにも、種類と数を数えられなかった欠けがあります。');
   const causes = m.causes.map((c) => `<li><span>${MISSING_CAUSES[c]}</span></li>`).join('');
-  const arcCenters = (m.none.arc ?? 0) + (m.part.arc ?? 0) > 0
-    ? '<li><span>線を表示していない円・円弧でも、中心の点には吸着することがあります。</span></li>'
+  const dimNumbers = (m.part.dim ?? 0) > 0
+    ? '<li><span>寸法：線が出ていない寸法の数字は、黄色で前に ⚠ を付けて表示しています。どこからどこまでの寸法かは分かりません。</span></li>'
     : '';
   return [
     '<p class="missing-lead">この図面は、アプリで扱える量の上限に当たったため、一部の図形を表示していません。',
@@ -263,10 +265,10 @@ function missingDetail(m: MissingReport): string {
     `<ul class="missing-list">${causes}</ul>`,
     '<div class="missing-head">使うときの注意</div>',
     '<ul class="missing-list">',
-    '<li><span>計測：表示していない図形の位置は測れません。</span></li>',
-    '<li><span>累進寸法：線を表示していない寸法は使いません。並んだ寸法の一部が欠けると、列が途中で切れたり、',
-    '累計が実際と違ったりするおそれがあります。施工に使う数値は、元の図面で確かめてください。</span></li>',
-    arcCenters,
+    '<li><span>計測・吸着：表示していない図形には吸着しないので、その位置は測れません。</span></li>',
+    '<li><span>累進寸法：線を表示していない寸法は使いません。欠けた寸法とつながっている列は「一部欠け」として、',
+    '値を黄色で書き、欠けた所に ⚠ を付けます。その列の累計は列の全体ではありません。施工に使う数値は、元の図面で確かめてください。</span></li>',
+    dimNumbers,
     '</ul>',
   ].join('');
 }
@@ -923,6 +925,7 @@ class App {
     const missing = !!this.scene?.missing;
     el('btn-missing').classList.toggle('hidden', !missing);
     el('btn-missing-full').classList.toggle('hidden', !missing);
+    el('readout-missing').classList.toggle('hidden', !missing);
     if (!missing && !el('missing-panel').classList.contains('hidden')) this.openSheet(null);
   }
 
@@ -2380,10 +2383,19 @@ class App {
     el<HTMLButtonElement>('btn-ruishin-reset').disabled = !this.ruishinOn || !this.canResetOrigins();
     tag.classList.toggle('hidden', !(c && c.mismatch));
     tag.textContent = '寸法値を優先';
+    el('ruishin-broken').classList.toggle('hidden', !(c && c.broken));
     // 一部未表示の図面では、累進のパネルにいつも注意を出す（中身を書き換えたあとで先頭に足す）
     const lead = this.scene?.missing ? `<p class="note warn missing-ruishin">${MISSING_RUISHIN_NOTE}</p>` : '';
     this.ruishinPanelBody(body, title, c);
     if (lead) body.insertAdjacentHTML('afterbegin', lead);
+    // 一部欠けた列（上限で出なかった寸法とつながっている列）は、完全な列と取り違えないよう、何がどう欠けたかを書く
+    if (!this.ruishinOn) return;
+    if (c?.broken) {
+      body.insertAdjacentHTML('beforeend', `<p class="note warn">${RUISHIN_BROKEN_NOTE}</p>`);
+    } else if (!c) {
+      const n = this.chains.filter((x) => x.broken).length;
+      if (n > 0) body.insertAdjacentHTML('beforeend', `<p class="note warn">⚠ 一部欠けの列が ${n} 列あります。値が黄色で、欠けた所に ⚠ が付いています</p>`);
+    }
   }
 
   /** 累進のパネルの中身（updateRuishinPanel から） */
@@ -4101,6 +4113,7 @@ class App {
       else this.openSheet(null);
     });
     el('btn-missing-full').addEventListener('click', () => this.showMissing());
+    el('readout-missing').addEventListener('click', () => this.showMissing());
     el('btn-missing-close').addEventListener('click', () => this.openSheet(null));
 
     // ---- 属性 ----
@@ -4430,6 +4443,8 @@ class App {
     this.overlay.background = s.background;
     document.body.dataset.bg = s.background;
     statusBarFor(s.background);
+    // 寸法線が出なかった寸法の数字は、背景に合わせた警告の色で描く
+    this.textLayer.warnStyle = s.background === 'light' ? '#b45309' : '#fbbf24';
 
     const scene = this.scene;
     if (scene) {

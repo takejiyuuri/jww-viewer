@@ -56,7 +56,11 @@ export interface Chain {
   /** 寸法値と図形の長さが合わない寸法がある */
   mismatch: boolean;
   /** 寸法値を寸法線のどちら側に書いてあるか（法線の向きなら 1、逆なら -1）。累進の値も同じ側に書く */
-  side: 1 | -1;
+  side: 1 | -1;  /**
+   * 上限で出なかった寸法とつながっている列の、つながっている所（stops の位置）。
+   * そこから先（前）にも寸法があるので、累計は列の全体ではない。欠けた寸法が無い列には無い
+   */
+  broken?: number[];
 }
 
 /** 起点。図面上の点（吸着した点）で持ち、列の向きに投影して使う */
@@ -356,4 +360,37 @@ function makeChain(
 /** 2 つの列が平行か（起点をそろえるときに使う） */
 export function parallel(p: Chain, q: Chain): boolean {
   return Math.abs(p.ux * q.uy - p.uy * q.ux) <= 1e-6;
+}
+
+/**
+ * 上限で出なかった寸法線（Scene.lostDims：[x1,y1,x2,y2,グループ, ...]）とつながっている列に、つながっている所を記す。
+ * 同じ向き・同じ寸法線の上・同じグループで、列の端に触れているか列と重なっている欠けた寸法だけを数える
+ * （同じ線の上でも離れた所の欠けは、この列の累計には関わらないので記さない）
+ */
+export function markBroken(chains: Chain[], lost: ArrayLike<number>): void {
+  for (const c of chains) {
+    const lo = c.stops[0];
+    const hi = c.stops[c.stops.length - 1];
+    const at = new Set<number>();
+    for (let i = 0; i + 4 < lost.length; i += 5) {
+      if (lost[i + 4] !== c.group) continue;
+      const x1 = lost[i], y1 = lost[i + 1], x2 = lost[i + 2], y2 = lost[i + 3];
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (!(len > JOIN_TOL)) continue;
+      // 向きが同じか（法線方向の成分がほぼ無い）、寸法線の位置が同じか
+      if (Math.abs((x2 - x1) * c.nx + (y2 - y1) * c.ny) > len * ANGLE_TOL + OFFSET_TOL) continue;
+      if (Math.abs(x1 * c.nx + y1 * c.ny - c.offset) > OFFSET_TOL) continue;
+      if (Math.abs(x2 * c.nx + y2 * c.ny - c.offset) > OFFSET_TOL) continue;
+      const a = Math.min(x1 * c.ux + y1 * c.uy, x2 * c.ux + y2 * c.uy);
+      const b = Math.max(x1 * c.ux + y1 * c.uy, x2 * c.ux + y2 * c.uy);
+      if (a > hi + JOIN_TOL || b < lo - JOIN_TOL) continue;
+      // 欠けた寸法の端にあたる列の端点（列の外へ続くなら列の端、列の中なら挟まれた所）
+      for (const t of c.stops) {
+        if (Math.abs(t - a) <= JOIN_TOL || Math.abs(t - b) <= JOIN_TOL || (t > a && t < b)) at.add(t);
+      }
+      if (b <= lo + JOIN_TOL) at.add(lo);
+      if (a >= hi - JOIN_TOL) at.add(hi);
+    }
+    if (at.size) c.broken = [...at].sort((p, q) => p - q);
+  }
 }

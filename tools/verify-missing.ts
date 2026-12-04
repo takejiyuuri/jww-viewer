@@ -7,6 +7,11 @@ import {
   DEEP_WARNING, KIND, MAX_ENTITIES, MAX_LINE_FLOATS, TRUNCATED_WARNING, arcSegments, type MissingReport, type Scene,
 } from '../src/render/builder.ts';
 import { makeJww, nestedBomb } from './jww-synth.mjs';
+import { SnapIndex } from '../src/measure/snap.ts';
+import { extractChains } from '../src/ruishin/extract.ts';
+import { ordinates, defaultOrigin } from '../src/ruishin/ordinate.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 let failures = 0;
 const check = (msg: string, ok: boolean, info?: unknown): void => {
@@ -88,10 +93,40 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
   check('線分の上限：円の線分の数は上限の値と円の分け方のまま（描画データを変えていない）',
     per === 720 && scene.linePos.length / 4 === cap && noLine === circles - full - cut && someLine === cut,
     { per, segments: scene.linePos.length / 4, noLine, someLine });
+  // 線の出ない寸法の数字には印を付け、出なかった寸法線の位置だけを覚える（寸法 1 つあたり 5 つの数）
+  check('寸法線の出ない寸法の数字に印を付け、出なかった寸法線を覚える',
+    scene.texts.filter((t) => t.lost).length === 10 && scene.texts.filter((t) => !t.lost).length === 4 && scene.lostDims?.length === 10 * 5,
+    { lost: scene.texts.filter((t) => t.lost).length, lostDims: scene.lostDims?.length });
   check('線分の上限：線の出ない円・一部だけの円・寸法線が消えて値だけの寸法・出ない部品を正確に数える（文字は欠けない）',
     same(scene.missing, { none: { arc: circles - full - cut, block: 3 }, part: { arc: cut, dim: 10 }, causes: ['lines'] })
       && dimNoLine === 10 && scene.texts.length === 14 && warnings.includes(TRUNCATED_WARNING),
     { missing: scene.missing, dimNoLine, texts: scene.texts.length, warnings });
+}
+
+// 4a. 見えない図形には吸着しない（線の出ない円の中心も）。見えている円・一部だけ出た円は今までどおり吸着する。
+//     円どうしが重ならないよう離して並べる
+{
+  const R = 5000;
+  const per = arcSegments(R, Math.PI * 2);
+  const cap = MAX_LINE_FLOATS / 4;
+  const circles = Math.ceil(cap / per) + 5;
+  const full = Math.floor(cap / per);
+  const gap = 20000;
+  const entities = Array.from({ length: circles }, (_, i) => ({ arc: [i * gap, 0, R, 0, Math.PI * 2, true] }));
+  const { scene } = await load(makeJww({ entities }), 'snap.jww');
+  const idx = new SnapIndex(scene);
+  const hiddenX = (circles - 1) * gap;
+  const atHidden = idx.query(hiddenX + 1, 1, 50);
+  const nearHidden = idx.query(hiddenX + R + 1, 0, 50);
+  const atVisible = idx.query(1, 1, 50);
+  const onVisible = idx.query(R + 1, 0, 50);
+  const atPart = idx.query(full * gap + 1, 1, 50);
+  check('線の出ない円には中心にも円周にも吸着しない',
+    atHidden.kind !== 'center' && nearHidden.kind !== 'online' && nearHidden.kind !== 'center', { atHidden, nearHidden });
+  check('見えている円の中心・円周、一部だけ出た円の中心には今までどおり吸着する（位置も正確）',
+    atVisible.kind === 'center' && atVisible.x === 0 && atVisible.y === 0 && onVisible.kind === 'online'
+      && Math.abs(Math.hypot(onVisible.x, onVisible.y) - R) < 1e-6 && atPart.kind === 'center' && atPart.x === full * gap,
+    { atVisible, onVisible, atPart });
 }
 
 // 5. 部品の展開の上限（入れ子の爆弾）：いちばん外側の配置 1 つが「一部だけ」
@@ -126,6 +161,45 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
   check('自分を参照し返す部品は欠けたと数えない', scene.missing === undefined, scene.missing);
 }
 
+// 4b. 寸法の列の途中で線分の上限に当たる：累進寸法の列に、欠けた寸法とつながっている所を記す
+{
+  const per = arcSegments(5000, Math.PI * 2);
+  const cap = MAX_LINE_FLOATS / 4;
+  const make = (order: number[], keep: number, extra: object[] = []) => {
+    // 寸法 1 つは線分 3 本。寸法を keep 個描いたところで上限になるよう、円と短い線で線分を埋める
+    const before = cap - keep * 3;
+    const circles = Math.floor(before / per);
+    const entities: object[] = [];
+    for (let i = 0; i < before - circles * per; i++) entities.push({ line: [-1000, -1000 - i, -990, -1000 - i] });
+    for (let i = 0; i < circles; i++) entities.push({ arc: [100000 + i * 100, 0, 5000, 0, Math.PI * 2, true] });
+    for (const k of order) entities.push({ dim: [k * 1000, 500, (k + 1) * 1000, 500], value: '1000' });
+    entities.push(...extra);
+    return makeJww({ entities });
+  };
+  const chainsOf = async (bytes: Uint8Array, name: string) => extractChains((await load(bytes, name)).scene);
+  const seq = await chainsOf(make([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 5), 'chain-seq.jww');
+  check('列の途中で欠けた：見えている 5 つの列の終わり（5000）に欠けた所を記す',
+    seq.length === 1 && seq[0].spans.length === 5 && JSON.stringify(seq[0].broken) === '[5000]'
+      && JSON.stringify(ordinates(seq[0], defaultOrigin(seq[0])).map((o) => o.value)) === '[0,1000,2000,3000,4000,5000]',
+    seq.map((c) => ({ spans: c.spans.length, broken: c.broken })));
+  const mid = await chainsOf(make([3, 4, 5, 6, 0, 1, 2, 7, 8, 9], 5), 'chain-mid.jww');
+  check('真ん中が先に描かれた：列の両端（3000・7000）に欠けた所を記す',
+    mid.length === 1 && JSON.stringify(mid[0].broken) === '[3000,7000]', mid.map((c) => ({ spans: c.spans.length, broken: c.broken })));
+  // 欠けた寸法と同じ線の上でも、離れた所の完全な列には記さない
+  const apart = await chainsOf(make([0, 1, 2, 3, 4, 20, 21], 5), 'chain-apart.jww');
+  check('同じ線の上でも、欠けた寸法と離れている列には記さない',
+    apart.length === 1 && apart[0].spans.length === 5 && apart[0].broken === undefined, apart.map((c) => ({ stops: c.stops, broken: c.broken })));
+}
+
+// 4c. 欠けていない図面の列には何も記さない
+{
+  const entities = [0, 1, 2].map((k) => ({ dim: [k * 1000, 0, (k + 1) * 1000, 0], value: '1000' }));
+  const { scene } = await load(makeJww({ entities }), 'chain-ok.jww');
+  const chains = extractChains(scene);
+  check('欠けていない図面の列には記さない', chains.length === 1 && chains[0].broken === undefined && scene.lostDims === undefined
+    && scene.texts.every((t) => !t.lost), chains.map((c) => c.broken));
+}
+
 // ---------- DXF ----------
 const dxf = (blocks: string[], entities: string[]): string =>
   ['0', 'SECTION', '2', 'BLOCKS', ...blocks, '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES', ...entities, '0', 'ENDSEC', '0', 'EOF', ''].join('\r\n');
@@ -157,6 +231,22 @@ const dxfBlock = (name: string, body: string[]): string[] =>
   check('DXF：上限のあとの部品 5 つと線 7 本は「出ていない」、上限に当たった配置 1 つは「一部だけ」',
     same(scene.missing, { none: { block: 5, line: 7 }, part: { block: 1 }, causes: ['entities'] }) && warnings.includes(TRUNCATED_WARNING),
     { missing: scene.missing, warnings });
+}
+
+// ---------- 大きい検証図面（あれば。samples/large/ は公開リポジトリに入れない） ----------
+// ボルトの 50MB（線 1,020,056 本だけ）：何も欠けておらず、警告も出さない（図形 100 万個の上限による誤った警告が出ないこと）
+{
+  const zip = fileURLToPath(new URL('../samples/large/JWW_test_50MB.zip', import.meta.url));
+  const jww = fileURLToPath(new URL('../samples/large/JWW_test_50MB.jww', import.meta.url));
+  if (existsSync(jww)) {
+    const { scene, warnings } = await load(new Uint8Array(readFileSync(jww)), 'JWW_test_50MB.jww');
+    check('50MB の検証図面（線 1,020,056 本）：線はすべて出て、欠けも誤った警告も無い',
+      scene.missing === undefined && scene.linePos.length / 4 === 1_020_056 && !warnings.includes(TRUNCATED_WARNING),
+      { missing: scene.missing, segments: scene.linePos.length / 4, warnings });
+  } else {
+    console.log(`SKIP: ${jww} が無いので 50MB の検証図面は確かめていません`);
+  }
+  if (!existsSync(zip)) console.log(`SKIP: ${zip} が無いので 50MB の ZIP は確かめていません（画面検査 e2e-robust で使う）`);
 }
 
 console.log(failures === 0 ? 'すべて合格' : `${failures} 件 不合格`);

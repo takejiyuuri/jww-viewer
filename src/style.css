@@ -2664,3 +2664,35 @@ body.ui-hidden .missing-full:not(.hidden) {
 .ruishin-body:has(> .missing-ruishin) > * {
   grid-column: 1 / -1;
 }
+
+/* 計測のパネルの左上の縁に重ねる、一部未表示の小さな印（パネルの高さも中の並びも変えない） */
+.panel-flag {
+  position: absolute;
+  top: -10px;
+  left: 14px;
+  z-index: 1;
+  appearance: none;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  border-radius: 999px;
+  background: var(--panel-solid);
+  color: #fbbf24;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+/* 押せる所は上下に広げる（図面の側へ少し出るだけで、パネルの中のボタンには重ねない） */
+.panel-flag::after {
+  content: '';
+  position: absolute;
+  inset: -12px -6px -4px;
+}
+
+/* 一部欠けた累進寸法の列の札 */
+.tag.tag-warn {
+  background: rgba(250, 204, 21, 0.16);
+  color: #facc15;
+}
