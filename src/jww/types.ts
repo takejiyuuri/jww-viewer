@@ -110,6 +110,23 @@ export interface JwwEntities {
   blocks: JwwBlockRef[];
 }
 
+/** 順に取り出せる図形の並び（配列のほか、ファイルから 1 つずつ読み直すものもある） */
+export interface EntityList<T> {
+  readonly length: number;
+  at(index: number): T | undefined;
+}
+
+/** 種類ごとの図形の並び。配列で持つ JwwEntities のほか、2 回読み（parseJwwIndexed）の場所の一覧もこの形 */
+export interface JwwEntitySource {
+  lines: EntityList<JwwLine>;
+  arcs: EntityList<JwwArc>;
+  points: EntityList<JwwPoint>;
+  texts: EntityList<JwwText>;
+  solids: EntityList<JwwSolid>;
+  dims: EntityList<JwwDim>;
+  blocks: EntityList<JwwBlockRef>;
+}
+
 export function emptyEntities(): JwwEntities {
   return { lines: [], arcs: [], points: [], texts: [], solids: [], dims: [], blocks: [] };
 }
@@ -173,5 +190,16 @@ export interface JwwDocument {
   entities: JwwEntities;
   blockDefs: Map<number, JwwBlockDef>;
   /** パース時の警告 */
+  warnings: string[];
+}
+
+/**
+ * 2 回読みの図面（parseJwwIndexed）。いちばん外側の図形は、1 つずつの入れ物を作らず、
+ * ファイルの中の場所だけを覚えておき、使うときに読み直す（部品の定義の中身は今までどおり配列）
+ */
+export interface JwwIndexedDocument {
+  header: JwwHeader;
+  entities: JwwEntitySource;
+  blockDefs: Map<number, JwwBlockDef>;
   warnings: string[];
 }

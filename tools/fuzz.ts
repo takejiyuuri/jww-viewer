@@ -4,10 +4,10 @@
 // 1 件ずつ別スレッドで動かし、止まらないものは打ち切って報告する。
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
-import { parseJww } from '../src/jww/parser.ts';
+import { parseJww, parseJwwIndexed } from '../src/jww/parser.ts';
 import { Reader } from '../src/jww/reader.ts';
 import { parseHeader } from '../src/jww/header.ts';
-import { buildInfo } from '../src/jww/info.ts';
+import { buildInfo, entityCounts } from '../src/jww/info.ts';
 import { buildScene } from '../src/render/geometry.ts';
 import { SnapIndex } from '../src/measure/snap.ts';
 import { sampleFiles } from './samples.mjs';
@@ -30,10 +30,27 @@ function check(bytes: Uint8Array): Result {
   const t0 = performance.now();
   try {
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-    const doc = parseJww(ab);
-    const scene = buildScene(doc);
-    buildInfo(doc, scene, 'fuzz.jww', 0);
-    new SnapIndex(scene);
+    // アプリと同じ 2 回読み（parseJwwIndexed）で通す。1 回で読む parseJww と、結果（止まった理由も）が同じかも確かめる
+    let once: string;
+    try {
+      const d1 = parseJww(ab.slice(0));
+      once = JSON.stringify(buildInfo(d1, buildScene(d1), 'fuzz.jww', 0).counts);
+    } catch (e) {
+      once = `例外: ${String(e)}`;
+    }
+    let twice: string;
+    try {
+      const doc = parseJwwIndexed(ab);
+      const counts = entityCounts(doc);
+      const scene = buildScene(doc, true);
+      twice = JSON.stringify(buildInfo(doc, scene, 'fuzz.jww', 0, counts).counts);
+      new SnapIndex(scene);
+    } catch (e) {
+      twice = `例外: ${String(e)}`;
+      if (twice !== once) return { ms: performance.now() - t0, error: `1 回読みと違う: ${once} / ${twice}`, bug: true };
+      throw e;
+    }
+    if (twice !== once) return { ms: performance.now() - t0, error: `1 回読みと違う: ${once} / ${twice}`, bug: true };
     return { ms: performance.now() - t0 };
   } catch (e) {
     // 壊れたファイルは Error で弾かれるのが正しい

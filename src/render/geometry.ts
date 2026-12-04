@@ -1,6 +1,7 @@
 // JWW の図形を Scene に書き出す。形式によらない組み立ては builder.ts、「全体」の範囲は fit.ts
 import type {
-  JwwArc, JwwBlockDef, JwwCommon, JwwDim, JwwDocument, JwwEntities, JwwHeader, JwwLine, JwwSolid, JwwText,
+  EntityList, JwwArc, JwwBlockDef, JwwCommon, JwwDim, JwwDocument, JwwEntitySource, JwwHeader, JwwIndexedDocument,
+  JwwLine, JwwSolid, JwwText,
 } from '../jww/types.ts';
 import { emptyEntities } from '../jww/types.ts';
 import {
@@ -284,12 +285,16 @@ function emitDim(b: Builder, d: JwwDim, t: Xform, inherit: number | null, block:
  * 図形を並びの順に書き出す。いちばん外側（top）では 1 つずつを欠けたかどうか数える単位にする
  * （部品の中では、配置した部品の側でまとめて数える）
  */
-function each<T>(b: Builder, top: boolean, kind: MissingKind, list: readonly T[], emit: (x: T) => void): void {
-  if (!top) {
-    for (const x of list) emit(x);
-    return;
-  }
-  for (const x of list) {
+function each<T>(b: Builder, top: boolean, kind: MissingKind, list: EntityList<T>, emit: (x: T) => void): void {
+  // 配列ならそのまま、2 回読みの並びなら 1 つずつ読み直して渡す（読み直したものは渡したら手放す）
+  const n = list.length;
+  const arr = Array.isArray(list) ? (list as readonly T[]) : null;
+  for (let i = 0; i < n; i++) {
+    const x = arr ? arr[i] : list.at(i)!;
+    if (!top) {
+      emit(x);
+      continue;
+    }
     b.itemStart();
     emit(x);
     b.itemEnd(kind);
@@ -297,7 +302,7 @@ function each<T>(b: Builder, top: boolean, kind: MissingKind, list: readonly T[]
 }
 
 function emitEntities(
-  b: Builder, defs: Map<number, JwwBlockDef>, e: JwwEntities, t: Xform, depth: number,
+  b: Builder, defs: Map<number, JwwBlockDef>, e: JwwEntitySource, t: Xform, depth: number,
   open: Set<number>, inherit: number | null, block: number,
 ): void {
   // 上限に達したら、それ以上は展開しない（同じ部品を何重にも配置した入れ子で、時間とメモリを使い果たさないように）
@@ -328,7 +333,7 @@ function emitEntities(
   const drawable = (from: number): number => {
     let n = 0;
     for (let i = from; i < e.blocks.length; i++) {
-      const ref = e.blocks[i];
+      const ref = e.blocks.at(i)!;
       if (!open.has(ref.defNo) && defs.has(ref.defNo)) n++;
     }
     return n;
@@ -344,7 +349,7 @@ function emitEntities(
       b.skip('block', drawable(i));
       return;
     }
-    const ref = e.blocks[i];
+    const ref = e.blocks.at(i)!;
     // 自分や祖先を参照し返すブロックがあると際限なく展開されるので、
     // 展開中の定義番号を覚えておいて、戻る辺を捨てる。
     if (open.has(ref.defNo)) continue;
@@ -404,7 +409,7 @@ function jwColors(header: JwwHeader): ColorSource {
  * JWW の図形の一覧から Scene を作る。release なら、描画用データに変え終えた所で図形の一覧（doc.entities・doc.blockDefs）を
  * 空にして手放す（このあと配列をまとめるときに、図形の一覧と描画用データが同時にメモリに載らないように）
  */
-export function buildScene(doc: JwwDocument, release = false): Scene {
+export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = false): Scene {
   const h = doc.header;
   const b = new Builder(new Palette(jwColors(h)), {
     arcTolerance: 0.02,

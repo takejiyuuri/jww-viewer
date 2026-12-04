@@ -1,5 +1,5 @@
 /** 形式ごとに図面を読んで Scene と情報にする。worker と tools から共通に使う */
-import { parseJww } from '../jww/parser.ts';
+import { parseJwwIndexed } from '../jww/parser.ts';
 import { buildScene, type Scene } from '../render/geometry.ts';
 import { buildInfo, entityCounts } from '../jww/info.ts';
 import type { LoadedInfo } from './info.ts';
@@ -10,9 +10,11 @@ export async function loadDrawing(
 ): Promise<{ scene: Scene; info: LoadedInfo }> {
   if (format === 'jww') {
     const t0 = performance.now();
-    const doc = parseJww(buffer);
+    // 2 回読み：1 回目は図形の場所だけを覚え、描画用データに変えるときに 1 つずつ読み直す
+    // （線 1 本ごとの入れ物を並べた図形の一覧を作らない。結果は 1 回で読んだときと同じ）
+    const doc = parseJwwIndexed(buffer);
     const counts = entityCounts(doc);
-    // 図形の一覧は描画用データに変え終えたら使わないので、その場で手放す
+    // 場所の一覧と部品の定義は、描画用データに変え終えたら使わないので、その場で手放す
     const scene = buildScene(doc, true);
     return { scene, info: buildInfo(doc, scene, name, performance.now() - t0, counts) };
   }
