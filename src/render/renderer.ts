@@ -242,32 +242,63 @@ export function lineWidthAt(zoom: number, dpr: number): number {
 }
 
 /**
- * 線分ごとに、直前・直後の線分とのつながりを調べる（始点の側・終点の側の 2 つずつ）。
+ * 線分 i-1 と i の継ぎ目の値（つながっていなければ NOT_JOINED）。
  * 端点が一致し、色とレイヤも同じ（表示・非表示がそろう）で、曲がりが JOIN_MAX_TURN 以下のものだけをつながりとみなし、
- * 継ぎ目で曲がる角度の半分の tan（左へ曲がるとき正）を、JOIN_TAN を 32767 とした整数で入れる。
+ * 継ぎ目で曲がる角度の半分の tan（左へ曲がるとき正）を、JOIN_TAN を 32767 とした整数で返す
  */
-function joinTangents(pos: Float32Array, color: Uint16Array, layer: Uint8Array): Int16Array {
+function joinAt(pos: Float32Array, color: Uint16Array, layer: Uint8Array, i: number, minCos: number): number {
+  const a = (i - 1) * 4;
+  const b = i * 4;
+  if (pos[a + 2] !== pos[b] || pos[a + 3] !== pos[b + 1]) return NOT_JOINED;
+  if (color[i - 1] !== color[i] || layer[i - 1] !== layer[i]) return NOT_JOINED;
+  const ux = pos[a + 2] - pos[a], uy = pos[a + 3] - pos[a + 1];
+  const vx = pos[b + 2] - pos[b], vy = pos[b + 3] - pos[b + 1];
+  const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+  const dot = ux * vx + uy * vy;
+  if (!(lu > 0 && lv > 0) || dot / (lu * lv) < minCos) return NOT_JOINED;
+  // tan(θ/2) = sinθ / (1 + cosθ)
+  const tan = (ux * vy - uy * vx) / (lu * lv + dot);
+  return Math.max(-32767, Math.min(32767, Math.round((tan / JOIN_TAN) * 32767)));
+}
+
+/**
+ * 線分ごとに、直前・直後の線分とのつながりを調べる（始点の側・終点の側の 2 つずつ）。値は joinAt。
+ * 全部の線分の分を一度に作る元の形。画面へ渡すときは joinTangentsRange で小分けに作る（中身は同じ）
+ */
+export function joinTangents(pos: Float32Array, color: Uint16Array, layer: Uint8Array): Int16Array {
   const n = Math.floor(pos.length / 4);
   const out = new Int16Array(n * 2).fill(NOT_JOINED);
   const minCos = Math.cos(JOIN_MAX_TURN);
   for (let i = 1; i < n; i++) {
-    const a = (i - 1) * 4;
-    const b = i * 4;
-    if (pos[a + 2] !== pos[b] || pos[a + 3] !== pos[b + 1]) continue;
-    if (color[i - 1] !== color[i] || layer[i - 1] !== layer[i]) continue;
-    const ux = pos[a + 2] - pos[a], uy = pos[a + 3] - pos[a + 1];
-    const vx = pos[b + 2] - pos[b], vy = pos[b + 3] - pos[b + 1];
-    const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
-    const dot = ux * vx + uy * vy;
-    if (!(lu > 0 && lv > 0) || dot / (lu * lv) < minCos) continue;
-    // tan(θ/2) = sinθ / (1 + cosθ)
-    const tan = (ux * vy - uy * vx) / (lu * lv + dot);
-    const q = Math.max(-32767, Math.min(32767, Math.round((tan / JOIN_TAN) * 32767)));
+    const q = joinAt(pos, color, layer, i, minCos);
+    if (q === NOT_JOINED) continue;
     out[(i - 1) * 2 + 1] = q;
     out[i * 2] = q;
   }
   return out;
 }
+
+/**
+ * joinTangents のうち、線分 from〜to-1 の分だけを out（長さ (to-from)*2 以上）の先頭に作る。
+ * 範囲の外の線分との継ぎ目（from-1 と from、to-1 と to）も同じように調べるので、
+ * どう区切っても、つなげれば joinTangents と 1 つも違わない
+ */
+export function joinTangentsRange(
+  pos: Float32Array, color: Uint16Array, layer: Uint8Array, from: number, to: number, out: Int16Array,
+): void {
+  const n = Math.floor(pos.length / 4);
+  out.fill(NOT_JOINED, 0, (to - from) * 2);
+  const minCos = Math.cos(JOIN_MAX_TURN);
+  for (let i = Math.max(1, from); i <= Math.min(n - 1, to); i++) {
+    const q = joinAt(pos, color, layer, i, minCos);
+    if (q === NOT_JOINED) continue;
+    if (i - 1 >= from) out[(i - 1 - from) * 2 + 1] = q;
+    if (i < to) out[(i - from) * 2] = q;
+  }
+}
+
+/** 画面へ渡すときの小分けの大きさ（バイト）。一度に作る一時データと、まとめて送る量をこれ以下にする */
+export const UPLOAD_CHUNK_BYTES = 1 << 20;
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type)!;
@@ -484,11 +515,41 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
+  /**
+   * GPU のバッファを作って data を入れる。大きいデータは、先に大きさだけ確保して UPLOAD_CHUNK_BYTES ずつ送る
+   * （まとめて送ると、送るための写しが一時的にデータと同じ大きさだけ要るため）。入る中身は一度に送るのと同じ
+   */
   private newBuffer(target: number, data: ArrayBufferView): WebGLBuffer {
     const gl = this.gl;
     const buf = gl.createBuffer()!;
     gl.bindBuffer(target, buf);
-    gl.bufferData(target, data, gl.STATIC_DRAW);
+    if (data.byteLength <= UPLOAD_CHUNK_BYTES) {
+      gl.bufferData(target, data, gl.STATIC_DRAW);
+    } else {
+      gl.bufferData(target, data.byteLength, gl.STATIC_DRAW);
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      for (let at = 0; at < bytes.length; at += UPLOAD_CHUNK_BYTES) {
+        gl.bufferSubData(target, at, bytes.subarray(at, Math.min(bytes.length, at + UPLOAD_CHUNK_BYTES)));
+      }
+    }
+    this.buffers.push(buf);
+    return buf;
+  }
+
+  /** 線分のつながり（joinTangents と同じ中身）を、小分けに作りながら GPU のバッファへ入れる */
+  private joinBuffer(pos: Float32Array, color: Uint16Array, layer: Uint8Array): WebGLBuffer {
+    const gl = this.gl;
+    const n = Math.floor(pos.length / 4);
+    const buf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, n * 4, gl.STATIC_DRAW);
+    const per = UPLOAD_CHUNK_BYTES / 4; // 線分 1 本に 2 つ（Int16 が 2 つで 4 バイト）
+    const chunk = new Int16Array(Math.min(n, per) * 2);
+    for (let from = 0; from < n; from += per) {
+      const to = Math.min(n, from + per);
+      joinTangentsRange(pos, color, layer, from, to, chunk);
+      gl.bufferSubData(gl.ARRAY_BUFFER, from * 4, chunk.subarray(0, (to - from) * 2));
+    }
     this.buffers.push(buf);
     return buf;
   }
@@ -514,7 +575,8 @@ export class Renderer {
     const n = this.lineCount;
     this.lineAttributes(
       cornerBuf, scene.linePos, scene.lineColor, scene.lineLayer,
-      joinTangents(scene.linePos, scene.lineColor, scene.lineLayer),
+      // 線分のつながりは、一度に全部作らず、小分けに作りながら送る（joinBuffer）
+      null,
       // 線種を持たないシーン（検証で組み立てたものなど）は実線で描く
       scene.lineStyle ?? new Uint8Array(n), scene.lineDist ?? new Float32Array(n),
     );
@@ -564,7 +626,7 @@ export class Renderer {
   /** いま結んでいる VAO に、線のシェーダの入力（線分ごとのインスタンス）を結ぶ */
   private lineAttributes(
     corners: WebGLBuffer, pos: Float32Array, color: Uint16Array, layer: Uint8Array,
-    join: Int16Array, style: Uint8Array, dist: Float32Array,
+    join: Int16Array | null, style: Uint8Array, dist: Float32Array,
   ): void {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, corners);
@@ -587,7 +649,8 @@ export class Renderer {
     gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_BYTE, 0, 0);
     gl.vertexAttribDivisor(3, 1);
 
-    this.newBuffer(gl.ARRAY_BUFFER, join);
+    if (join) this.newBuffer(gl.ARRAY_BUFFER, join);
+    else this.joinBuffer(pos, color, layer);
     gl.enableVertexAttribArray(4);
     gl.vertexAttribIPointer(4, 2, gl.SHORT, 0, 0);
     gl.vertexAttribDivisor(4, 1);

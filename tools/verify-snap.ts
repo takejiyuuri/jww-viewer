@@ -8,7 +8,7 @@ import { parseJww } from '../src/jww/parser.ts';
 import { KIND, SNAP_FLAG, buildScene } from '../src/render/geometry.ts';
 import { SnapIndex, arcMidpoint, curveIndex, onlinePoint, segmentCrossings } from '../src/measure/snap.ts';
 import type { Scene } from '../src/render/geometry.ts';
-import type { SnapResult } from '../src/measure/snap.ts';
+import type { CurveMap, SnapResult } from '../src/measure/snap.ts';
 import {
   emptyEntities, type JwwArc, type JwwBlockDef, type JwwDocument, type JwwEntities, type JwwLine,
 } from '../src/jww/types.ts';
@@ -46,11 +46,11 @@ function segDist2(pos: Float32Array, i: number, x: number, y: number): number {
 
 /** 円弧の中点（楕円は求めるのが重いので、式ごとに覚えておく） */
 const midCache = new WeakMap<Scene, Map<number, [number, number] | null>>();
-function arcMid(scene: Scene, curveOf: Int32Array, i: number): [number, number] | null {
+function arcMid(scene: Scene, curveOf: CurveMap, i: number): [number, number] | null {
   let m = midCache.get(scene);
   if (!m) midCache.set(scene, (m = new Map()));
   // 1 つの図形が複数の式を持てるので、式の番号ごとに覚える
-  const k = curveOf[i];
+  const k = curveOf.of(i);
   if (k < 0) return null;
   if (!m.has(k)) m.set(k, arcMidpoint(scene, curveOf, i));
   return m.get(k) ?? null;
@@ -65,7 +65,7 @@ interface Best {
 }
 
 /** 索引を使わずに、すべての線分と点から最良の候補を求める */
-function bruteForce(scene: Scene, curveOf: Int32Array, x: number, y: number, radius: number): Best | null {
+function bruteForce(scene: Scene, curveOf: CurveMap, x: number, y: number, radius: number): Best | null {
   const pos = scene.linePos;
   const snap = scene.lineSnap;
   const r2 = radius * radius;
@@ -121,7 +121,7 @@ function bruteForce(scene: Scene, curveOf: Int32Array, x: number, y: number, rad
  * 「端点」「中点」と答えた吸着先が、図形の本当の端・中点か（円・円弧を折った継ぎ目や弦の真ん中でないか）。
  * 違えば理由を返す
  */
-function fakeSnap(scene: Scene, curveOf: Int32Array, got: SnapResult): string | null {
+function fakeSnap(scene: Scene, curveOf: CurveMap, got: SnapResult): string | null {
   if (got.kind !== 'endpoint' && got.kind !== 'midpoint') return null;
   const pos = scene.linePos;
   const snap = scene.lineSnap;
