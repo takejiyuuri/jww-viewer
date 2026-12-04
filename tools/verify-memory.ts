@@ -175,6 +175,89 @@ const rejects = async (fn: () => Promise<unknown>, re: RegExp): Promise<string |
     (await rejects(() => drawingsInZip(cut, 200 * 1024 * 1024), /途中で切れて/)) !== null);
 }
 
+// ---------- 2b. ZIP の安全性（異常な圧縮率・巨大な展開サイズ・大量のファイル・壊れた ZIP） ----------
+/** 時間を区切って待つ（固まったら NG にする） */
+const within = async <T>(ms: number, p: Promise<T>): Promise<T | 'timeout'> =>
+  Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))]);
+const MAX = 200 * 1024 * 1024;
+{
+  // 1. 圧縮率が極端（0 が 300MB → 約 0.3MB）で、展開後の大きさを正直に書いた ZIP：上限を超えるので一覧の時点で断る（展開しない）
+  const zeros300 = deflateRawSync(new Uint8Array(300 * 1024 * 1024));
+  const honest = makeZip([{ name: 'bomb.jww', data: new Uint8Array(0), raw: zeros300, usize: 300 * 1024 * 1024 }]);
+  const before = process.memoryUsage().arrayBuffers;
+  const r1 = await rejects(() => drawingsInZip(honest, MAX), /大きすぎます/);
+  check(`ZIP 爆弾（圧縮 ${(zeros300.length / 1024).toFixed(0)}KB → 展開 300MB、正直に記録）は一覧の時点で断り、展開しない`,
+    r1 !== null && !r1.startsWith('違う') && process.memoryUsage().arrayBuffers - before < 50 * 1024 * 1024, r1);
+
+  // 2. 同じ中身で、展開後の大きさを小さく偽った ZIP：記録された大きさを少し超えた所で止める（300MB まで広げない）
+  const liar = await drawingsInZip(makeZip([{ name: 'liar.jww', data: new Uint8Array(0), raw: zeros300, usize: 1000 }]), MAX);
+  const t0 = performance.now();
+  const r2 = await within(10000, rejects(() => liar[0].extract(), /展開できませんでした/));
+  check('大きさを偽った ZIP 爆弾は、記録された大きさを超えた所で止める（固まらない）',
+    r2 !== 'timeout' && r2 !== null && !String(r2).startsWith('違う'), { r2, ms: Math.round(performance.now() - t0) });
+
+  // 3. 上限ちょうどの巨大な展開サイズを書いて、中身は小さい ZIP：展開後に大きさが足りず断る（記録された大きさの入れ物は一時的に作る。上限以内）
+  const tiny = await drawingsInZip(makeZip([{ name: 'huge.jww', data: new Uint8Array(10), usize: MAX }]), MAX);
+  const r3 = await within(10000, rejects(() => tiny[0].extract(), /展開できませんでした/));
+  check('上限ちょうどの大きさを書いて中身が小さい ZIP は、展開のあとで断る', r3 !== 'timeout' && r3 !== null && !String(r3).startsWith('違う'), r3);
+
+  // 4. 図面を 65,534 個（ZIP64 でない ZIP で数えられる最大）入れた ZIP：一覧はすぐ作れ、展開はまだしない
+  const small = new TextEncoder().encode('JwwData.');
+  const many: ZipFile[] = Array.from({ length: 65534 }, (_, i) => ({ name: `d${i}.jww`, data: small, store: true }));
+  const manyZip = makeZip(many);
+  const t1 = performance.now();
+  const list = await drawingsInZip(manyZip, MAX);
+  const ms = performance.now() - t1;
+  check(`図面 65,534 個の ZIP は一覧を ${Math.round(ms)}ms で作り、展開はしない（選んだものだけ展開）`,
+    list.length === 65534 && ms < 5000 && equal(await list[65533].extract(), small), { n: list.length, ms: Math.round(ms) });
+
+  // 5. 一覧の数を偽った ZIP（中央の記録が足りない）・中央の記録の場所が外れている ZIP は断る
+  const fake = makeZip([{ name: 'a.jww', data: small }]);
+  const fv = new DataView(fake);
+  fv.setUint16(fake.byteLength - 22 + 10, 500, true);
+  check('一覧の数を偽った ZIP は断る', (await rejects(() => drawingsInZip(fake, MAX), /形式が読めません/)) !== null);
+  const off = makeZip([{ name: 'a.jww', data: small }]);
+  new DataView(off).setUint32(off.byteLength - 22 + 16, 0x7fffffff, true);
+  check('中央の記録の場所が外れている ZIP は断る', (await rejects(() => drawingsInZip(off, MAX), /形式が読めません/)) !== null);
+  const loc = makeZip([{ name: 'a.jww', data: small }]);
+  const lv = new DataView(loc);
+  lv.setUint32(lv.getUint32(loc.byteLength - 22 + 16, true) + 42, loc.byteLength + 10, true);
+  check('中身の場所が外れている ZIP は断る', (await rejects(() => drawingsInZip(loc, MAX), /形式が読めません/)) !== null);
+
+  // 6. 壊れた ZIP（1〜8 バイトを書き換えた 3,000 通り）：一覧も展開も、答えを返すか理由を付けて断るかのどちらかで、固まらない
+  const base = new Uint8Array(makeZip([
+    { name: 'a.jww', data: new TextEncoder().encode('JwwData.'.repeat(4000)) },
+    { name: 'b.jww', data: small, store: true },
+    { name: 'c.dxf', data: new TextEncoder().encode('0\nSECTION\n'.repeat(500)) },
+  ]));
+  let seed = 99;
+  const rand = (n: number): number => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed % n; };
+  let ok = 0, refused = 0, hung = 0, other = 0;
+  for (let k = 0; k < 3000; k++) {
+    const b = base.slice();
+    for (let j = 1 + rand(8); j > 0; j--) b[rand(b.length)] = rand(256);
+    const run = async (): Promise<'ok' | 'refused'> => {
+      try {
+        const l = await drawingsInZip(b.buffer, MAX);
+        for (const e of l) {
+          const d = await e.extract();
+          if (d.byteLength !== e.size) throw new Error('大きさが違う');
+        }
+        return 'ok';
+      } catch (e) {
+        if (!(e instanceof Error)) throw e;
+        return 'refused';
+      }
+    };
+    const r = await within(5000, run().catch(() => 'other' as const));
+    if (r === 'timeout') hung++;
+    else if (r === 'ok') ok++;
+    else if (r === 'refused') refused++;
+    else other++;
+  }
+  check(`壊れた ZIP 3,000 通り：開けた ${ok}・理由を付けて断った ${refused}・固まった ${hung}`, hung === 0 && other === 0, { ok, refused, hung, other });
+}
+
 // ---------- 3. JWW の図形の一覧を手放す ----------
 const digest = (s: Scene): string => {
   const parts: string[] = [];

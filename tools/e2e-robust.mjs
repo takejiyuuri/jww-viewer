@@ -6,6 +6,8 @@ import { startServer, projectRoot as root } from './serve.mjs';
 import { defaultSample } from './samples.mjs';
 import { makeJww, nestedBomb } from './jww-synth.mjs';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { createHash } from 'node:crypto';
 
 const sample = process.argv[2] ?? defaultSample();
 const outDir = process.argv[3] ?? '.';
@@ -332,6 +334,31 @@ for (const s of SCREENS) {
     await page.click('#btn-tool-measure');
   }
 
+  // 端末に保存した図面（次に起動したとき開くものと、最近の一覧の中身）が、元のファイルと 1 バイトも違わないか（SHA-256）
+  const sha = (b) => createHash('sha256').update(b).digest('hex');
+  const savedSha = (name) => page.evaluate(async (n) => {
+    const st = await import('/src/storage.ts');
+    for (let i = 0; i < 200; i++) {
+      const last = await st.loadLast();
+      if (last?.name === n) {
+        const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');
+        const recent = (await st.listRecent()).find((r) => r.name === n);
+        const data = recent ? await st.loadRecent(recent.key) : null;
+        return { last: await hex(last.buffer), recent: data ? await hex(data) : null, bytes: last.buffer.byteLength };
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  }, name);
+  {
+    await page.setInputFiles('#file', small);
+    await titled('small.jww');
+    const got = await savedSha('small.jww');
+    const want = sha(small.buffer);
+    check('保存した図面は元のファイルと SHA-256 まで同じ（次に起動したとき開くもの・最近の一覧の中身）',
+      got?.last === want && got?.recent === want, { got, want });
+  }
+
   // 大きい検証図面（あれば）：ボルトの 50MB の ZIP（線 1,020,056 本だけ）。何も欠けておらず、「一部未表示」を出さない
   {
     const zip = path.join(root, 'samples', 'large', 'JWW_test_50MB.zip');
@@ -343,6 +370,16 @@ for (const s of SCREENS) {
       const segs = await page.evaluate(() => window.__jww.scene.linePos.length / 4);
       check('50MB の検証図面（ZIP）は全部の線を出し、「⚠ 一部未表示」も警告も出さない',
         !ui.line && !ui.full && segs === 1_020_056 && !/一部の図形/.test(ui.hint), { ...ui, segs, ms: Date.now() - t0 });
+      // ZIP の中の図面を Node で展開したものと、保存した中身を比べる
+      const z = fs.readFileSync(zip);
+      const local = z.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+      const method = z.readUInt16LE(local + 8);
+      const csize = z.readUInt32LE(local + 18);
+      const start = local + 30 + z.readUInt16LE(local + 26) + z.readUInt16LE(local + 28);
+      const raw = z.subarray(start, start + csize);
+      const want = sha(method === 0 ? raw : zlib.inflateRawSync(raw));
+      const got = await savedSha('JWW_test_50MB.jww');
+      check('50MB の ZIP から開いた図面も、保存した中身が展開したものと SHA-256 まで同じ', got?.last === want && got?.recent === want, { got, want });
     } else {
       console.log('SKIP: samples/large/JWW_test_50MB.zip が無いので 50MB の検証図面は確かめていません');
     }
