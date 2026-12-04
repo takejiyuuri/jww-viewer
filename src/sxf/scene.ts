@@ -297,7 +297,7 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
         });
       }
     }
-    b.entText.data[ent] = index;
+    b.entText.set(ent, index);
     b.end(index >= 0 ? b.texts[index].height : 0);
     return { ent, index };
   };
@@ -500,7 +500,7 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
       const r = emitText(f.text, f.s, ctx, leader ? KIND.text : KIND.dimText);
       if (r.index >= 0) {
         text = b.texts[r.index].text;
-        for (const m of members) b.entText.data[m] = r.index;
+        for (const m of members) b.entText.set(m, r.index);
       }
     }
     if (!leader) dimensions.push({ kind: f.kind, text, length: localLength, slot: ctx.slot });

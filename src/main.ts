@@ -2,7 +2,7 @@ import { NoWebGL2Error, Renderer, type View } from './render/renderer.ts';
 import { TextLayer } from './render/textlayer.ts';
 import { Overlay, type Highlight, type MagnifierBox, type OverlayState, type RecordBadge } from './render/overlay.ts';
 import type { Scene } from './render/geometry.ts';
-import type { LoadResponse, LoadedInfo } from './jww/worker.ts';
+import type { LoadRequest, LoadResponse, LoadedInfo } from './jww/worker.ts';
 import { SnapIndex, type Axis, type SnapResult } from './measure/snap.ts';
 import {
   MEASURE_MODES, SNAP_LABEL, formatAngle, formatArea, formatLength, formatVolume, inclination, measureAngles, measureArea,
@@ -684,17 +684,10 @@ class App {
       return settled;
     }
 
-    // 転送で中身が失われる前に保存用の複製を取る。保存は読み込めて表示できたときだけにする
-    // （読めないファイルを最近の一覧に入れたり、次に起動したとき出し直そうとしたりしないように）
-    let copy: ArrayBuffer | null = null;
-    try {
-      copy = persist ? buffer.slice(0) : null;
-    } catch {
-      this.fail('メモリが足りないため開けませんでした');
-      settle();
-      return settled;
-    }
-    // 最近の一覧で表示中の図面を見分ける鍵も、転送の前に作っておく
+    // 端末への保存は、読み込めて表示できたときだけにする（読めないファイルを最近の一覧に入れたり、
+    // 次に起動したとき出し直そうとしたりしないように）。保存する中身は、解析を終えた裏の作業場から
+    // 元のファイルを複製せずに返してもらう（画面側で複製を取ると、読み込み中にファイル 1 枚分メモリが増えるため）。
+    // 最近の一覧で表示中の図面を見分ける鍵は、転送で中身が渡ってしまう前に作っておく
     const key = recentKey(name, buffer);
 
     this.worker?.terminate();
@@ -751,7 +744,7 @@ class App {
       this.shownKey = key;
       // 止めていた渡された図面の写しは、ほかの図面を開けたら片付ける（もう一度開くかは聞かない）
       this.discardHeld();
-      if (copy) void this.remember(name, copy, key).then(settle);
+      if (persist && res.buffer) void this.remember(name, res.buffer, key).then(settle);
       else settle();
       // 最初に描き終えたら（文字は少し遅れて描くので、それも待ってから）、開いている途中の印を消す
       requestAnimationFrame(() => window.setTimeout(unmark, 400));
@@ -763,7 +756,8 @@ class App {
       this.fail(ev.message || '読み込みに失敗しました');
       settle();
     };
-    worker.postMessage({ buffer, name, format }, [buffer]);
+    const req: LoadRequest = { buffer, name, format, keep: persist };
+    worker.postMessage(req, [buffer]);
     return settled;
   }
 
@@ -846,14 +840,27 @@ class App {
       this.fail(`${name} の中に図面（${OPEN_EXTS.join('・')}）がありません`);
       return;
     }
-    if (entries.length === 1) return this.load(entries[0].buffer, entries[0].name, true, source);
+    if (entries.length === 1) {
+      // 図面が 1 つだけなら、その場で展開して開く（ZIP の中身はこのあと手放す）
+      const entry = entries[0];
+      this.showLoading(entry.name);
+      let data: ArrayBuffer;
+      try {
+        data = await entry.extract();
+      } catch (e) {
+        el('loading').classList.add('hidden');
+        this.fail(e instanceof Error && e.message ? e.message : 'ZIP を展開できませんでした');
+        return;
+      }
+      return this.load(data, entry.name, true, source);
+    }
     this.zipChoices = entries;
     this.zipAgreed = agreed;
     const size = (b: number): string => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`);
     el('zip-caption').textContent = `${name} の中の図面（${entries.length} 件）`;
     el('zip-list').innerHTML = entries.map((e, i) => '<div class="recent-row">'
       + `<button class="recent-open" data-zip="${i}"><span class="recent-name">${escapeHtml(e.name)}</span>`
-      + `<span class="recent-meta">${size(e.buffer.byteLength)}</span></button></div>`).join('');
+      + `<span class="recent-meta">${size(e.size)}</span></button></div>`).join('');
     el('zip-choices').classList.remove('hidden');
     this.undoRemove = null;
     this.renderRecent();
@@ -878,15 +885,29 @@ class App {
   private openZipChoice(index: number): void {
     const entry = this.zipChoices[index];
     if (!entry) return;
-    const open = (): void => {
+    const open = async (): Promise<void> => {
       // 確かめているあいだに一覧が出し直されていたら（別の ZIP を開いたなど）、古い図面は開かない
       if (this.zipChoices[index] !== entry) return;
-      this.clearZipChoices();
+      // 選んだ図面だけをここで展開する。一覧を片付けて ZIP の中身を手放すのは、展開できてから
+      // （展開に失敗しても、「図面を開く」の一覧から選び直せるように）
+      const seq = ++this.loadSeq;
       this.openSheet(null);
-      void this.load(entry.buffer, entry.name);
+      this.showLoading(entry.name);
+      let data: ArrayBuffer;
+      try {
+        data = await entry.extract();
+      } catch (e) {
+        el('loading').classList.add('hidden');
+        this.fail(e instanceof Error && e.message ? e.message : 'ZIP を展開できませんでした');
+        return;
+      }
+      // 展開しているあいだにほかの図面を開き始めていたら、こちらは開かない
+      if (this.loadSeq !== seq) return;
+      if (this.zipChoices[index] === entry) this.clearZipChoices();
+      void this.load(data, entry.name);
     };
-    if (this.zipAgreed) open();
-    else this.whenDiscardOk(open);
+    if (this.zipAgreed) void open();
+    else this.whenDiscardOk(() => void open());
   }
 
   private clearZipChoices(): void {

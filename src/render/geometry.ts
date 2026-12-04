@@ -2,6 +2,7 @@
 import type {
   JwwArc, JwwBlockDef, JwwCommon, JwwDim, JwwDocument, JwwEntities, JwwHeader, JwwLine, JwwSolid, JwwText,
 } from '../jww/types.ts';
+import { emptyEntities } from '../jww/types.ts';
 import {
   AUX_LINE_STYLE, AUX_STYLE_PEN, Builder, DASH_STYLES, IDENTITY, KIND, MAX_DEPTH, MAX_EXPANSIONS, Palette, SNAP_FLAG,
   apply, colorref, compose, finishScene, finite4, missingWarnings,
@@ -241,7 +242,7 @@ function emitText(b: Builder, m: JwwText, t: Xform, inherit: number | null, bloc
   // 文字の penStyle は線種ではなく基点位置なので、線種としては持たない
   const e = b.begin(KIND.text, m.penColor, 0, layer, color, block);
   const index = textItem(b, m, t, color, layer, e);
-  b.entText.data[e] = index;
+  b.entText.set(e, index);
   b.end(m.sizeY * (Math.hypot(t.c, t.d) || 1));
 }
 
@@ -274,8 +275,8 @@ function emitDim(b: Builder, d: JwwDim, t: Xform, inherit: number | null, block:
   const textColor = b.palette.entry(d.text.penColor);
   const textEnt = b.begin(KIND.dimText, d.text.penColor, 0, textLayer, textColor, block, -1, group);
   const index = textItem(b, d.text, t, textColor, textLayer, textEnt);
-  b.entText.data[textEnt] = index;
-  for (const m of members) b.entText.data[m] = index;
+  b.entText.set(textEnt, index);
+  for (const m of members) b.entText.set(m, index);
   b.end(len);
 }
 
@@ -399,7 +400,11 @@ function jwColors(header: JwwHeader): ColorSource {
   };
 }
 
-export function buildScene(doc: JwwDocument): Scene {
+/**
+ * JWW の図形の一覧から Scene を作る。release なら、描画用データに変え終えた所で図形の一覧（doc.entities・doc.blockDefs）を
+ * 空にして手放す（このあと配列をまとめるときに、図形の一覧と描画用データが同時にメモリに載らないように）
+ */
+export function buildScene(doc: JwwDocument, release = false): Scene {
   const h = doc.header;
   const b = new Builder(new Palette(jwColors(h)), {
     arcTolerance: 0.02,
@@ -415,6 +420,10 @@ export function buildScene(doc: JwwDocument): Scene {
     },
   });
   emitEntities(b, doc.blockDefs, doc.entities, IDENTITY, 0, new Set(), null, -1);
+  if (release) {
+    doc.entities = emptyEntities();
+    doc.blockDefs = new Map();
+  }
   // 上限に当たっても、実際に欠けた図形が無ければ知らせない
   doc.warnings.push(...missingWarnings(b.missingReport()));
 

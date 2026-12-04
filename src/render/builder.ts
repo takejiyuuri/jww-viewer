@@ -403,32 +403,79 @@ export class Palette {
 
 type Typed = Float32Array | Uint8Array | Uint16Array | Uint32Array | Int32Array;
 
-/** 伸びる型付き配列 */
+/** 1 つの区切りに入れる要素の数（2 の累乗） */
+const CHUNK_BITS = 14;
+const CHUNK = 1 << CHUNK_BITS;
+const CHUNK_MASK = CHUNK - 1;
+
+/**
+ * 伸びる型付き配列。決まった大きさの区切りを継ぎ足して積む（倍々に広げ直さない）。
+ * 倍々に広げると、広げるたびに古い配列と新しい配列が同時にあり、使わない余りも最大で半分残る。
+ * さらに最後に切り詰めた複製を作るので、大きな図面ではそのぶんメモリの最大が膨らんでいた。
+ * 区切りなら余りは最後の 1 つだけで、まとめるとき（trim）も区切りを 1 つずつ写しては手放す
+ */
 export class Buf<T extends Typed> {
-  data: T;
-  len = 0;
+  private chunks: T[] = [];
+  /** いま積んでいる区切りと、その中の次の位置（CHUNK なら次の区切りが要る） */
+  private tail: T | null = null;
+  private pos = CHUNK;
+  private n = 0;
   private readonly make: (n: number) => T;
 
   constructor(make: (n: number) => T) {
     this.make = make;
-    this.data = make(1 << 12);
+  }
+
+  /** 積んだ要素の数 */
+  get len(): number {
+    return this.n;
   }
 
   push(...vals: number[]): void {
-    if (this.len + vals.length > this.data.length) this.grow(vals.length);
-    for (let i = 0; i < vals.length; i++) this.data[this.len++] = vals[i];
+    for (let i = 0; i < vals.length; i++) {
+      if (this.pos === CHUNK) {
+        this.tail = this.make(CHUNK);
+        this.chunks.push(this.tail);
+        this.pos = 0;
+      }
+      this.tail![this.pos++] = vals[i];
+    }
+    this.n += vals.length;
   }
 
-  private grow(need: number): void {
-    let size = this.data.length * 2;
-    while (size < this.len + need) size *= 2;
-    const next = this.make(size);
-    next.set(this.data);
-    this.data = next;
+  /** i 番目の要素 */
+  get(i: number): number {
+    return this.chunks[i >>> CHUNK_BITS][i & CHUNK_MASK];
   }
 
+  /** i 番目の要素を書き換える（積んだ範囲の中だけ） */
+  set(i: number, v: number): void {
+    this.chunks[i >>> CHUNK_BITS][i & CHUNK_MASK] = v;
+  }
+
+  /** 先頭から n 個だけ残す（後ろを取り消す） */
+  truncate(n: number): void {
+    if (n >= this.n) return;
+    this.n = n;
+    const used = Math.ceil(n / CHUNK);
+    this.chunks.length = used;
+    this.tail = used > 0 ? this.chunks[used - 1] : null;
+    this.pos = used > 0 ? n - (used - 1) * CHUNK : CHUNK;
+  }
+
+  /** ちょうどの長さの配列にまとめる。区切りは写すそばから手放す（以後この Buf は空になる） */
   trim(): T {
-    return this.data.slice(0, this.len) as T;
+    const out = this.make(this.n);
+    for (let k = 0, at = 0; k < this.chunks.length; k++, at += CHUNK) {
+      const c = this.chunks[k];
+      out.set(at + CHUNK <= this.n ? c : c.subarray(0, this.n - at), at);
+      (this.chunks as (T | null)[])[k] = null;
+    }
+    this.chunks = [];
+    this.tail = null;
+    this.pos = CHUNK;
+    this.n = 0;
+    return out;
   }
 }
 
@@ -592,15 +639,15 @@ export class Builder {
   /** 書き始めた図形を閉じる */
   end(size = 0, length = 0, size2 = 0): void {
     const i = this.cur;
-    const lines = this.lineLayer.len - this.entLineStart.data[i];
-    const tris = this.triEntity.len - this.entTriStart.data[i];
+    const lines = this.lineLayer.len - this.entLineStart.get(i);
+    const tris = this.triEntity.len - this.entTriStart.get(i);
     if (this.lost !== this.curLost && lines === 0 && tris === 0) {
       // 上限で線も塗りも 1 つも出なかった図形（線の出ない円など）は、吸着点と曲線の式も取り消す。
       // 見えない所に吸着しないように。一部でも出た図形は今までどおり吸着する
-      this.snapPoint.len = this.curSnap;
-      this.snapPointLayer.len = this.curSnap / 2;
-      this.snapPointColor.len = this.curSnap / 2;
-      this.snapPointEntity.len = this.curSnap / 2;
+      this.snapPoint.truncate(this.curSnap);
+      this.snapPointLayer.truncate(this.curSnap / 2);
+      this.snapPointColor.truncate(this.curSnap / 2);
+      this.snapPointEntity.truncate(this.curSnap / 2);
       this.curves.length = this.curCurves;
       this.curveLines.length = this.curCurveLines;
     }
@@ -632,8 +679,8 @@ export class Builder {
       this.cut('lines');
       this.lose('lines');
       // 寸法線は、累進寸法の列が欠けた寸法とつながっているかを見分けるために位置だけ覚えておく
-      if (this.entKind.data[this.cur] === KIND.dim) {
-        this.lostDims.push(x1, y1, x2, y2, this.entGroup.data[this.cur]);
+      if (this.entKind.get(this.cur) === KIND.dim) {
+        this.lostDims.push(x1, y1, x2, y2, this.entGroup.get(this.cur));
         this.lostDimEnts.push(this.cur);
       }
       return;
@@ -685,7 +732,7 @@ export class Builder {
    */
   addCurve(
     cx: number, cy: number, ux: number, uy: number, vx: number, vy: number, start: number, sweep: number,
-    from = this.entLineStart.data[this.cur],
+    from = this.entLineStart.get(this.cur),
   ): void {
     const v = [cx, cy, ux, uy, vx, vy, start, sweep];
     if (!v.every(Number.isFinite)) return;
@@ -753,8 +800,8 @@ export class Builder {
   /** 寸法線が 1 本も出なかった寸法の値に、数字だけが残っている印を付ける（finishScene から） */
   markLostDimTexts(): void {
     for (const e of this.lostDimEnts) {
-      if (this.entLineCount.data[e] !== 0) continue;
-      const ti = this.entText.data[e];
+      if (this.entLineCount.get(e) !== 0) continue;
+      const ti = this.entText.get(e);
       if (ti >= 0 && this.texts[ti]) this.texts[ti].lost = true;
     }
   }
@@ -792,6 +839,8 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
     ? { minX: 0, minY: 0, maxX: 100, maxY: 100 }
     : { minX: b.minX, minY: b.minY, maxX: b.maxX, maxY: b.maxY };
 
+  // 図形ごとの配列は下でまとめると空になるので、その前に寸法の値へ印を付ける
+  b.markLostDimTexts();
   const scene: Scene = {
     bounds,
     fitBounds: { ...bounds },
@@ -850,7 +899,6 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
   if (missing) scene.missing = missing;
   const lostDims = b.lostDimLines();
   if (lostDims) scene.lostDims = lostDims;
-  b.markLostDimTexts();
   scene.fitBounds = fitScene(scene, () => true);
   return scene;
 }

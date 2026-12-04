@@ -10,14 +10,16 @@ export interface LoadRequest {
   name: string;
   /** 見分けた形式（なければ worker で見分ける） */
   format?: DetectedFormat | null;
+  /** 読み込めたら元のファイルの中身を返してもらう（端末に保存するため。画面側で複製を取らずに済む） */
+  keep?: boolean;
 }
 
 export type LoadResponse =
-  | { ok: true; scene: Scene; info: LoadedInfo }
+  | { ok: true; scene: Scene; info: LoadedInfo; buffer?: ArrayBuffer }
   | { ok: false; error: string };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
-  const { buffer, name, format } = ev.data;
+  const { buffer, name, format, keep } = ev.data;
   try {
     const { scene, info } = await loadDrawing(buffer, name, format ?? undefined);
 
@@ -27,10 +29,13 @@ self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
       scene.lineStyle, scene.lineDist, scene.dashes, scene.dotPos, scene.dotColor, scene.dotLayer,
       scene.triPos, scene.triColor, scene.triLayer, scene.triEntity,
       scene.snapPoint, scene.snapPointLayer, scene.snapPointColor, scene.snapPointEntity,
-      scene.scales, scene.colors, scene.colorGroup, scene.layerCounts,
+      scene.scales, scene.colors, scene.colorGroup, scene.layerCounts, scene.curves, scene.curveLines,
+      ...(scene.lostDims ? [scene.lostDims] : []),
       ...Object.values(scene.entities).filter(ArrayBuffer.isView),
     ].map((a) => (a as ArrayBufferView).buffer as ArrayBuffer);
-    const res: LoadResponse = { ok: true, scene, info };
+    // 元のファイルの中身も複製せずに返す（画面側はこれを端末に保存する）
+    if (keep) transfer.push(buffer);
+    const res: LoadResponse = keep ? { ok: true, scene, info, buffer } : { ok: true, scene, info };
     (self as unknown as Worker).postMessage(res, transfer);
   } catch (err) {
     const res: LoadResponse = { ok: false, error: (err as Error).message };

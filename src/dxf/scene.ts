@@ -276,7 +276,7 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
         ltype: resolveLtype(e, layerDef, ctx), block: ctx.block, depth: ctx.depth + 1, dim,
       }, open);
       open.delete(key);
-      for (const m of dim.members) b.entText.data[m] = dim.text;
+      for (const m of dim.members) b.entText.set(m, dim.text);
       dimensions.push({
         measurement: e.measurement,
         text: dim.text >= 0 ? b.texts[dim.text].text : '',
@@ -363,7 +363,7 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
         if (!p) break;
         const ent = start(KIND.text, 0);
         const index = emitTextItem(b, e.text, p.x, p.y, p.width, p.height, p.rotation, t, color, layer, ent);
-        b.entText.data[ent] = index;
+        b.entText.set(ent, index);
         if (dim && dim.text < 0) dim.text = index;
         b.end(index >= 0 ? b.texts[index].height : 0);
         break;
@@ -377,7 +377,7 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
           const index = emitTextItem(b, it.text, it.x, it.y, it.width, it.height, e.rotation, t, color, layer, ent);
           if (first < 0) first = index;
         }
-        b.entText.data[ent] = first;
+        b.entText.set(ent, first);
         if (dim && dim.text < 0) dim.text = first;
         b.end(first >= 0 ? b.texts[first].height : 0);
         break;
