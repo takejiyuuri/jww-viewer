@@ -300,6 +300,12 @@ export function joinTangentsRange(
 /** 画面へ渡すときの小分けの大きさ（バイト）。一度に作る一時データと、まとめて送る量をこれ以下にする */
 export const UPLOAD_CHUNK_BYTES = 1 << 20;
 
+/** 調べる用の版：true なら改善前と同じく一度に送る */
+let uploadWhole = false;
+export function setUploadWhole(on: boolean): void {
+  uploadWhole = on;
+}
+
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type)!;
   gl.shaderSource(sh, src);
@@ -523,7 +529,7 @@ export class Renderer {
     const gl = this.gl;
     const buf = gl.createBuffer()!;
     gl.bindBuffer(target, buf);
-    if (data.byteLength <= UPLOAD_CHUNK_BYTES) {
+    if (uploadWhole || data.byteLength <= UPLOAD_CHUNK_BYTES) {
       gl.bufferData(target, data, gl.STATIC_DRAW);
     } else {
       gl.bufferData(target, data.byteLength, gl.STATIC_DRAW);
@@ -576,7 +582,7 @@ export class Renderer {
     this.lineAttributes(
       cornerBuf, scene.linePos, scene.lineColor, scene.lineLayer,
       // 線分のつながりは、一度に全部作らず、小分けに作りながら送る（joinBuffer）
-      null,
+      uploadWhole ? joinTangents(scene.linePos, scene.lineColor, scene.lineLayer) : null,
       // 線種を持たないシーン（検証で組み立てたものなど）は実線で描く
       scene.lineStyle ?? new Uint8Array(n), scene.lineDist ?? new Float32Array(n),
     );

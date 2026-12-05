@@ -67,7 +67,7 @@ export async function drawingsInZip(
     const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
     const data = bytes.subarray(start, start + csize);
     if (data.length !== csize) throw new Error('ZIP が途中で切れています');
-    out.push({ name, size: usize, extract: () => (method === 0 ? Promise.resolve(data.slice().buffer) : inflate(data, usize)) });
+    out.push({ name, size: usize, extract: () => (method === 0 ? Promise.resolve(data.slice().buffer) : inflate(data, usize, name.includes('旧展開') || name.includes('全部旧'))) });
   }
   return out;
 }
@@ -76,10 +76,11 @@ export async function drawingsInZip(
 const FEED = 1 << 20;
 
 /** deflate を展開する。記録された大きさを超えたらそこで止める。圧縮データは複製せずに少しずつ流し込む */
-async function inflate(data: Uint8Array<ArrayBuffer>, size: number): Promise<ArrayBuffer> {
+async function inflate(data: Uint8Array<ArrayBuffer>, size: number, old = false): Promise<ArrayBuffer> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('この端末では ZIP を展開できません（iOS 16.4 以降が必要です）');
   }
+  if (old) return inflateOld(data, size);
   const stream = new DecompressionStream('deflate-raw');
   const writer = stream.writable.getWriter();
   const reader = stream.readable.getReader();
@@ -120,4 +121,23 @@ function decodeName(b: Uint8Array): string {
   } catch {
     return new TextDecoder('shift_jis').decode(b);
   }
+}
+
+/** 調べる用の版：改善前の展開（圧縮データを複製して、まとめて流す） */
+async function inflateOld(data: Uint8Array, size: number): Promise<ArrayBuffer> {
+  const reader = new Blob([data.slice()]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const out = new Uint8Array(size);
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (n + value.length > size) {
+      await reader.cancel();
+      throw new Error('ZIP を展開できませんでした');
+    }
+    out.set(value, n);
+    n += value.length;
+  }
+  if (n !== size) throw new Error('ZIP を展開できませんでした');
+  return out.buffer;
 }

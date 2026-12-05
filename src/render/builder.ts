@@ -414,7 +414,15 @@ const CHUNK_MASK = CHUNK - 1;
  * さらに最後に切り詰めた複製を作るので、大きな図面ではそのぶんメモリの最大が膨らんでいた。
  * 区切りなら余りは最後の 1 つだけで、まとめるとき（trim）も区切りを 1 つずつ写しては手放す
  */
+/** 調べる用の版：true なら改善前と同じく 1 つの配列を倍々に広げる */
+let bufGrow = false;
+export function setBufGrow(on: boolean): void {
+  bufGrow = on;
+}
+
 export class Buf<T extends Typed> {
+  /** 倍々に広げるときの配列（bufGrow のときだけ使う） */
+  private data: T | null = null;
   private chunks: T[] = [];
   /** いま積んでいる区切りと、その中の次の位置（CHUNK なら次の区切りが要る） */
   private tail: T | null = null;
@@ -424,6 +432,7 @@ export class Buf<T extends Typed> {
 
   constructor(make: (n: number) => T) {
     this.make = make;
+    if (bufGrow) this.data = make(1 << 12);
   }
 
   /** 積んだ要素の数 */
@@ -432,6 +441,17 @@ export class Buf<T extends Typed> {
   }
 
   push(...vals: number[]): void {
+    if (this.data) {
+      if (this.n + vals.length > this.data.length) {
+        let size = this.data.length * 2;
+        while (size < this.n + vals.length) size *= 2;
+        const next = this.make(size);
+        next.set(this.data);
+        this.data = next;
+      }
+      for (let i = 0; i < vals.length; i++) this.data[this.n++] = vals[i];
+      return;
+    }
     for (let i = 0; i < vals.length; i++) {
       if (this.pos === CHUNK) {
         this.tail = this.make(CHUNK);
@@ -445,11 +465,16 @@ export class Buf<T extends Typed> {
 
   /** i 番目の要素 */
   get(i: number): number {
+    if (this.data) return this.data[i];
     return this.chunks[i >>> CHUNK_BITS][i & CHUNK_MASK];
   }
 
   /** i 番目の要素を書き換える（積んだ範囲の中だけ） */
   set(i: number, v: number): void {
+    if (this.data) {
+      this.data[i] = v;
+      return;
+    }
     this.chunks[i >>> CHUNK_BITS][i & CHUNK_MASK] = v;
   }
 
@@ -457,6 +482,7 @@ export class Buf<T extends Typed> {
   truncate(n: number): void {
     if (n >= this.n) return;
     this.n = n;
+    if (this.data) return;
     const used = Math.ceil(n / CHUNK);
     this.chunks.length = used;
     this.tail = used > 0 ? this.chunks[used - 1] : null;
@@ -465,6 +491,12 @@ export class Buf<T extends Typed> {
 
   /** ちょうどの長さの配列にまとめる。区切りは写すそばから手放す（以後この Buf は空になる） */
   trim(): T {
+    if (this.data) {
+      const d = this.data.slice(0, this.n) as T;
+      this.data = this.make(1 << 12);
+      this.n = 0;
+      return d;
+    }
     const out = this.make(this.n);
     for (let k = 0, at = 0; k < this.chunks.length; k++, at += CHUNK) {
       const c = this.chunks[k];

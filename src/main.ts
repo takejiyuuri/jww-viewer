@@ -1,4 +1,5 @@
-import { NoWebGL2Error, Renderer, type View } from './render/renderer.ts';
+import { NoWebGL2Error, Renderer, setUploadWhole, type View } from './render/renderer.ts';
+import { diagFrom } from './diag.ts';
 import { TextLayer } from './render/textlayer.ts';
 import { Overlay, type Highlight, type MagnifierBox, type OverlayState, type RecordBadge } from './render/overlay.ts';
 import type { Scene } from './render/geometry.ts';
@@ -733,6 +734,7 @@ class App {
         return;
       }
       try {
+        setUploadWhole(diagFrom(name).oldUpload);
         this.onLoaded(res.scene, res.info);
       } catch {
         // 表示の準備で止まったら（壊れた座標で吸着の索引が作れないなど）、前の図面をそのまま残して知らせる
@@ -756,7 +758,7 @@ class App {
       this.fail(ev.message || '読み込みに失敗しました');
       settle();
     };
-    const req: LoadRequest = { buffer, name, format, keep: persist };
+    const req: LoadRequest = { buffer, name, format, keep: persist && !diagFrom(name).noSave };
     worker.postMessage(req, [buffer]);
     return settled;
   }
