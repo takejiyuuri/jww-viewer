@@ -16,6 +16,7 @@ import {
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
 } from './storage.ts';
 import { stage5 } from './stage5.ts';
+import { freeArrays } from './release.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
@@ -858,6 +859,7 @@ class App {
       key, name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
       entities: scene.entities.count, lineFloats: scene.linePos.length,
     };
+    const index = this.snapIndex;
     this.scene = null;
     this.info = null;
     this.snapIndex = null;
@@ -867,6 +869,9 @@ class App {
     this.shapeCache = null;
     this.layerPickShape = null;
     this.overlap = null;
+    // 参照を外しただけでは、ごみ集めが走るまで中身が残る（解析は別のヒープで進むので、画面側ではなかなか走らない）。
+    // どこからも使わなくなった描画用データ・図形の表・吸着の索引の大きな配列は、ここで解放する
+    freeArrays([scene, index], stage5().freeMinBytes);
     this.requestDraw(true);
   }
 

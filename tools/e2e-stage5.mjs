@@ -240,7 +240,7 @@ const state = () => page.evaluate(() => {
 });
 
 // ---------- G1. 開けなかったら、前の図面を出し直し、拡大位置・隠したレイヤ・計測の途中・記録・累進をそのまま戻す ----------
-await setDev({ releaseMinBytes: 0 });
+await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
 {
   await page.setInputFiles('#file', fileA);
   await opened('a-ruishin.jww');
@@ -278,6 +278,7 @@ await setDev({ releaseMinBytes: 0 });
     const r = window.__jww.renderer;
     const clear = r.clearScene.bind(r);
     window.__cleared = 0;
+    window.__sceneBefore = window.__jww.scene;
     r.clearScene = () => { window.__cleared++; window.__sceneWhenCleared = window.__jww.scene; return clear(); };
   });
   await page.setInputFiles('#file', broken);
@@ -289,8 +290,11 @@ await setDev({ releaseMinBytes: 0 });
   const g = await page.evaluate(() => ({
     cleared: window.__cleared, released: window.__jww.released, scene: !!window.__jww.scene, snap: !!window.__jww.snapIndex,
     opening: localStorage.getItem('jww-viewer:opening'), lines: window.__jww.renderer.lineCount,
+    // 手放した図面の大きな配列は、ごみ集めを待たずに中身が解放されている（長さ 0 になる）
+    freedLines: window.__sceneBefore?.linePos.length, oldLines: window.__sceneBefore ? 1 : 0,
   }));
   check('G1 開く前に前の図面のデータ（GPU・図形の表・吸着の索引）を手放した', g.cleared === 1, g);
+  check('G1 手放した図面の大きな配列は、ごみ集めを待たずにその場で解放した', g.oldLines === 1 && g.freedLines === 0, g);
   check('G1 開けなかったら前の図面に戻し、そう知らせる', restored && g.scene && g.snap && g.released === null && g.lines > 0 && g.opening === null, g);
   check('G1 戻した図面の拡大位置・隠したレイヤ・計測の途中・記録・累進の列と起点が、手放す前と同じ', s0 === s1,
     s0 === s1 ? {} : { before: JSON.parse(s0), after: JSON.parse(s1) });

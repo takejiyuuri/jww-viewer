@@ -12,6 +12,8 @@ export interface Stage5 {
   compactStyle: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
+  /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
+  freeMinBytes: number;
 }
 
 const DEV_KEY = 'jww-viewer:dev-stage5';
@@ -21,6 +23,7 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   release: true,
   compactStyle: true,
   releaseMinBytes: 32 * 1024 * 1024,
+  freeMinBytes: 256 * 1024,
 };
 
 /** いまの切り替え（開発用の記録が無ければ既定のまま） */
@@ -31,6 +34,7 @@ export function stage5(): Stage5 {
     if (!v || typeof v !== 'object') return s;
     for (const k of ['pending', 'release', 'compactStyle'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
+    if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {
     // 読めなければ既定のまま
   }
