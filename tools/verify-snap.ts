@@ -12,6 +12,8 @@ import type { CurveMap, SnapResult } from '../src/measure/snap.ts';
 import {
   emptyEntities, type JwwArc, type JwwBlockDef, type JwwDocument, type JwwEntities, type JwwLine,
 } from '../src/jww/types.ts';
+import { entLines } from '../src/render/entities.ts';
+import { expandEntities } from '../src/render/entities.ts';
 
 /** snap.ts と同じ重み */
 const WEIGHT: Record<string, number> = {
@@ -143,7 +145,7 @@ function fakeSnap(scene: Scene, curveOf: CurveMap, got: SnapResult): string | nu
 
 /** 円・円弧を折った線分の、端・中点の扱い（lineSnap のビット）が正しいか */
 function checkFlags(scene: Scene, label: string): void {
-  const e = scene.entities;
+  const e = expandEntities(scene);
   const snap = scene.lineSnap;
   const ends = SNAP_FLAG.start | SNAP_FLAG.end;
   let bad = 0;
@@ -270,9 +272,9 @@ const dist = (p: { x: number; y: number }, x: number, y: number): number => Math
     if (mid.kind !== 'midpoint' || dist(mid, mx, my) > 1e-9) fail('円弧の中点が円弧の上の真ん中にならない', mid);
     // 継ぎ目（折れ線の頂点）のすぐ外側を押す
     const pos = scene.linePos;
-    const s = scene.entities.lineStart[0];
+    const [s, n0] = entLines(scene, 0);
     let seams = 0;
-    for (let j = s + 1; j < s + scene.entities.lineCount[0] - 1; j++) {
+    for (let j = s + 1; j < s + n0 - 1; j++) {
       const vx = pos[j * 4], vy = pos[j * 4 + 1];
       const a = Math.atan2(vy - 30, vx);
       const got = index.query(vx + 0.01 * Math.cos(a), vy + 0.01 * Math.sin(a), 0.5);
@@ -408,7 +410,7 @@ for (const file of sampleFiles()) {
 
   // 円・円弧の継ぎ目（折れ線の途中の頂点）
   const seams: Array<[number, number]> = [];
-  const e = scene.entities;
+  const e = expandEntities(scene);
   for (let k = 0; k < e.count; k++) {
     if ((e.kind[k] !== KIND.arc && e.kind[k] !== KIND.circle) || e.lineCount[k] < 3) continue;
     const j = e.lineStart[k] + (e.lineCount[k] >> 1);

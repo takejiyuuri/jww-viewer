@@ -202,6 +202,11 @@ export const KIND = {
 /**
  * 元の図形ごとの属性を、図形の数だけ並べた配列の束で持つ。
  * 図面によっては数万個あるので、オブジェクトの配列にせず Worker から丸ごと受け渡せる形にしている。
+ *
+ * 大きい図面の対策 段階 5 ウ：ふだんは「詰めた形」で持つ（どの欄も、図形の数だけの配列は 1 図形 13 バイトぶん）。
+ * 線分・塗りの範囲、文字の番号、任意色、短い半径、円弧の長さ、部品名は、従来の形（切り替えで戻せる）でだけ
+ * 図形の数だけの配列を持ち、詰めた形では下の「まばらな表」で持つ。
+ * 値はどちらの形でも同じなので、読むときは entities.ts の関数（entText・entLines など）を通す
  */
 export interface SceneEntities {
   count: number;
@@ -214,28 +219,58 @@ export interface SceneEntities {
   style: Uint16Array;
   /** 色番号（パレットの添字） */
   color: Uint16Array;
-  /** 部品名（blockNames の添字）。部品の外なら -1 */
-  block: Int32Array;
-  lineStart: Uint32Array;
-  lineCount: Uint32Array;
-  /** 三角形単位の範囲 */
-  triStart: Uint32Array;
-  triCount: Uint32Array;
   /**
    * 実寸に直すときに使うレイヤグループ。ふつうは layer の上位 4 ビットと同じだが、
    * 寸法は寸法線・補助線・寸法値が別のグループに載っていることがあるので、寸法そのもののグループにそろえる
    */
   group: Uint8Array;
-  /** 対応する文字（texts の添字）。寸法線では寸法値の文字。なければ -1 */
-  text: Int32Array;
   /** 線・寸法の長さ、円・円弧の半径（楕円なら長いほう）、文字の高さ（図面座標） */
   size: Float32Array;
+
+  // ---- 従来の形でだけ持つ欄（図形の数だけ） ----
+  /** 部品名（blockNames の添字）。部品の外なら -1 */
+  block?: Int32Array;
+  lineStart?: Uint32Array;
+  lineCount?: Uint32Array;
+  /** 三角形単位の範囲 */
+  triStart?: Uint32Array;
+  triCount?: Uint32Array;
+  /** 対応する文字（texts の添字）。寸法線では寸法値の文字。なければ -1 */
+  text?: Int32Array;
   /** 円・円弧の短いほうの半径。真円なら size と同じ。ほかの図形では 0 */
-  size2: Float32Array;
+  size2?: Float32Array;
   /** 円弧の長さ（図面座標） */
-  length: Float32Array;
+  length?: Float32Array;
   /** 任意色の COLORREF。任意色でなければ -1 */
-  rgb: Int32Array;
+  rgb?: Int32Array;
+
+  // ---- 詰めた形で持つ欄（既定と違う図形だけ。Key は小さい順の図形の番号、Val はその値） ----
+  /** 部品名の区切り：blockAt[k] 番の図形から次の区切りの手前までの部品名が blockVal[k] */
+  blockAt?: Uint32Array;
+  blockVal?: Int32Array;
+  /** 文字のある図形だけ */
+  textKey?: Uint32Array;
+  textVal?: Int32Array;
+  /** 任意色の図形だけ */
+  rgbKey?: Uint32Array;
+  rgbVal?: Int32Array;
+  /** 短い半径が既定（円・円弧は size、ほかは 0）と違う図形だけ（楕円など） */
+  size2Key?: Uint32Array;
+  size2Val?: Float32Array;
+  /** 円弧の長さが 0 でない図形だけ */
+  lengthKey?: Uint32Array;
+  lengthVal?: Float32Array;
+}
+
+/**
+ * 図形ごとの属性の表の形の切り替え（段階 5 ウ）。true なら詰めた形、false なら従来の形。
+ * Builder を作るときに読む。画面からは Worker への依頼で渡す（Worker では localStorage を読めないので）
+ */
+export const entityTable = { compact: true };
+
+/** 短い半径の既定：円・円弧は大きさ（真円）と同じ、ほかは 0。詰めた形ではこれと違う図形だけを表に持つ */
+export function size2Default(kind: number, size: number): number {
+  return kind === KIND.arc || kind === KIND.circle ? size : 0;
 }
 
 /** 2x3 アフィン変換 */
@@ -532,16 +567,38 @@ export class Builder {
   entPen = new Buf(u16);
   entStyle = new Buf(u16);
   entColor = new Buf(u16);
-  entBlock = new Buf(i32);
-  entLineStart = new Buf(u32);
-  entLineCount = new Buf(u32);
-  entTriStart = new Buf(u32);
-  entTriCount = new Buf(u32);
-  entText = new Buf(i32);
   entSize = new Buf(f32);
-  entSize2 = new Buf(f32);
-  entLength = new Buf(f32);
-  entRgb = new Buf(i32);
+  /** 表を詰めた形で作るか（作り始めに entityTable から決める） */
+  readonly compact = entityTable.compact;
+  // 従来の形でだけ使う欄（詰めた形では null）
+  entBlock: Buf<Int32Array> | null = this.compact ? null : new Buf(i32);
+  entText: Buf<Int32Array> | null = this.compact ? null : new Buf(i32);
+  entSize2: Buf<Float32Array> | null = this.compact ? null : new Buf(f32);
+  entLength: Buf<Float32Array> | null = this.compact ? null : new Buf(f32);
+  entRgb: Buf<Int32Array> | null = this.compact ? null : new Buf(i32);
+  /** 線分・塗りの範囲。詰めた形では持たない（図形の順に並んでいないことが分かったときだけ、その場で作って以後は積む） */
+  entLineStart: Buf<Uint32Array> | null = this.compact ? null : new Buf(u32);
+  entLineCount: Buf<Uint32Array> | null = this.compact ? null : new Buf(u32);
+  entTriStart: Buf<Uint32Array> | null = this.compact ? null : new Buf(u32);
+  entTriCount: Buf<Uint32Array> | null = this.compact ? null : new Buf(u32);
+  // 詰めた形の、既定と違う図形だけの表
+  private blockAt = new Buf(u32);
+  private blockVal = new Buf(i32);
+  private lastBlock = NaN;
+  private textMap = new Map<number, number>();
+  private rgbKey = new Buf(u32);
+  private rgbVal = new Buf(i32);
+  private size2Key = new Buf(u32);
+  private size2Val = new Buf(f32);
+  private lengthKey = new Buf(u32);
+  private lengthVal = new Buf(f32);
+  /** いま書き出している図形の、最初の線分・三角形 */
+  private curLineStart = 0;
+  private curTriStart = 0;
+  /** 図形を書き始めて、まだ閉じていない */
+  private open = false;
+  /** 上限で寸法線が 1 本も出なかった寸法（詰めた形で、寸法値に印を付けるため） */
+  private lostDimNone: number[] = [];
   blockNames: string[] = [];
   private blockIndex = new Map<number | string, number>();
   /** いま書き出している図形の番号 */
@@ -618,7 +675,12 @@ export class Builder {
     // 印を立てただけでは何も欠けていない。欠けたかどうかは、出さなかった所で lose・skip を呼んで数える
     if (this.entKind.len >= MAX_ENTITIES) this.cut('entities');
     else if (this.texts.length >= MAX_TEXTS) this.cut('texts');
+    // 閉じないまま次の図形を書き始めた（図形の順に線分が並ぶ前提が崩れる）なら、範囲の欄を持つ形に切り替える
+    if (this.open && !this.entLineStart) this.keepRanges();
     this.cur = this.entKind.len;
+    this.open = true;
+    this.curLineStart = this.lineLayer.len;
+    this.curTriStart = this.triEntity.len;
     this.curLost = this.lost;
     this.curSnap = this.snapPoint.len;
     this.curCurves = this.curves.length;
@@ -633,11 +695,23 @@ export class Builder {
     this.entPen.push(pen);
     this.entStyle.push(style);
     this.entColor.push(color);
-    this.entBlock.push(block);
-    this.entLineStart.push(this.lineLayer.len);
-    this.entTriStart.push(this.triEntity.len);
-    this.entText.push(-1);
-    this.entRgb.push(rgb);
+    this.entLineStart?.push(this.curLineStart);
+    this.entTriStart?.push(this.curTriStart);
+    if (this.compact) {
+      if (!Object.is(block, this.lastBlock)) {
+        this.blockAt.push(this.cur);
+        this.blockVal.push(block);
+        this.lastBlock = block;
+      }
+      if (rgb !== -1) {
+        this.rgbKey.push(this.cur);
+        this.rgbVal.push(rgb);
+      }
+    } else {
+      this.entBlock!.push(block);
+      this.entText!.push(-1);
+      this.entRgb!.push(rgb);
+    }
     this.layerCounts[layer]++;
     return this.cur;
   }
@@ -645,8 +719,9 @@ export class Builder {
   /** 書き始めた図形を閉じる */
   end(size = 0, length = 0, size2 = 0): void {
     const i = this.cur;
-    const lines = this.lineLayer.len - this.entLineStart.get(i);
-    const tris = this.triEntity.len - this.entTriStart.get(i);
+    this.open = false;
+    const lines = this.lineLayer.len - this.curLineStart;
+    const tris = this.triEntity.len - this.curTriStart;
     if (this.lost !== this.curLost && lines === 0 && tris === 0) {
       // 上限で線も塗りも 1 つも出なかった図形（線の出ない円など）は、吸着点と曲線の式も取り消す。
       // 見えない所に吸着しないように。一部でも出た図形は今までどおり吸着する
@@ -657,11 +732,73 @@ export class Builder {
       this.curves.length = this.curCurves;
       this.curveLines.length = this.curCurveLines;
     }
-    this.entLineCount.push(lines);
-    this.entTriCount.push(tris);
+    this.entLineCount?.push(lines);
+    this.entTriCount?.push(tris);
     this.entSize.push(size);
-    this.entSize2.push(size2);
-    this.entLength.push(length);
+    if (this.compact) {
+      // 既定と違うときだけ表に入れる（Float32 に入れたときの値で比べる。-0 と 0 も見分ける）。
+      // 番号は大きさ（entSize）の何番目に積んだかで持つ（閉じずに次へ進んだ図形があっても、従来の形と同じ行に並ぶ）
+      const row = this.entSize.len - 1;
+      if (!Object.is(Math.fround(size2), Math.fround(size2Default(this.entKind.get(row), Math.fround(size))))) {
+        this.size2Key.push(row);
+        this.size2Val.push(size2);
+      }
+      if (!Object.is(Math.fround(length), 0)) {
+        this.lengthKey.push(row);
+        this.lengthVal.push(length);
+      }
+      if (lines === 0 && this.lostDimEnts.length > 0 && this.lostDimEnts[this.lostDimEnts.length - 1] === i) {
+        this.lostDimNone.push(i);
+      }
+    } else {
+      this.entSize2!.push(size2);
+      this.entLength!.push(length);
+    }
+  }
+
+  /** 図形 e に対応する文字（texts の添字）を決める */
+  setText(e: number, index: number): void {
+    if (this.entText) this.entText.set(e, index);
+    else if (index === -1) this.textMap.delete(e);
+    else this.textMap.set(e, index);
+  }
+
+  /** 図形 e に対応する文字（なければ -1） */
+  textOf(e: number): number {
+    return this.entText ? this.entText.get(e) : this.textMap.get(e) ?? -1;
+  }
+
+  /**
+   * 詰めた形で作っている途中で、線分・塗りが図形の順に並ぶ前提が崩れそうになったとき、
+   * それまでの図形の範囲を線分ごとの図形の番号から作り、以後は従来どおり範囲の欄を積む。
+   * ここまでは前提どおりに積んできたので、求めた範囲は従来の形と同じになる
+   */
+  private keepRanges(): void {
+    const begun = this.entKind.len;
+    const ended = this.open ? begun - 1 : begun;
+    const ls = new Buf(u32), lc = new Buf(u32), ts = new Buf(u32), tc = new Buf(u32);
+    const walk = (owner: Buf<Uint32Array>, start: Buf<Uint32Array>, count: Buf<Uint32Array>): void => {
+      let p = 0;
+      const n = owner.len;
+      for (let e = 0; e < begun; e++) {
+        while (p < n && owner.get(p) < e) p++;
+        const s0 = p;
+        while (p < n && owner.get(p) === e) p++;
+        start.push(s0);
+        if (e < ended) count.push(p - s0);
+      }
+    };
+    walk(this.lineEntity, ls, lc);
+    walk(this.triEntity, ts, tc);
+    this.entLineStart = ls;
+    this.entLineCount = lc;
+    this.entTriStart = ts;
+    this.entTriCount = tc;
+  }
+
+  /** 閉じていない図形に線分・三角形を足す前に呼ぶ（前提が崩れるなら範囲の欄を持つ形に切り替える） */
+  private checkOpen(): void {
+    if (!this.open && !this.entLineStart) this.keepRanges();
   }
 
   track(x: number, y: number): void {
@@ -691,6 +828,7 @@ export class Builder {
       }
       return;
     }
+    this.checkOpen();
     this.linePos.push(x1, y1, x2, y2);
     this.lineColor.push(color);
     this.lineLayer.push(layer);
@@ -710,6 +848,7 @@ export class Builder {
   ): void {
     if (!finite4(x1, y1, x2, y2) || !finite4(x3, y3, 0, 0)) return;
     if (this.triPos.len >= MAX_TRI_FLOATS) { this.cut('tris'); this.lose('tris'); return; }
+    this.checkOpen();
     this.triPos.push(x1, y1, x2, y2, x3, y3);
     this.triColor.push(color, color, color);
     this.triLayer.push(layer, layer, layer);
@@ -738,7 +877,7 @@ export class Builder {
    */
   addCurve(
     cx: number, cy: number, ux: number, uy: number, vx: number, vy: number, start: number, sweep: number,
-    from = this.entLineStart.get(this.cur),
+    from = this.curLineStart,
   ): void {
     const v = [cx, cy, ux, uy, vx, vy, start, sweep];
     if (!v.every(Number.isFinite)) return;
@@ -805,9 +944,11 @@ export class Builder {
 
   /** 寸法線が 1 本も出なかった寸法の値に、数字だけが残っている印を付ける（finishScene から） */
   markLostDimTexts(): void {
-    for (const e of this.lostDimEnts) {
-      if (this.entLineCount.get(e) !== 0) continue;
-      const ti = this.entText.get(e);
+    // 範囲の欄を持っていれば従来どおりそこから、詰めた形では閉じたときに覚えた「寸法線が 1 本も出なかった寸法」から
+    const count = this.entLineCount;
+    for (const e of count ? this.lostDimEnts : this.lostDimNone) {
+      if (count && count.get(e) !== 0) continue;
+      const ti = this.textOf(e);
       if (ti >= 0 && this.texts[ti]) this.texts[ti].lost = true;
     }
   }
@@ -818,6 +959,38 @@ export class Builder {
     return {
       none: { ...this.none }, part: { ...this.part }, deep: this.deep, causes: [...this.causes], uncounted: this.orphan > 0,
     };
+  }
+
+  /** 表の、形によって違う欄をまとめる（以後このための Buf は空になる） */
+  tableColumns(): Partial<SceneEntities> {
+    const out: Partial<SceneEntities> = {};
+    if (this.entLineStart && this.entLineCount && this.entTriStart && this.entTriCount) {
+      out.lineStart = this.entLineStart.trim();
+      out.lineCount = this.entLineCount.trim();
+      out.triStart = this.entTriStart.trim();
+      out.triCount = this.entTriCount.trim();
+    }
+    if (!this.compact) {
+      out.block = this.entBlock!.trim();
+      out.text = this.entText!.trim();
+      out.size2 = this.entSize2!.trim();
+      out.length = this.entLength!.trim();
+      out.rgb = this.entRgb!.trim();
+      return out;
+    }
+    out.blockAt = this.blockAt.trim();
+    out.blockVal = this.blockVal.trim();
+    const keys = [...this.textMap.keys()].sort((a, b) => a - b);
+    out.textKey = Uint32Array.from(keys);
+    out.textVal = Int32Array.from(keys, (k) => this.textMap.get(k)!);
+    this.textMap.clear();
+    out.rgbKey = this.rgbKey.trim();
+    out.rgbVal = this.rgbVal.trim();
+    out.size2Key = this.size2Key.trim();
+    out.size2Val = this.size2Val.trim();
+    out.lengthKey = this.lengthKey.trim();
+    out.lengthVal = this.lengthVal.trim();
+    return out;
   }
 
   /** 実点を描くための丸。radius は用紙上の mm（0 なら画面で決めた大きさ） */
@@ -885,16 +1058,8 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
       pen: b.entPen.trim(),
       style: b.entStyle.trim(),
       color: b.entColor.trim(),
-      block: b.entBlock.trim(),
-      lineStart: b.entLineStart.trim(),
-      lineCount: b.entLineCount.trim(),
-      triStart: b.entTriStart.trim(),
-      triCount: b.entTriCount.trim(),
-      text: b.entText.trim(),
       size: b.entSize.trim(),
-      size2: b.entSize2.trim(),
-      length: b.entLength.trim(),
-      rgb: b.entRgb.trim(),
+      ...b.tableColumns(),
     },
     blockNames: b.blockNames,
     curves: Float64Array.from(b.curves),

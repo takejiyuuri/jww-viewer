@@ -756,7 +756,7 @@ if (lineLayer >= 0) {
     const a = window.__jww;
     const sc = a.scene;
     for (let i = 0; i < sc.entities.count; i++) {
-      if (sc.entities.layer[i] !== k && a.layerMask[sc.entities.layer[i]] && sc.entities.lineCount[i] > 0) return i;
+      if (sc.entities.layer[i] !== k && a.layerMask[sc.entities.layer[i]] && window.__jwwEnt.entLineCount(sc, i) > 0) return i;
     }
     return -1;
   }, lineLayer);

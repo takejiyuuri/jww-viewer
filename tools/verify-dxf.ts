@@ -10,6 +10,7 @@ import { basicDxf, stageBDxf, unitlessDxf, utf8Dxf } from './dxf-synth.mjs';
 import { parseDxf } from '../src/dxf/parse.ts';
 import { buildDxfScene } from '../src/dxf/scene.ts';
 import { parseMtext } from '../src/dxf/mtext.ts';
+import { expandEntities } from '../src/render/entities.ts';
 
 let failures = 0;
 const check = (msg: string, ok: boolean, info?: unknown): void => {
@@ -74,7 +75,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
 // ---------- R2000・Shift_JIS・mm ----------
 {
   const { scene, info } = await loadDrawing(buf(basicDxf()), 'basic.dxf');
-  const e = scene.entities;
+  const e = expandEntities(scene);
   check('形式', info.format === 'dxf' && info.layerMode === 'flat', [info.format, info.layerMode]);
   check('単位 mm（図面の指定）', info.units?.name === 'mm' && info.units.guessed === false && scene.scales[0] === 1, info.units);
   const wall = layerNo(info, '壁');
@@ -209,7 +210,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   const doc = parseDxf(buf(bytes));
   const r = buildDxfScene(doc);
   const scene = r.scene;
-  const e = scene.entities;
+  const e = expandEntities(scene);
   const textAt = (s: string) => scene.texts.find((t) => t.text === s);
 
   check('MTEXT の 2 行目', !!textAt('CD1/2°±日'), scene.texts.map((t) => t.text));

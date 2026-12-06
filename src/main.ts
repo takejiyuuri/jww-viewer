@@ -17,6 +17,8 @@ import {
 } from './storage.ts';
 import { stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
+import * as entityApi from './render/entities.ts';
+import { entBlock, entText } from './render/entities.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
@@ -854,7 +856,7 @@ class App {
       }, 1000);
       worker.onmessage = (ev: MessageEvent<LoadResponse>) => finish(ev.data);
       worker.onerror = (ev) => finish({ ok: false, error: ev.message || '読み込みに失敗しました' });
-      const req: LoadRequest = { buffer, name, format, keep };
+      const req: LoadRequest = { buffer, name, format, keep, compactTable: stage5().compactTable };
       worker.postMessage(req, [buffer]);
     });
   }
@@ -979,7 +981,11 @@ class App {
     this.requestDraw(true);
   }
 
-  /** 前の図面を出し直せなかった。図面の無い最初の画面に戻し（前の図面の計測などの状態は残さない）、知らせる */
+  /**
+   * 前の図面を出し直せなかった。図面の無い最初の画面に戻し、知らせる。
+   * 計測の記録・累進の状態は消さずに控え（kept）、同じ図面を開き直したら戻す。端末に保存したもの
+   * （最近の一覧・図面の写し・隠したレイヤの記録・設定）には触らない
+   */
   private giveUpRestore(r: Released, failed: string): void {
     // 計測の記録・累進の起点などは消さずに控えておく（同じ図面を開き直したら戻す）。画面からは外す
     const n = this.records.length;
@@ -1826,7 +1832,7 @@ class App {
       const shape = entityShape(this.scene, i);
       // 寸法線・補助線では寸法値の枠も示すが、その文字が隠れているなら何もない所を囲むことになる
       const e = this.scene.entities;
-      const t = this.scene.texts[e.text[i]];
+      const t = this.scene.texts[entText(e, i)];
       if ((e.kind[i] === KIND.dim || e.kind[i] === KIND.dimAux) && t
         && !(this.colorVisible[t.color] === 1 && this.layerMask[t.layer] === 1)) {
         shape.box = null;
@@ -1848,7 +1854,7 @@ class App {
     if (this.layerPickShape?.index !== i) {
       const shape = entityShape(scene, i);
       // 文字の枠は、その文字が見えているときだけ囲む（寸法線なら寸法値の枠。隠れていれば何もない所を囲むことになる）
-      const ti = scene.entities.text[i];
+      const ti = entText(scene.entities, i);
       const t = scene.texts[ti];
       if (shape.box && t && !(this.colorVisible[t.color] === 1 && this.layerMask[t.layer] === 1 && !this.ruishinHiddenTexts.has(ti))) {
         shape.box = null;
@@ -3696,7 +3702,7 @@ class App {
       const gName = group?.name?.trim() || `グループ ${hex1(g)}`;
       main = `<b class="lp-layer">${escapeHtml(lName)}</b><span class="lp-group">（${escapeHtml(gName)}）</span>`;
     }
-    const block = scene.entities.block[i];
+    const block = entBlock(scene.entities, i);
     if (block >= 0) notes.unshift(`部品『${scene.blockNames[block] ?? ''}』の一部`);
     // 重なりの候補が 2 つ以上あるときだけ、切り替えのボタンと短い案内を出す（長押しの途中は出さない）
     const o = this.overlap;
@@ -5181,6 +5187,8 @@ try {
 // 開発サーバーでのみ、検証スクリプトから内部状態を触れるようにする
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__jww = app;
+  // 図形ごとの属性の表は形（詰めた形・従来の形）によって欄が違うので、検証スクリプトも読む関数を通す
+  (window as unknown as Record<string, unknown>).__jwwEnt = entityApi;
 }
 
 // 開発中はキャッシュが邪魔になるだけなので、本番ビルドでのみ登録する。

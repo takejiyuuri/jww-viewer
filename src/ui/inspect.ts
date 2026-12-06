@@ -3,6 +3,7 @@ import { KIND } from '../render/geometry.ts';
 import type { SnapIndex } from '../measure/snap.ts';
 import type { Highlight } from '../render/overlay.ts';
 import { plainText } from '../render/textlayer.ts';
+import { entBlock, entLength, entLines, entRgb, entSize2, entText, entTris } from '../render/entities.ts';
 import type { LoadedInfo } from '../jww/worker.ts';
 import { hex1, layerStateName, lineTypeName } from '../jww/names.ts';
 import { formatLength } from '../measure/measure.ts';
@@ -165,9 +166,9 @@ export function pickCandidates(
 
 export function entityShape(scene: Scene, i: number): Highlight {
   const e = scene.entities;
-  const ls = e.lineStart[i], lc = e.lineCount[i];
-  const ts = e.triStart[i], tc = e.triCount[i];
-  const ti = e.text[i];
+  const [ls, lc] = entLines(scene, i);
+  const [ts, tc] = entTris(scene, i);
+  const ti = entText(e, i);
   let point: [number, number] | null = null;
   if (e.kind[i] === KIND.point) {
     for (let k = 0; k < scene.snapPointEntity.length; k++) {
@@ -209,7 +210,7 @@ function formatScale(scale: number): string {
 /** 楕円（縦横の半径が違う円・円弧）か */
 function isEllipse(e: Scene['entities'], i: number): boolean {
   const a = e.size[i];
-  const b = e.size2[i];
+  const b = entSize2(e, i);
   return a > 0 && Math.abs(a - b) > a * 1e-6;
 }
 
@@ -263,7 +264,7 @@ export function describeEntity(
   const color = e.color[i];
   const groupIndex = scene.colorGroup[color];
   const colorName = scene.groups[groupIndex]?.label ?? `線色${e.pen[i]}`;
-  const rgb = e.rgb[i];
+  const rgb = entRgb(e, i);
   const custom = rgb >= 0
     ? ` <span class="sub">(${rgb & 255}, ${(rgb >> 8) & 255}, ${(rgb >> 16) & 255})</span>`
     : '';
@@ -288,19 +289,19 @@ export function describeEntity(
     case KIND.arc:
     case KIND.circle:
       if (isEllipse(e, i)) {
-        rows.push({ label: '長径', html: `${real(size * 2)}<span class="sep">／</span>短径 ${real(e.size2[i] * 2)} ${scaleNote}` });
+        rows.push({ label: '長径', html: `${real(size * 2)}<span class="sep">／</span>短径 ${real(entSize2(e, i) * 2)} ${scaleNote}` });
       } else if (kind === KIND.circle) {
         rows.push({ label: '半径', html: `${real(size)}<span class="sep">／</span>直径 ${real(size * 2)} ${scaleNote}` });
       } else {
         rows.push({ label: '半径', html: `${real(size)} ${scaleNote}` });
       }
-      if (kind === KIND.arc) rows.push({ label: '円弧の長さ', html: real(e.length[i]) });
+      if (kind === KIND.arc) rows.push({ label: '円弧の長さ', html: real(entLength(e, i)) });
       break;
     case KIND.solid:
       if (size > 0) rows.push({ label: '半径', html: `${real(size)} ${scaleNote}` });
       break;
     case KIND.text: {
-      const t = scene.texts[e.text[i]];
+      const t = scene.texts[entText(e, i)];
       if (t) rows.push({ label: '文字', html: escapeHtml(plainText(t.text)) });
       // 図面上の大きさは、JWW では用紙の mm、DXF では図面の単位
       const unit = info.units ? info.units.name : 'mm';
@@ -309,13 +310,13 @@ export function describeEntity(
     }
     case KIND.dim:
     case KIND.dimText: {
-      const t = scene.texts[e.text[i]];
+      const t = scene.texts[entText(e, i)];
       if (t) rows.push({ label: '寸法値', html: escapeHtml(plainText(t.text)) });
       rows.push({ label: '寸法線の長さ', html: `${real(size)} ${scaleNote}` });
       break;
     }
     case KIND.dimAux: {
-      const t = scene.texts[e.text[i]];
+      const t = scene.texts[entText(e, i)];
       if (t) rows.push({ label: '寸法値', html: escapeHtml(plainText(t.text)) });
       rows.push({ label: '長さ', html: `${real(size)} ${scaleNote}` });
       break;
@@ -325,7 +326,7 @@ export function describeEntity(
   }
 
   // 部品
-  const block = e.block[i];
+  const block = entBlock(e, i);
   if (block >= 0) rows.push({ label: '部品', html: escapeHtml(scene.blockNames[block] ?? '') });
 
   return { kind: kindLabel(scene, i), layer, rows };

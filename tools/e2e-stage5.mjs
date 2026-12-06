@@ -507,6 +507,58 @@ await setDev(null);
   await opened('a-ruishin.jww');
 }
 
+// ================= ウ：図形ごとの属性の表を詰めて持つ =================
+
+// ---------- U1. 切り替えで従来の形に戻せる。どちらの形でも、表の値・属性の表示・全体の範囲・累進の列が同じ ----------
+{
+  const snapshot = () => page.evaluate(async () => {
+    const a = window.__jww;
+    const sc = a.scene;
+    const E = window.__jwwEnt;
+    const x = E.expandEntities(sc);
+    const cols = {};
+    for (const [k, v] of Object.entries(x)) cols[k] = ArrayBuffer.isView(v) ? Array.from(v) : v;
+    // 属性パネルの文（図形を 1 つずつ選ぶ。多ければ飛び飛びに 400 個）
+    document.getElementById('btn-tool-inspect').click();
+    const panel = [];
+    const step = Math.max(1, Math.floor(sc.entities.count / 400));
+    for (let i = 0; i < sc.entities.count; i += step) {
+      a.select(i);
+      panel.push(document.getElementById('inspect-panel').innerText);
+    }
+    a.select(-1);
+    return {
+      full: !!sc.entities.lineStart && !!sc.entities.text,
+      compact: !!sc.entities.textKey && !sc.entities.lineStart,
+      table: JSON.stringify(cols),
+      panel: JSON.stringify(panel),
+      fit: JSON.stringify(sc.fitBounds),
+      chains: (() => { a.setRuishinOn(true); const c = JSON.stringify(a.chains); a.setRuishinOn(false); return c; })(),
+      count: sc.entities.count,
+    };
+  });
+  // b-synth は図形が多い図面、a-ruishin は累進の列ができる図面
+  const both = async () => {
+    await page.setInputFiles('#file', fileB);
+    await opened('b-synth.jww');
+    const b = await snapshot();
+    await page.setInputFiles('#file', fileA);
+    await opened('a-ruishin.jww');
+    const a = await snapshot();
+    return { ...b, chains: b.chains + a.chains, panel: b.panel + a.panel, table: b.table + a.table, fit: b.fit + a.fit, aChains: a.chains };
+  };
+  await setDev({ compactTable: false });
+  const full = await both();
+  await setDev(null);
+  const compact = await both();
+  check('U1 切り替えで従来の形（全部の欄を図形の数だけ持つ）に戻せ、ふだんは詰めた形になる', full.full && !full.compact && compact.compact && !compact.full,
+    { full: full.full, compact: compact.compact });
+  check('U1 どちらの形でも、全部の図形・全部の欄の値が同じ', full.table === compact.table && full.count > 1000, { count: full.count });
+  check('U1 どちらの形でも、属性パネルの表示・全体の範囲・累進の列が同じ',
+    full.panel === compact.panel && full.fit === compact.fit && full.chains === compact.chains && full.panel.length > 1000 && full.aChains.length > 10,
+    { panel: full.panel === compact.panel, fit: full.fit === compact.fit, chains: full.chains === compact.chains });
+}
+
 // ---------- 最後：設定は消えていない ----------
 {
   const after = await page.evaluate(() => [localStorage.getItem('jww-viewer:display'), localStorage.getItem('jww-viewer:measure')]);
