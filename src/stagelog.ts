@@ -1,0 +1,224 @@
+/**
+ * 図面を開く処理の段階の記録（大きい図面 段階 5：アプリが強制終了したとき、どの段階で終わったかを後から見るため）。
+ *
+ * - 記録するのは「いつ・どの段階か」と、大きさ（MB）・図形の数（千）などの数だけ。図面の名前・中身は記録しない
+ * - 段階の境目でだけ書く（解析の途中などでは書かない）。端末の小さな記録（localStorage）に、新しい順に STAGE_LOG_MAX 件まで
+ * - iOS アプリでは、同じものをアプリ側のファイルにも写す（WebView の中だけが落ちて localStorage が書き残されなかったときのため）。
+ *   写しは前の書き込みが終わってから、最新のものだけを書く（数が多くても溜まらない）
+ * - 読むのは「確かめる」画面（図面情報）から。設定や図面の表示には使わない
+ */
+import { Capacitor } from '@capacitor/core';
+
+const KEY = 'jww-viewer:stage-log';
+const FILE = 'jww-stage-log.json';
+/** 残す件数（1 回の読み込みで 15 件ほど） */
+export const STAGE_LOG_MAX = 160;
+
+/** 1 件。n は通し番号、l は起動の番号、t は時刻（ミリ秒）、s は段階、a・b は段階ごとの数 */
+export interface StageEntry {
+  n: number;
+  l: number;
+  t: number;
+  s: string;
+  a?: number;
+  b?: number;
+  /** 1 なら、アプリ側のファイルの写しにだけ残っていたもの */
+  f?: number;
+}
+
+/** 段階の名前（コピーするときの日本語）。a・b の意味も添える */
+export const STAGE_NAMES: Record<string, string> = {
+  launch: '起動（a=1：前回は図面を開いている途中で終わっていた）',
+  hidden: 'アプリが裏へ',
+  visible: 'アプリが前へ',
+  pagehide: '画面を閉じる',
+  'gl-lost': 'GPU の描画を取り上げられた',
+  'gl-restored': 'GPU の描画が戻った',
+  'gl-rebuild': 'GPU へ送り直し 始め',
+  'gl-rebuild-ok': 'GPU へ送り直し 終わり',
+  receive: '渡された図面を受け取り中',
+  open: '開く 始め（a=ファイル MB、b=形式 1:JWW 2:DXF 3:SXF 4:ZIP 0:不明）',
+  'release-skip': '前の図面を手放さない（a=前の MB）',
+  release: '前の図面を手放す 始め（a=前の MB）',
+  'release-ok': '前の図面を手放した（a=解放した配列 MB）',
+  pending: '仮保存 始め',
+  'pending-ok': '仮保存 終わり',
+  'pending-fail': '仮保存 できず（容量不足・時間切れなど）',
+  parse: '解析 始め（a=MB）',
+  'parse-ok': '解析 終わり（a=図形 千個、b=描画用線分 千本）',
+  'parse-fail': '解析 できず',
+  'parse-stop': '解析 打ち切り（ほかの図面に替わった）',
+  gpu: 'GPU へ送る 始め（a=描画用データ MB）',
+  'gpu-ok': 'GPU へ送る 終わり',
+  draw1: '最初の描画 終わり',
+  shown: '文字まで描き終えた（開き終わり）',
+  'show-fail': '表示の準備で止まった',
+  commit: '正式保存 始め',
+  'commit-ok': '正式保存 終わり',
+  'commit-fail': '正式保存 できず',
+  save: '保存（従来の流れ） 始め',
+  'save-ok': '保存（従来の流れ） 終わり',
+  'save-fail': '保存（従来の流れ） できず',
+  restore: '前の図面へ戻す 始め',
+  'restore-read': '前の図面を端末から読んだ（a=MB）',
+  'restore-ok': '前の図面へ戻した',
+  'restore-fail': '前の図面へ戻せず（最初の画面へ）',
+};
+
+let entries: StageEntry[] | null = null;
+let launchNo = 0;
+let seq = 0;
+let fileBusy = false;
+let fileDirty = false;
+const native = Capacitor.isNativePlatform();
+/** 起動して前回の写しを読み終えるまでは、写しを書かない（前回の分を上書きして消さないように） */
+let fileReady = !native;
+
+function load(): StageEntry[] {
+  if (entries) return entries;
+  entries = [];
+  try {
+    const v = JSON.parse(localStorage.getItem(KEY) ?? '[]') as unknown;
+    if (Array.isArray(v)) entries = v.filter((e): e is StageEntry => !!e && typeof e === 'object' && typeof (e as StageEntry).s === 'string');
+  } catch {
+    // 読めなければ空から
+  }
+  const last = entries[entries.length - 1];
+  seq = last ? last.n : 0;
+  launchNo = last ? last.l : 0;
+  return entries;
+}
+
+/** 段階を 1 件記録する。記録できなくても、図面を開くことには影響させない */
+export function stage(s: string, a?: number, b?: number): void {
+  try {
+    const list = load();
+    const e: StageEntry = { n: ++seq, l: launchNo, t: Date.now(), s };
+    if (a !== undefined && Number.isFinite(a)) e.a = Math.round(a * 10) / 10;
+    if (b !== undefined && Number.isFinite(b)) e.b = Math.round(b * 10) / 10;
+    list.push(e);
+    if (list.length > STAGE_LOG_MAX) list.splice(0, list.length - STAGE_LOG_MAX);
+    const text = JSON.stringify(list);
+    try {
+      localStorage.setItem(KEY, text);
+    } catch {
+      // 容量がいっぱいなら古い半分を捨てて書き直す
+      list.splice(0, list.length >> 1);
+      try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 書けなくても続ける */ }
+    }
+    if (native) writeFile();
+  } catch {
+    // 記録できなくても続ける
+  }
+}
+
+/** 起動したとき（記録の区切り）。interrupted は、前回は図面を開いている途中で終わっていたか */
+export function stageLaunch(interrupted: boolean): void {
+  load();
+  launchNo++;
+  stage('launch', interrupted ? 1 : 0);
+  // 前回の写し（アプリ側のファイル）にしか無い記録を引き継ぐ（WebView の中だけが落ちて書き残せなかったとき）
+  if (native) void mergeFile();
+}
+
+/** バイト数を MB に */
+export function mb(bytes: number): number {
+  return bytes / (1024 * 1024);
+}
+
+function writeFile(): void {
+  if (fileBusy || !fileReady) {
+    fileDirty = true;
+    return;
+  }
+  fileBusy = true;
+  fileDirty = false;
+  const text = JSON.stringify(entries ?? []);
+  void import('@capacitor/filesystem')
+    .then(({ Filesystem, Directory, Encoding }) => Filesystem.writeFile({ path: FILE, data: text, directory: Directory.Data, encoding: Encoding.UTF8 }))
+    .catch(() => {})
+    .finally(() => {
+      fileBusy = false;
+      if (fileDirty) writeFile();
+    });
+}
+
+async function readFile(): Promise<StageEntry[]> {
+  try {
+    const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
+    const { data } = await Filesystem.readFile({ path: FILE, directory: Directory.Data, encoding: Encoding.UTF8 });
+    const v = JSON.parse(typeof data === 'string' ? data : '[]') as unknown;
+    return Array.isArray(v) ? v as StageEntry[] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * アプリ側のファイルにしか残っていない記録（localStorage に書き残せずに終わった分）を足す。
+ * 起動の記録より前の時刻のものだけを、時刻の順に差し込む
+ */
+async function mergeFile(): Promise<void> {
+  const list = load();
+  const fromFile = await readFile();
+  const launch = list.find((e) => e.s === 'launch' && e.l === launchNo);
+  const have = new Set(list.map((e) => `${e.t}:${e.s}`));
+  const missing = !launch ? [] : fromFile
+    .filter((e) => e && typeof e.s === 'string' && typeof e.t === 'number' && e.t < launch.t && !have.has(`${e.t}:${e.s}`))
+    .map((e) => ({ ...e, f: 1 }));
+  if (missing.length > 0) {
+    list.push(...missing);
+    list.sort((x, y) => x.t - y.t || x.n - y.n);
+    if (list.length > STAGE_LOG_MAX) list.splice(0, list.length - STAGE_LOG_MAX);
+    try { localStorage.setItem(KEY, JSON.stringify(list)); } catch { /* 書けなくても続ける */ }
+  }
+  fileReady = true;
+  writeFile();
+}
+
+/** いまの記録（古い順） */
+export function stageEntries(): readonly StageEntry[] {
+  return load();
+}
+
+/** 記録を消す */
+export function clearStageLog(): void {
+  entries = [];
+  try { localStorage.removeItem(KEY); } catch { /* 消せなくても続ける */ }
+  if (native) writeFile();
+}
+
+function pad(n: number, w = 2): string {
+  return String(n).padStart(w, '0');
+}
+
+/** 時刻を「12-06 23:10:05.123」（端末の時計）に */
+export function stamp(t: number): string {
+  const d = new Date(t);
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+/** コピーする文（新しい起動から limit 回分）。前の段階からの秒数を添える */
+export function stageLogText(launches = 6): string {
+  const list = load();
+  const lastLaunch = list.length ? list[list.length - 1].l : 0;
+  const from = lastLaunch - launches + 1;
+  const lines: string[] = [];
+  let prev = 0;
+  let curLaunch = -1;
+  for (const e of list) {
+    if (e.l < from) continue;
+    if (e.l !== curLaunch) {
+      curLaunch = e.l;
+      lines.push(`--- 起動 ${e.l}`);
+      prev = e.t;
+    }
+    const dt = ((e.t - prev) / 1000).toFixed(1);
+    prev = e.t;
+    const nums = [e.a !== undefined ? `a=${e.a}` : '', e.b !== undefined ? `b=${e.b}` : ''].filter(Boolean).join(' ');
+    const name = STAGE_NAMES[e.s]?.replace(/（[^）]*=[^）]*）$/, '') ?? e.s;
+    const tail = e.f ? ' [ファイルの写しから]' : '';
+    lines.push(`${stamp(e.t)} +${dt}s ${e.s} ${name}${nums ? ` ${nums}` : ''}${tail}`);
+  }
+  return lines.join('\n');
+}

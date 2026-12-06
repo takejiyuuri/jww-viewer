@@ -1,4 +1,5 @@
 import { DASH_STYLES, type Scene } from './geometry.ts';
+import { stage } from '../stagelog.ts';
 import { stage5 } from '../stage5.ts';
 
 /**
@@ -472,6 +473,7 @@ export class Renderer {
     // コンテキストが取り上げられる。既定では二度と戻らないので、自前で組み直す。
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      stage('gl-lost');
       this.lost = true;
       this.buffers = [];
       this.lineVao = null;
@@ -483,6 +485,7 @@ export class Renderer {
       this.dotCount = 0;
     });
     canvas.addEventListener('webglcontextrestored', () => {
+      stage('gl-restored');
       this.rebuild();
     });
   }
@@ -521,7 +524,11 @@ export class Renderer {
     this.lost = false;
     this.setupPrograms();
     this.uploadPalette();
-    if (this.scene) this.setScene(this.scene);
+    if (this.scene) {
+      stage('gl-rebuild');
+      this.setScene(this.scene);
+      stage('gl-rebuild-ok');
+    }
     this.onRestored?.();
   }
 

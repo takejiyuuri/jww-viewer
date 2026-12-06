@@ -184,6 +184,7 @@ export function buildDxfScene(doc: DxfDocument): DxfSceneResult {
   const emitList = (list: DxfEntity[], ctx: Context, open: Set<string>): void => {
     if (b.truncated) { b.lose(); return; }
     if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); b.lose(); return; }
+    if (ctx.depth > 0 && !ctx.dim) b.placed++;
     // いちばん外側では 1 つずつを、欠けたかどうか数える単位にする（部品の中は配置した側でまとめて数える）
     const top = ctx.depth === 0 && !ctx.dim;
     for (let i = 0; i < list.length; i++) {

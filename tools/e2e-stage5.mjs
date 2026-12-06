@@ -2,6 +2,7 @@
 // H：解析の前の仮置きと正式な保存の区別（落ちた・保存できない・容量不足・同じ名前・元のファイルとの SHA-256 一致・設定が消えない）
 // G改：次の図面を解析する前に前の図面を手放し、開けなかったら拡大位置・レイヤ・計測・累進を保ったまま出し直す
 // エ：線種と破線の位置を詰めて持ち、GPU のコンテキストを作り直しても同じ描画になる
+// 確かめ用ビルドの追加：処理の段階の記録（L）・図面情報の 5 行（I）・K の GPU 精度検査と記録のコピー（K）
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -403,6 +404,9 @@ await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
   check('G3 ほかの図面を開いたときは、前の図面の記録が消えたことを知らせる（これまでと同じ）', await hintHas(/前の図面の計測の記録（1 件）は消えました/));
 }
 
+// 段階の記録は新しい 160 件だけを残すので、G改の段階はここで読んでおく（あとの L1 で確かめる）
+const logAfterG = await page.evaluate(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').map((e) => e.s));
+
 // ---------- G4. 小さい図面どうし（既定の大きさの区切り未満）では手放さない ----------
 await setDev(null);
 {
@@ -557,6 +561,79 @@ await setDev(null);
   check('U1 どちらの形でも、属性パネルの表示・全体の範囲・累進の列が同じ',
     full.panel === compact.panel && full.fit === compact.fit && full.chains === compact.chains && full.panel.length > 1000 && full.aChains.length > 10,
     { panel: full.panel === compact.panel, fit: full.fit === compact.fit, chains: full.chains === compact.chains });
+}
+
+// ================= 確かめ用ビルドの追加：処理の段階の記録・図面情報の 5 行・K の GPU 精度検査 =================
+{
+  // ここまでの G改の検査で、前の図面を手放す・戻す・戻せない、の段階も記録されている
+  const before = logAfterG;
+  check('L1 前の図面を手放す・前の図面へ戻す（読んだ・戻した・戻せず）の段階も記録される',
+    ['release', 'release-ok', 'restore', 'restore-read', 'restore-ok', 'restore-fail', 'launch'].every((x) => before.includes(x)), { seq: before.slice(-60).join(' ') });
+  await page.evaluate(() => localStorage.removeItem('jww-viewer:stage-log'));
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  // 開き終わり（文字まで描き終えた印）は少し遅れて記録する
+  await page.waitForFunction(() => (localStorage.getItem('jww-viewer:stage-log') ?? '').split('"shown"').length >= 3, null, { timeout: 15000 }).catch(() => {});
+  await page.setInputFiles('#file', broken);
+  await hintHas(/読み込めませんでした/);
+  await idle();
+  const log = await page.evaluate(() => localStorage.getItem('jww-viewer:stage-log') ?? '');
+  const list = JSON.parse(log || '[]');
+  const seq = list.map((e) => e.s);
+  // 1 回の読み込みの段階が、この順に並んでいるか
+  const inOrder = (from, names) => {
+    let i = from;
+    for (const n of names) {
+      i = seq.indexOf(n, i);
+      if (i < 0) return -1;
+      i++;
+    }
+    return i;
+  };
+  const steps = ['open', 'pending', 'pending-ok', 'parse', 'parse-ok', 'gpu', 'gpu-ok', 'draw1', 'shown'];
+  const first = inOrder(0, steps);
+  const second = first < 0 ? -1 : inOrder(first, steps);
+  check('L1 図面を開くと、開く・仮保存・解析・GPU へ送る・最初の描画・開き終わりの段階が順に記録される', first > 0 && second > 0, { seq: seq.join(' ') });
+  check('L1 正式保存の始めと終わりも記録される', seq.filter((x) => x === 'commit-ok').length >= 2 && seq.includes('commit'), { seq: seq.join(' ') });
+  check('L1 開けなかった図面は、解析できずと記録される', seq.lastIndexOf('parse-fail') > seq.lastIndexOf('open'), { seq: seq.join(' ') });
+  const parsed = list.find((e) => e.s === 'parse-ok');
+  check('L1 解析の終わりには図形の数（千）と描画用線分（千本）を記録する', parsed && parsed.a > 0 && parsed.b > 0, { parsed });
+  check('L1 記録には図面の名前・中身を入れない（数と段階だけ）',
+    !/ruishin|synth|broken|\.jww/i.test(log) && list.every((e) => Object.keys(e).every((k) => ['n', 'l', 't', 's', 'a', 'b', 'f'].includes(k))), { sample: log.slice(0, 200) });
+
+  // 図面情報の 5 行
+  await page.click('#btn-info');
+  await page.waitForTimeout(200);
+  const kv = await page.$$eval('#info-body dl.kv dt', (dts) => Object.fromEntries(dts.map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? ''])));
+  const kb = `${Math.round(bytesA.length / 1024)} KB`;
+  check('I1 図面情報に、ファイル容量・部品の配置数・展開後の図形数・描画用線分数・未表示図形数が出る',
+    kv['ファイル容量'] === kb && /^\d[\d,]* 個（部品の中の配置も含む）$/.test(kv['部品の配置数']) && /^\d[\d,]* 個$/.test(kv['展開後の図形数'])
+    && /^\d[\d,]* 本（上限 3,000,000 本）$/.test(kv['描画用線分数']) && kv['未表示図形数'] === 'なし', { kv, kb });
+  const counts = await page.evaluate(() => ({ ents: window.__jww.scene.entities.count, segs: window.__jww.scene.linePos.length / 4 }));
+  check('I1 展開後の図形数・描画用線分数は、読み込んだデータの数と同じ',
+    kv['展開後の図形数'] === `${counts.ents.toLocaleString()} 個` && kv['描画用線分数'].startsWith(`${counts.segs.toLocaleString()} 本`), { kv, counts });
+  check('I1 確かめ用の欄は、ふだんの版では出ない', !(await page.$('#btn-check-k')));
+  await page.click('#btn-info-close');
+
+  // 確かめ用の欄（?check）：段階の記録のコピーと、K の GPU 精度検査
+  await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
+  await opened('a-ruishin.jww');
+  await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }; });
+  await page.click('#btn-info');
+  await page.click('#btn-check-stage');
+  await page.click('#btn-check-k');
+  await page.waitForFunction(() => window.__copied.length >= 2, null, { timeout: 30000 }).catch(() => {});
+  const copied = await page.evaluate(() => window.__copied);
+  const result = await page.textContent('#check-result');
+  check('K1 強制終了の記録を 1 回押すだけでコピーでき、起動と段階が入っていて名前は入らない',
+    /処理の段階の記録/.test(copied[0] ?? '') && /launch 起動/.test(copied[0]) && /parse-ok 解析 終わり/.test(copied[0]) && !/ruishin|synth/.test(copied[0]), { head: (copied[0] ?? '').slice(0, 300) });
+  check('K1 GPU の精度検査を 1 回押すだけで調べてコピーでき、提案は全部の場合で今と同等以上',
+    /K GPU 精度検査/.test(copied[1] ?? '') && /すべて OK/.test(result ?? '') && (copied[1].match(/\] 曲線/g) ?? []).length === 6, { result, head: (copied[1] ?? '').slice(0, 400) });
+  const drawn = await page.evaluate(() => !!window.__jww.scene && !window.__jww.renderer.isLost);
+  check('K1 検査のあとも、図面の表示はそのまま（別の描画の場で計算する）', drawn);
+  await page.click('#btn-info-close');
 }
 
 // ---------- 最後：設定は消えていない ----------

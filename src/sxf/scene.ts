@@ -134,7 +134,8 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
   let symbols = 0;
 
   /** top は、欠けたかどうかを 1 つずつ数える段（用紙と、そこに配置した部分図の中） */
-  interface Ctx { t: Xform; slot: number; block: number; depth: number; top: boolean }
+  /** part は部品（部分図でない複合図形）の配置の中身か（図面情報の配置の数に数える） */
+  interface Ctx { t: Xform; slot: number; block: number; depth: number; top: boolean; part?: boolean }
   /** 部分図（複合図形の種類 1・2）の配置か。部分図は図面の大部分を収めるので、中の図形を 1 つずつ数える */
   const isSheet = (f: SxfFeature): boolean => {
     if (f.t !== 'locate') return false;
@@ -326,6 +327,7 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
     };
     if (b.truncated) { drop(); return; }
     if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); drop(); return; }
+    if (ctx.part) b.placed++;
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
       if (b.truncated) {
@@ -445,6 +447,7 @@ export function buildSxfScene(doc: SxfDocument): SxfSceneResult {
         open.add(f.name);
         emitList(fig.features, {
           t: compose(local, t), slot, block, depth: ctx.depth + 1, top: ctx.top && (fig.kind === 1 || fig.kind === 2),
+          part: !(fig.kind === 1 || fig.kind === 2),
         }, open);
         open.delete(f.name);
         break;

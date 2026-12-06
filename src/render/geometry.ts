@@ -308,6 +308,7 @@ function emitEntities(
   // 上限に達したら、それ以上は展開しない（同じ部品を何重にも配置した入れ子で、時間とメモリを使い果たさないように）
   if (b.truncated) { b.lose(); return; }
   if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); b.lose(); return; }
+  if (depth > 0) b.placed++;
   const top = depth === 0;
   each(b, top, 'line', e.lines, (l) => emitLine(b, l, t, inherit, block));
   each(b, top, 'arc', e.arcs, (a) => emitArc(b, a, t, inherit, block));

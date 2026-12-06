@@ -95,6 +95,11 @@ export interface Scene {
   /** 上限に当たって実際に表示しなかった図形の数え（欠けていなければ無い） */
   missing?: MissingReport;
   /**
+   * 展開した部品の配置の数（入れ子の中の配置も 1 つずつ。寸法の部品・SXF の部分図は入れない）。
+   * 上限で打ち切った図面（missing がある）では、打ち切るまでに展開した数
+   */
+  placements?: number;
+  /**
    * 上限で出なかった寸法線の線分 [x1,y1,x2,y2,グループ, ...]。累進寸法の列が欠けた寸法とつながっているかを見分ける。
    * 欠けた寸法が無ければ無い（欠けた寸法 1 つあたり 20 バイト）
    */
@@ -634,6 +639,8 @@ export class Builder {
   private itemDrawn = 0;
   /** 図形の一覧を展開した回数（いちばん外側と、部品を配置するたびのその中身） */
   expanded = 0;
+  /** 展開した部品の配置の数（図面情報に出す。寸法の部品・SXF の部分図は入れない） */
+  placed = 0;
 
   readonly palette: Palette;
   private readonly options: BuilderOptions;
@@ -1068,6 +1075,7 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
   if (x.origin) scene.origin = x.origin;
   const missing = b.missingReport();
   if (missing) scene.missing = missing;
+  scene.placements = b.placed;
   const lostDims = b.lostDimLines();
   if (lostDims) scene.lostDims = lostDims;
   scene.fitBounds = fitScene(scene, () => true);

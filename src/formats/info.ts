@@ -36,6 +36,8 @@ export interface ScaleSlot {
 export const JW_SCALE_SLOTS: ScaleSlot[] = [];
 
 export interface LoadedInfo {
+  /** 図面ファイルの大きさ（バイト。画面側で入れる。図面情報の「ファイル容量」） */
+  fileBytes?: number;
   name: string;
   format: DrawingFormat;
   /** 情報パネルに出す形式の呼び名（Jw_cad 7.11、DXF（AC1015）など） */

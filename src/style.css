@@ -2696,3 +2696,27 @@ body.ui-hidden .missing-full:not(.hidden) {
   background: rgba(250, 204, 21, 0.16);
   color: #facc15;
 }
+
+/* 図面情報の「読み込んだ結果」（ファイル容量・部品の配置数など） */
+.load-result-head {
+  margin: 14px 0 6px;
+}
+
+.kv .info-missing-open {
+  color: #fbbf24;
+  white-space: normal;
+  text-align: left;
+}
+
+/* 確かめ用の版だけの欄（図面情報のいちばん下） */
+.check-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.check-result {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}

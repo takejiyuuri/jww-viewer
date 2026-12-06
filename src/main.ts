@@ -17,6 +17,9 @@ import {
 } from './storage.ts';
 import { stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
+import { mb, stage, stageEntries, stageLaunch, stageLogText } from './stagelog.ts';
+import { CHECK_SCREEN } from './checkbuild.ts';
+import { kReportText, runKCheck } from './kcheck.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
@@ -182,6 +185,35 @@ function markOpening(mark: OpeningMark | null): void {
   } catch {
     // 印を置けなくても開くことはできる
   }
+}
+
+/** 段階の記録に使う形式の番号（1:JWW 2:DXF 3:SXF 4:ZIP 0:そのほか） */
+function formatCode(f: DetectedFormat | null): number {
+  if (f === 'jww') return 1;
+  if (f === 'dxf' || f === 'dxfb') return 2;
+  if (f === 'sfc' || f === 'p21') return 3;
+  if (f === 'zip') return 4;
+  return 0;
+}
+
+/** 描画用データ（GPU へ送る配列）のバイト数の目安 */
+function sceneBytes(scene: Scene): number {
+  let n = 0;
+  for (const v of Object.values(scene)) if (ArrayBuffer.isView(v)) n += v.byteLength;
+  return n;
+}
+
+/** アプリの版とビルド番号（確かめ用のコピーに添える。iOS アプリで分かったときに入れる） */
+let appVersion = 'web';
+if (CHECK_SCREEN && isNative) {
+  void import('@capacitor/app').then(({ App }) => App.getInfo()).then((i) => { appVersion = `${i.version} (${i.build})`; }).catch(() => {});
+}
+
+/** バイト数を「195.3 MB」「512 KB」に */
+function formatBytes(n: number): string {
+  if (!(n > 0)) return '—';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024)).toLocaleString()} KB`;
 }
 
 /** 前に開いている途中で終わった図面。無ければ null */
@@ -584,6 +616,8 @@ class App {
   private magnifier: MagnifierBox | null = null;
 
   private frameHandle = 0;
+  /** 図面を GPU へ送ったあと、最初に描き終えたら段階の記録に残す */
+  private logFirstDraw = false;
   private textTimer = 0;
   private hintTimer = 0;
   private hintHideTimer = 0;
@@ -657,6 +691,10 @@ class App {
     });
     // 前回、開いている途中で終わっていた図面（起動した時点のもの。このあと開く図面で印は置き直される）
     const interrupted = openingMark();
+    // 処理の段階の記録：起動の区切りと、裏へ回った・前へ戻ったとき（強制終了の調べに使う。名前は記録しない）
+    stageLaunch(interrupted !== null);
+    document.addEventListener('visibilitychange', () => stage(document.visibilityState === 'hidden' ? 'hidden' : 'visible'));
+    window.addEventListener('pagehide', () => stage('pagehide'));
     let launched = false;
     // 渡された図面を読み取れなかったときは、前回の図面を出し直さない（読めなかった知らせがすぐ消えて、
     // 前回の図面が渡された図面のように見えないように）。前回の図面は「最近開いた図面」から開ける
@@ -666,6 +704,7 @@ class App {
         // アプリが閉じた状態から渡されたときは起動に時間がかかるので、受け取った時点ですぐ読み込み中と知らせる。
         // 読み込みを始めたものとして数え、前回の図面を読み出しているあいだに届いても、その上に最初の画面を出さない
         receiving: (name) => {
+          stage('receive');
           this.loadSeq++;
           this.showLoading(name);
         },
@@ -758,6 +797,7 @@ class App {
     // 最近の一覧で表示中の図面を見分ける鍵は、転送で中身が渡ってしまう前に作っておく
     const key = recentKey(name, buffer);
     const size = buffer.byteLength;
+    stage('open', mb(size), formatCode(format));
 
     // 前の読み込み（解析中・仮置き中・前の図面の出し直し中）はここで打ち切る
     this.abortParse?.();
@@ -788,11 +828,13 @@ class App {
     // 置けなければ（容量不足など）、これまでどおり開けてから保存する（その中身は解析を終えた裏の作業場から返してもらう）
     let token: string | null = null;
     if (persist && s5.pending) {
+      stage('pending');
       try {
         token = await within(stagePending(name, buffer, key), PENDING_TIMEOUT_MS);
       } catch {
         token = null;
       }
+      stage(token ? 'pending-ok' : 'pending-fail');
       if (this.active !== me) {
         if (token) void discardPending(token).catch(() => {});
         return;
@@ -807,10 +849,12 @@ class App {
       settle();
       return;
     }
+    res.info.fileBytes = size;
     try {
       this.onLoaded(res.scene, res.info, key);
     } catch {
       // 表示の準備で止まったら（壊れた座標で吸着の索引が作れないなど）、前の図面をそのまま残して知らせる
+      stage('show-fail');
       this.loadFailed('図面の内容が壊れているか大きすぎるため、表示できません', token, unmark);
       settle();
       return;
@@ -826,7 +870,10 @@ class App {
     else if (persist && res.ok && res.buffer) void this.remember(name, res.buffer, key).then(settle);
     else settle();
     // 最初に描き終えたら（文字は少し遅れて描くので、それも待ってから）、開いている途中の印を消す
-    requestAnimationFrame(() => window.setTimeout(unmark, 400));
+    requestAnimationFrame(() => window.setTimeout(() => {
+      stage('shown');
+      unmark();
+    }, 400));
   }
 
   /**
@@ -838,7 +885,11 @@ class App {
       const worker = new Worker(new URL('./jww/worker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
       let timer = 0;
+      stage('parse', mb(buffer.byteLength));
       const finish = (r: LoadResponse | null): void => {
+        if (r === null) stage('parse-stop');
+        else if (r.ok) stage('parse-ok', r.scene.entities.count / 1000, r.scene.linePos.length / 4000);
+        else stage('parse-fail');
         clearInterval(timer);
         worker.terminate();
         if (this.worker === worker) this.worker = null;
@@ -885,8 +936,12 @@ class App {
     if (!scene || !info || !key || this.released || this.shownSize + nextSize < minBytes) return;
     const active = this.active;
     // 端末に取ってなければ出し直せないので、手放さない（これまでどおり、開けるまで前の図面を残す）
-    if (!this.shownSample && !await isStored(key)) return;
+    if (!this.shownSample && !await isStored(key)) {
+      stage('release-skip', mb(this.shownSize));
+      return;
+    }
     if (this.active !== active || this.scene !== scene) return;
+    stage('release', mb(this.shownSize));
     this.released = {
       key, name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
       entities: scene.entities.count, lineFloats: scene.linePos.length,
@@ -903,7 +958,7 @@ class App {
     this.overlap = null;
     // 参照を外しただけでは、ごみ集めが走るまで中身が残る（解析は別のヒープで進むので、画面側ではなかなか走らない）。
     // どこからも使わなくなった描画用データ・図形の表・吸着の索引の大きな配列は、ここで解放する
-    freeArrays([scene, index], stage5().freeMinBytes);
+    stage('release-ok', mb(freeArrays([scene, index], stage5().freeMinBytes)));
     this.requestDraw(true);
   }
 
@@ -919,6 +974,7 @@ class App {
     const me = {};
     this.active = me;
     const failed = `読み込めませんでした: ${message}`;
+    stage('restore');
     this.showLoading(r.name);
     el('loading-text').textContent = `前の図面（${r.name}）に戻しています…（${failed}）`;
     this.loadingName = r.name;
@@ -934,6 +990,7 @@ class App {
       buffer = null;
     }
     if (this.active !== me) return;
+    if (buffer) stage('restore-read', mb(buffer.byteLength));
     let res: LoadResponse | null = null;
     if (buffer) {
       const format = detectFormat(new Uint8Array(buffer, 0, Math.min(DETECT_BYTES, buffer.byteLength)), r.name);
@@ -946,10 +1003,12 @@ class App {
       if (!res?.ok) throw new Error('出し直せませんでした');
       this.reattach(res.scene, r);
     } catch {
+      stage('restore-fail');
       unmark();
       this.giveUpRestore(r, failed);
       return;
     }
+    stage('restore-ok');
     this.hint(`${failed}\n前の図面に戻しました`, 6000);
     requestAnimationFrame(() => window.setTimeout(unmark, 400));
   }
@@ -971,8 +1030,7 @@ class App {
     this.shownKey = r.key;
     this.shownSize = r.size;
     this.shownSample = r.sample;
-    this.renderer.setScene(scene);
-    this.textLayer.setTexts(scene.texts);
+    this.uploadScene(scene);
     // 色・レイヤの見え方を出し直したデータへ当て直す（累進の列は同じ寸法から作ったものなので、そのまま使う）
     this.applyDisplay();
     this.updateMissingUi();
@@ -1051,9 +1109,12 @@ class App {
 
   /** 仮置きした図面を正式に保存する（一覧の記録を足すだけ）。できなければ、仮置きは消して知らせる */
   private async commit(token: string, name: string, key: string, size: number): Promise<void> {
+    stage('commit');
     try {
       await commitPending(token, name, key, size);
+      stage('commit-ok');
     } catch {
+      stage('commit-fail');
       void discardPending(token).catch(() => {});
       this.hint('端末に保存できませんでした（空き容量をご確認ください）。\n次に起動したときの表示と最近の一覧には入りません');
     }
@@ -1065,10 +1126,13 @@ class App {
    * 保存できなくても閲覧は続けられるが、次の起動や圏外で一覧から開けると思わないよう知らせる
    */
   private async remember(name: string, buffer: ArrayBuffer, key: string): Promise<void> {
+    stage('save');
     try {
       const dropped = await saveOpened(name, buffer, key);
+      stage('save-ok');
       if (dropped > 0) this.hint('端末の空きが少ないため、最近の図面の古いものを一覧から外しました');
     } catch {
+      stage('save-fail');
       this.hint('端末に保存できませんでした（空き容量をご確認ください）。\n次に起動したときの表示と最近の一覧には入りません');
     }
     await this.refreshRecent();
@@ -1283,6 +1347,15 @@ class App {
     void held.discard();
   }
 
+  /** 描画用データを GPU へ送り、文字を用意する（段階の記録も） */
+  private uploadScene(scene: Scene): void {
+    stage('gpu', mb(sceneBytes(scene)));
+    this.renderer.setScene(scene);
+    this.textLayer.setTexts(scene.texts);
+    stage('gpu-ok');
+    this.logFirstDraw = true;
+  }
+
   private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null): void {
     // 吸着の索引は、いまの図面の状態を書き換える前に作る。壊れた座標などで作れなければここで止まり、前の図面がそのまま残る
     const index = new SnapIndex(scene);
@@ -1292,8 +1365,7 @@ class App {
     this.closeConfirm(false);
     this.drawingNo++;
     this.cleared = null;
-    this.renderer.setScene(scene);
-    this.textLayer.setTexts(scene.texts);
+    this.uploadScene(scene);
     this.snapIndex = index;
     this.loadChains(scene);
     // 前に読み込めなかったときの最初の画面が出ていたら、図面の上に残さない
@@ -1764,6 +1836,10 @@ class App {
   private draw(): void {
     if (!this.scene) return;
     this.renderer.draw(this.view, this.dpr);
+    if (this.logFirstDraw) {
+      this.logFirstDraw = false;
+      stage('draw1');
+    }
     this.updateFitButton();
     // 拡大・縮小で「列を選べるか」が変わったら、累進のパネルの案内を合わせる
     if (this.tool === 'ruishin' && this.ruishinOpKey() !== this.panelOpKey) this.updateRuishinPanel();
@@ -3371,7 +3447,12 @@ class App {
     const n = this.records.length;
     if (n === 0) return;
     const text = [`${this.info?.name ?? ''} 計測の記録`, ...this.records.map(recordLine)].join('\n');
-    const done = (): void => this.hint(`${n} 件の記録をコピーしました`);
+    this.copyText(text, `${n} 件の記録をコピーしました`);
+  }
+
+  /** 文をコピーし、できたら message を知らせる */
+  private copyText(text: string, message: string): void {
+    const done = (): void => this.hint(message);
     const fallback = (): void => {
       if (copyByCommand(text)) done();
       else this.hint('コピーできませんでした');
@@ -3379,6 +3460,45 @@ class App {
     const clip = navigator.clipboard;
     if (clip?.writeText) clip.writeText(text).then(done, fallback);
     else fallback();
+  }
+
+  /**
+   * 確かめ用の版だけ：図面情報のいちばん下に「確かめ用」の欄を出す。
+   * 処理の段階の記録（強制終了の調べ）と、K の GPU 精度検査の結果を、1 回押すだけでコピーできるようにする
+   */
+  private addCheckTools(): void {
+    if (!CHECK_SCREEN) return;
+    const box = document.createElement('div');
+    box.className = 'group-list check-tools';
+    box.innerHTML = [
+      '<div class="sub">確かめ用（試験版だけ）</div>',
+      '<div class="check-buttons">',
+      '<button type="button" class="chip small" id="btn-check-stage">強制終了の記録をコピー</button>',
+      '<button type="button" class="chip small" id="btn-check-k">GPU の精度を調べてコピー</button>',
+      '</div>',
+      '<p class="sub check-result" id="check-result"></p>',
+    ].join('');
+    el('info-body').append(box);
+    const result = box.querySelector<HTMLElement>('#check-result')!;
+    box.querySelector('#btn-check-stage')!.addEventListener('click', () => {
+      const n = stageEntries().length;
+      const text = [`■ 処理の段階の記録（新しい起動 6 回分・全 ${n} 件のうち）`, this.checkHeader(), stageLogText(6)].join('\n');
+      result.textContent = `記録 ${n} 件。新しい起動 6 回分をコピーしました`;
+      this.copyText(text, '強制終了の記録をコピーしました');
+    });
+    box.querySelector('#btn-check-k')!.addEventListener('click', () => {
+      // 押したその場で調べてコピーする（iOS は押した直後でないとコピーできない）。図面の表示とは別の場で計算する
+      const r = runKCheck();
+      result.textContent = r.error
+        ? `調べられませんでした：${r.error}`
+        : `${r.ok ? 'すべて OK' : '要確認あり'}（${r.cases.map((c) => `${c.name} ${c.ok ? 'OK' : '要確認'}`).join('、')}）`;
+      this.copyText([kReportText(r), this.checkHeader()].join('\n'), 'GPU の精度検査の結果をコピーしました');
+    });
+  }
+
+  /** 確かめ用のコピーに添える、版と端末の情報（図面の名前は入れない） */
+  private checkHeader(): string {
+    return `版: ${appVersion} ／ 端末: ${navigator.userAgent}`;
   }
 
   /**
@@ -4884,6 +5004,7 @@ class App {
       `<dt>図形</dt><dd>${escapeHtml(counts.join(' ／ ') || 'なし')}</dd>`,
       `<dt>読み込み</dt><dd>${Math.round(info.parseMs)} ms</dd>`,
       `</dl>`,
+      this.loadResultRows(),
     ];
     if (info.warnings.length) rows.push(`<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>`);
     rows.push(
@@ -4929,6 +5050,7 @@ class App {
       `<dt>図形</dt><dd>${escapeHtml(counts.join(' ／ ') || 'なし')}</dd>`,
       `<dt>読み込み</dt><dd>${Math.round(info.parseMs)} ms</dd>`,
       `</dl>`,
+      this.loadResultRows(),
     ];
     if (info.warnings.length) rows.push(`<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>`);
     rows.push('<div class="group-list"><div class="sub">計測に使う縮尺</div>');
@@ -4975,6 +5097,8 @@ class App {
 
   private buildInfoPanel(): void {
     this.buildInfoPanelBody();
+    this.addCheckTools();
+    for (const b of el('info-body').querySelectorAll('.info-missing-open')) b.addEventListener('click', () => this.showMissing());
     // 一部未表示の図面では、図面情報の先頭にも知らせ、内訳を出せるようにする
     const m = this.scene?.missing;
     if (!m || !this.info) return;
@@ -4983,6 +5107,43 @@ class App {
     note.innerHTML = '⚠ 一部の図形を表示していません。<button class="chip missing-open">内訳を見る</button>';
     note.querySelector('button')!.addEventListener('click', () => this.showMissing());
     el('info-body').prepend(note);
+  }
+
+  /**
+   * 図面情報の「読み込んだ結果」：ファイル容量・部品の配置数・展開後の図形数・描画用線分数・未表示図形数。
+   * どれも読み込んだときに分かっている数で、読み直しはしない。上限で打ち切った図面では、部品の配置数と展開後の図形数は
+   * 打ち切るまでに数えた数なので、総数が確定していないことを添える
+   */
+  private loadResultRows(): string {
+    const scene = this.scene;
+    if (!scene) return '';
+    const m = scene.missing;
+    const open = m ? '<span class="sub">（上限で打ち切ったため、総数は確定していません）</span>' : '';
+    const placed = scene.placements ?? 0;
+    const segs = scene.linePos.length / 4;
+    const atCap = scene.linePos.length >= MAX_LINE_FLOATS;
+    let missing = 'なし';
+    if (m) {
+      const sum = (r: Partial<Record<MissingKind, number>>): number => Object.values(r).reduce((x, n) => x + (n ?? 0), 0);
+      const none = sum(m.none);
+      const part = sum(m.part);
+      const parts = [
+        none + part > 0 ? `${(none + part).toLocaleString()} 個` : '',
+        part > 0 ? `（一部だけ表示 ${part.toLocaleString()} 個を含む）` : '',
+        m.uncounted ? (none + part > 0 ? '・ほかに数えられない欠けあり' : '数えられない欠けあり') : '',
+      ].join('');
+      missing = `<button type="button" class="chip small info-missing-open">⚠ ${parts} ・内訳</button>`;
+    }
+    return [
+      '<div class="sub load-result-head">読み込んだ結果</div>',
+      '<dl class="kv">',
+      `<dt>ファイル容量</dt><dd>${formatBytes(this.info?.fileBytes ?? this.shownSize)}</dd>`,
+      `<dt>部品の配置数</dt><dd>${placed.toLocaleString()} 個${m ? 'まで' : ''}（部品の中の配置も含む）${open}</dd>`,
+      `<dt>展開後の図形数</dt><dd>${scene.entities.count.toLocaleString()} 個${m ? 'まで' : ''}${open}</dd>`,
+      `<dt>描画用線分数</dt><dd>${segs.toLocaleString()} 本（上限 ${(MAX_LINE_FLOATS / 4).toLocaleString()} 本${atCap ? 'に達しました' : ''}）</dd>`,
+      `<dt>未表示図形数</dt><dd>${missing}</dd>`,
+      '</dl>',
+    ].join('');
   }
 
   private buildInfoPanelBody(): void {
@@ -5012,6 +5173,7 @@ class App {
       `<dt></dt><dd>寸法 ${c.dims.toLocaleString()} ／ ソリッド ${c.solids.toLocaleString()} ／ 点 ${c.points.toLocaleString()}</dd>`,
       `<dt>読み込み</dt><dd>${Math.round(info.parseMs)} ms</dd>`,
       `</dl>`,
+      this.loadResultRows(),
     ];
     if (info.warnings.length) {
       rows.push(`<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>`);
