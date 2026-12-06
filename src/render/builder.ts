@@ -453,14 +453,20 @@ export class Buf<T extends Typed> {
     this.chunks[i >>> CHUNK_BITS][i & CHUNK_MASK] = v;
   }
 
-  /** 先頭から n 個だけ残す（後ろを取り消す） */
+  /**
+   * 先頭から n 個だけ残す（後ろを取り消す）。
+   * 次に積む所の区切りは残しておく。n が区切りのちょうど境目のとき、その先の区切りを捨ててしまうと、
+   * 「積んでは取り消す」をくり返す図形（上限のあとの円など）のたびに新しい区切りを作り直すことになり、
+   * 読み込みがとても遅くなる（区切りを 200 万回作った図面があった）
+   */
   truncate(n: number): void {
     if (n >= this.n) return;
     this.n = n;
-    const used = Math.ceil(n / CHUNK);
-    this.chunks.length = used;
-    this.tail = used > 0 ? this.chunks[used - 1] : null;
-    this.pos = used > 0 ? n - (used - 1) * CHUNK : CHUNK;
+    // n < 前の長さなので、n 番目の要素が入っていた区切りは必ずある
+    const k = n >>> CHUNK_BITS;
+    this.chunks.length = k + 1;
+    this.tail = this.chunks[k];
+    this.pos = n & CHUNK_MASK;
   }
 
   /** ちょうどの長さの配列にまとめる。区切りは写すそばから手放す（以後この Buf は空になる） */
