@@ -77,6 +77,15 @@ const check = (msg: string, ok: boolean, info?: unknown): void => {
   const t = c.trim();
   check('Buf：区切りの境目・0 まで取り消して積み直しても正しい', t.length === 3 && t[0] === 1 && t[2] === 3);
   check('Buf：何も積まなければ長さ 0 の配列', new Buf((n) => new Uint8Array(n)).trim().length === 0);
+  // 区切りの境目で「積んでは取り消す」をくり返しても、区切りを作り直さない（上限のあとの円で読み込みが遅くなった件）
+  let made = 0;
+  const d = new Buf((n) => { made++; return new Uint32Array(n); });
+  for (let i = 0; i < CHUNK; i++) d.push(i);
+  const before = made;
+  for (let r = 0; r < 1000; r++) { d.push(7, 8); d.truncate(CHUNK); }
+  d.push(9);
+  const dt = d.trim(); // trim でまとめる配列を 1 つ作るので、作るのは区切り 1 つ＋まとめ 1 つまで
+  check('Buf：境目で積んでは取り消すのをくり返しても、区切りを作り直さない', made - before <= 2 && dt.length === CHUNK + 1 && dt[CHUNK - 1] === CHUNK - 1 && dt[CHUNK] === 9, { made: made - before });
 }
 
 // ---------- 2. ZIP ----------

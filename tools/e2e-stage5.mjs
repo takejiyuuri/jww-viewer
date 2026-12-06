@@ -1,0 +1,649 @@
+// 大きい図面の対策 段階 5-1（H・G改・エ）の検査。
+// H：解析の前の仮置きと正式な保存の区別（落ちた・保存できない・容量不足・同じ名前・元のファイルとの SHA-256 一致・設定が消えない）
+// G改：次の図面を解析する前に前の図面を手放し、開けなかったら拡大位置・レイヤ・計測・累進を保ったまま出し直す
+// エ：線種と破線の位置を詰めて持ち、GPU のコンテキストを作り直しても同じ描画になる
+// 確かめ用ビルドの追加：処理の段階の記録（L）・図面情報の 5 行（I）・K の GPU 精度検査と記録のコピー（K）
+import { chromium, devices } from 'playwright';
+import path from 'node:path';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { startServer, projectRoot as root } from './serve.mjs';
+
+const srv = await startServer({ port: 5327, host: false, quiet: true });
+const fileA = path.join(root, 'samples', 'a-ruishin.jww');
+const fileB = path.join(root, 'samples', 'b-synth.jww');
+const bytesA = fs.readFileSync(fileA);
+const bytesB = fs.readFileSync(fileB);
+/** 形式は JWW に見えるが、途中で切れていて解析できない図面 */
+const broken = { name: 'broken.jww', mimeType: 'application/octet-stream', buffer: bytesB.subarray(0, 4000) };
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const context = await browser.newContext({ ...devices['iPhone 14 Pro'], hasTouch: true });
+const page = await context.newPage();
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+
+const results = [];
+const check = (name, ok, info) => results.push({ name, ok: !!ok, ...(info ?? {}) });
+
+const opened = (name) => page.waitForFunction((n) => document.getElementById('title')?.textContent === n && !window.__jww.active,
+  name, { timeout: 60000 });
+const idle = () => page.waitForFunction(() => !window.__jww.active, null, { timeout: 60000 });
+const hintHas = (re) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('hint').textContent ?? ''),
+  re.source, { timeout: 15000 }).then(() => true, () => false);
+const setDev = (v) => page.evaluate((x) => {
+  if (x === null) localStorage.removeItem('jww-viewer:dev-stage5');
+  else localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify(x));
+}, v);
+/** IndexedDB の中身をそのまま見る（仮置き・直近の図面の記録・一覧・中身の SHA-256） */
+const raw = () => page.evaluate(async () => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open('jww-viewer'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const req = (q) => new Promise((res, rej) => { q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  const tx = db.transaction(['last', 'recent-meta', 'recent-data'], 'readonly');
+  const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const pending = await req(tx.objectStore('last').get('pending'));
+  const ref = await req(tx.objectStore('last').get('ref'));
+  const file = await req(tx.objectStore('last').get('file'));
+  const meta = await req(tx.objectStore('recent-meta').getAll());
+  const dataKeys = await req(tx.objectStore('recent-data').getAllKeys());
+  const data = {};
+  for (const k of dataKeys) data[k] = await hex(await req(tx.objectStore('recent-data').get(k)));
+  db.close();
+  return {
+    pending: pending ? { name: pending.name, key: pending.key } : null,
+    ref: ref ? { name: ref.name, key: ref.key } : null,
+    file: file ? { name: file.name } : null,
+    meta: meta.map((m) => ({ name: m.name, key: m.key })), data,
+  };
+});
+
+await page.goto(srv.url, { waitUntil: 'networkidle' });
+await page.evaluate(() => new Promise((r) => { const q = indexedDB.deleteDatabase('jww-viewer'); q.onsuccess = q.onerror = q.onblocked = () => r(); }));
+await page.evaluate(() => {
+  localStorage.clear();
+  // 端末ごとの設定（背景・計測の好み）を入れておき、最後まで消えないかを見る
+  localStorage.setItem('jww-viewer:display', JSON.stringify({ background: 'light', mono: false }));
+  localStorage.setItem('jww-viewer:measure', JSON.stringify({ color: 'blue', mode: 'length', height: 2500 }));
+});
+await page.reload({ waitUntil: 'networkidle' });
+const settingsBefore = await page.evaluate(() => [localStorage.getItem('jww-viewer:display'), localStorage.getItem('jww-viewer:measure')]);
+
+// ================= H：仮置きと正式な保存 =================
+
+// ---------- H1. 開けた図面は正式に保存され、仮置きは残らない。中身は 1 つだけ持ち、元のファイルと SHA-256 まで同じ ----------
+{
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  await page.waitForFunction(() => window.__jww.recent.length === 1, null, { timeout: 10000 });
+  const r = await raw();
+  const key = r.ref?.key;
+  check('H1 開けた図面は一覧と次に起動したときの図面に入り、仮置きは残らない',
+    r.pending === null && r.ref?.name === 'a-ruishin.jww' && r.file === null && r.meta.length === 1 && r.meta[0].key === key, r);
+  check('H1 保存した中身は元のファイルと SHA-256 まで同じで、1 つだけ持つ（同じ図面を 2 つ持たない）',
+    Object.keys(r.data).length === 1 && r.data[key] === sha(bytesA), { keys: Object.keys(r.data).length });
+}
+
+// ---------- H2. 仮置きは一覧にも次に起動したときの図面にも出ない。落ちたら（次に起動したとき）消える ----------
+{
+  const before = await raw();
+  const staged = await page.evaluate(async (bytes) => {
+    const st = await import('/src/storage.ts');
+    const buf = new Uint8Array(bytes).buffer;
+    const key = st.recentKey('落ちた図面.jww', buf);
+    await st.stagePending('落ちた図面.jww', buf, key);
+    return { key, listed: (await st.listRecent()).map((x) => x.name), last: (await st.loadLast())?.name ?? null };
+  }, [...bytesB]);
+  const mid = await raw();
+  check('H2 仮置きした図面は、一覧にも次に起動したときの図面にも出ない',
+    !staged.listed.includes('落ちた図面.jww') && staged.last === 'a-ruishin.jww' && mid.pending?.key === staged.key && mid.data[staged.key] === sha(bytesB),
+    { listed: staged.listed, last: staged.last, pending: !!mid.pending });
+  // 開いている途中で落ちたことにして（印を置いたまま）起動し直す。
+  // 読み込み直しでは、アプリはページを閉じるときに印を消すので（落ちたときはそれが届かない）、その後でもう一度置く
+  await page.evaluate(() => {
+    localStorage.setItem('jww-viewer:opening', '落ちた図面.jww');
+    window.addEventListener('pagehide', () => localStorage.setItem('jww-viewer:opening', '落ちた図面.jww'));
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForFunction(() => !document.getElementById('welcome').classList.contains('hidden'), null, { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(800);
+  const after = await raw();
+  const ui = await page.evaluate(() => ({
+    note: document.querySelector('#welcome .welcome-body p')?.textContent ?? '', scene: !!window.__jww.scene,
+  }));
+  check('H2 落ちたあとに起動すると、仮置きは消え、一覧・次に起動したときの図面・ほかの中身はそのまま',
+    after.pending === null && !(staged.key in after.data) && JSON.stringify(after.meta) === JSON.stringify(before.meta)
+      && after.ref?.key === before.ref?.key && after.data[before.ref?.key] === sha(bytesA),
+    { pending: after.pending, left: staged.key in after.data, meta: after.meta.length });
+  check('H2 落ちたあとは自動で開かず、知らせを出す（開き直して落ち続けない）', /途中でアプリが終了/.test(ui.note) && !ui.scene, ui);
+  await page.evaluate(() => localStorage.removeItem('jww-viewer:opening'));
+}
+
+// ---------- H3. 同じ名前で中身の違う図面は別の図面として取っておき、それぞれ元と SHA-256 まで同じ ----------
+{
+  await page.setInputFiles('#file', { name: '同じ名前.jww', mimeType: 'application/octet-stream', buffer: bytesA });
+  await opened('同じ名前.jww');
+  await page.setInputFiles('#file', { name: '同じ名前.jww', mimeType: 'application/octet-stream', buffer: bytesB });
+  await page.waitForFunction(() => window.__jww.recent.filter((r) => r.name === '同じ名前.jww').length === 2, null, { timeout: 30000 }).catch(() => {});
+  await idle();
+  const r = await raw();
+  const same = r.meta.filter((m) => m.name === '同じ名前.jww');
+  const hashes = same.map((m) => r.data[m.key]).sort();
+  check('H3 同じ名前の別の図面は 2 件として残り、中身はそれぞれ元のファイルと SHA-256 まで同じ',
+    same.length === 2 && hashes.join() === [sha(bytesA), sha(bytesB)].sort().join() && r.ref?.key === same.find((m) => r.data[m.key] === sha(bytesB))?.key
+      && r.pending === null, { n: same.length, ref: r.ref?.name });
+  // 同じ図面を開き直しても、一覧は 1 件のまま（中身は書き直さない）
+  await page.setInputFiles('#file', { name: '同じ名前.jww', mimeType: 'application/octet-stream', buffer: bytesA });
+  await opened('同じ名前.jww');
+  await page.waitForTimeout(500);
+  const r2 = await raw();
+  check('H3 同じ図面を開き直しても一覧は増えず、次に起動したときの図面はそれになる',
+    r2.meta.filter((m) => m.name === '同じ名前.jww').length === 2 && r2.data[r2.ref?.key] === sha(bytesA) && r2.pending === null,
+    { n: r2.meta.length });
+}
+
+// ---------- H4. 容量が足りず仮置きできず、解析もできなかった図面のために、一覧の図面を外さない ----------
+{
+  const before = await raw();
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...a) {
+      if (this.name === 'recent-data') throw new DOMException('容量不足', 'QuotaExceededError');
+      return put.apply(this, a);
+    };
+    window.__restorePut = () => { IDBObjectStore.prototype.put = put; };
+  });
+  await page.setInputFiles('#file', broken);
+  await hintHas(/読み込めませんでした/);
+  await idle();
+  await page.evaluate(() => window.__restorePut());
+  const after = await raw();
+  check('H4 容量不足で仮置きできず、開けなかった図面のために一覧・中身・次に起動したときの図面を消さない',
+    JSON.stringify(after.meta) === JSON.stringify(before.meta) && JSON.stringify(after.data) === JSON.stringify(before.data)
+      && after.ref?.key === before.ref?.key && after.pending === null,
+    { before: before.meta.length, after: after.meta.length });
+}
+
+// ---------- H5. 仮置きはできたが正式な保存（一覧の記録）に失敗したら、知らせて仮置きを消す。図面は見られる ----------
+{
+  const before = await raw();
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...a) {
+      if (this.name === 'recent-meta') throw new DOMException('保存の失敗', 'UnknownError');
+      return put.apply(this, a);
+    };
+    window.__restorePut = () => { IDBObjectStore.prototype.put = put; };
+  });
+  await page.setInputFiles('#file', { name: '保存失敗.jww', mimeType: 'application/octet-stream', buffer: bytesB });
+  await opened('保存失敗.jww');
+  const hinted = await hintHas(/保存できませんでした/);
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.__restorePut());
+  const after = await raw();
+  const shown = await page.evaluate(() => !!window.__jww.scene && window.__jww.renderer.lineCount > 0);
+  check('H5 正式な保存に失敗したら知らせ、仮置きは消し、一覧・ほかの中身は前のまま（図面は見られる）',
+    hinted && shown && after.pending === null && JSON.stringify(after.meta) === JSON.stringify(before.meta)
+      && JSON.stringify(after.data) === JSON.stringify(before.data) && after.ref?.key === before.ref?.key,
+    { hinted, shown, meta: after.meta.length, data: Object.keys(after.data).length });
+}
+
+// ---------- H6. 1.4 までの形（中身ごと）で残っている直近の図面も開け、新しく開いたら指す形に移る ----------
+{
+  await page.evaluate(async (bytes) => {
+    const buf = new Uint8Array(bytes).buffer;
+    const db = await new Promise((res) => { const r = indexedDB.open('jww-viewer'); r.onsuccess = () => res(r.result); });
+    await new Promise((res) => {
+      const tx = db.transaction('last', 'readwrite');
+      tx.objectStore('last').put({ name: '前の版.jww', buffer: buf, savedAt: Date.now() + 60000 }, 'file');
+      tx.oncomplete = res;
+    });
+    db.close();
+  }, [...bytesA]);
+  await page.reload({ waitUntil: 'networkidle' });
+  await opened('前の版.jww');
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.waitForTimeout(800);
+  const r = await raw();
+  check('H6 1.4 までの形の直近の図面を開け、次に開いた図面で指す形に移り、中身ごとの記録は消える',
+    r.file === null && r.ref?.name === 'b-synth.jww' && r.data[r.ref.key] === sha(bytesB), { file: r.file, ref: r.ref?.name });
+}
+
+// ================= G改：前の図面を手放し、開けなかったら出し直す =================
+
+/** 画面の 3 枚（線・文字・計測の印）の画素の指紋 */
+const pixels = () => page.evaluate(async () => {
+  const a = window.__jww;
+  a.renderer.draw(a.view, a.dpr);
+  const gl = a.renderer.gl;
+  const c = a.renderer.canvas;
+  const px = new Uint8Array(c.width * c.height * 4);
+  gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].slice(0, 8).map((x) => x.toString(16).padStart(2, '0')).join('');
+  a.textLayer.render(a.view);
+  const text = document.getElementById('text');
+  let lit = 0;
+  for (let i = 0; i < px.length; i += 4) if (px[i] !== px[0] || px[i + 1] !== px[1]) lit++;
+  return { gl: await hex(px), lit, text: text ? await hex(new TextEncoder().encode(text.toDataURL())) : null };
+});
+/** 図面ごとの状態（拡大位置・レイヤ・計測・記録・累進） */
+const state = () => page.evaluate(() => {
+  const a = window.__jww;
+  return JSON.stringify({
+    title: document.getElementById('title').textContent,
+    view: a.view, mask: [...a.layerMask].join(''), colors: [...a.colorVisible].join(''),
+    points: a.points.map((p) => [p.x, p.y, p.scale]), records: a.records.map((r) => [r.no, r.value, r.points.length]),
+    ruishin: a.ruishinShown(), chains: a.chains.length, active: a.activeChain,
+    origins: [...a.origins.entries()].map(([k, o]) => [k, JSON.stringify(o)]), tool: a.tool, scale: a.measureScale,
+  });
+});
+
+// ---------- G1. 開けなかったら、前の図面を出し直し、拡大位置・隠したレイヤ・計測の途中・記録・累進をそのまま戻す ----------
+await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
+{
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  await page.waitForTimeout(600);
+  // 状態を作る：計測で 2 点置いて記録し、もう 1 点置いて途中にする。レイヤを 1 つ隠し、累進を入れて列を選び、拡大して動かす
+  const box = await page.evaluate(() => {
+    const r = document.getElementById('gl').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.touchscreen.tap(box.x - 40, box.y);
+  await page.waitForTimeout(250);
+  await page.touchscreen.tap(box.x + 40, box.y);
+  await page.waitForTimeout(250);
+  await page.evaluate(() => window.__jww.recordMeasure());
+  await page.touchscreen.tap(box.x, box.y - 30);
+  await page.waitForTimeout(250);
+  await page.evaluate(() => {
+    const a = window.__jww;
+    const used = [...a.scene.layerCounts].map((n, k) => (n > 0 ? k : -1)).filter((k) => k >= 0);
+    // 図形のあるレイヤが 2 つ以上なら 1 つを隠す（1 つだけなら、図形の無いレイヤを隠す。全部が消えて描画を比べられなくならないように）
+    const unused = [...a.scene.layerCounts].findIndex((n) => n === 0);
+    a.layers.applyHidden({ groups: [], layers: [used.length >= 2 ? used[used.length - 1] : unused], stash: null });
+    a.applyDisplay();
+    a.setRuishinOn(true);
+    if (a.chains[0]) a.activeChain = a.chains[0].id;
+    a.view = { cx: a.view.cx + 3 / a.view.zoom * 40, cy: a.view.cy - 2 / a.view.zoom * 40, zoom: a.view.zoom * 1.7 };
+    a.textLayer.render(a.view);
+    a.requestDraw(true);
+  });
+  await page.waitForTimeout(400);
+  const s0 = await state();
+  const p0 = await pixels();
+  // 手放したかを見るため、描画側の「手放す」を数える
+  await page.evaluate(() => {
+    const r = window.__jww.renderer;
+    const clear = r.clearScene.bind(r);
+    window.__cleared = 0;
+    window.__sceneBefore = window.__jww.scene;
+    r.clearScene = () => { window.__cleared++; window.__sceneWhenCleared = window.__jww.scene; return clear(); };
+  });
+  await page.setInputFiles('#file', broken);
+  const restored = await hintHas(/前の図面に戻しました/);
+  await idle();
+  await page.waitForTimeout(600);
+  const s1 = await state();
+  const p1 = await pixels();
+  const g = await page.evaluate(() => ({
+    cleared: window.__cleared, released: window.__jww.released, scene: !!window.__jww.scene, snap: !!window.__jww.snapIndex,
+    opening: localStorage.getItem('jww-viewer:opening'), lines: window.__jww.renderer.lineCount,
+    // 手放した図面の大きな配列は、ごみ集めを待たずに中身が解放されている（長さ 0 になる）
+    freedLines: window.__sceneBefore?.linePos.length, oldLines: window.__sceneBefore ? 1 : 0,
+  }));
+  check('G1 開く前に前の図面のデータ（GPU・図形の表・吸着の索引）を手放した', g.cleared === 1, g);
+  check('G1 手放した図面の大きな配列は、ごみ集めを待たずにその場で解放した', g.oldLines === 1 && g.freedLines === 0, g);
+  check('G1 開けなかったら前の図面に戻し、そう知らせる', restored && g.scene && g.snap && g.released === null && g.lines > 0 && g.opening === null, g);
+  check('G1 戻した図面の拡大位置・隠したレイヤ・計測の途中・記録・累進の列と起点が、手放す前と同じ', s0 === s1,
+    s0 === s1 ? {} : { before: JSON.parse(s0), after: JSON.parse(s1) });
+  check('G1 戻した図面の描画（線・文字）が、手放す前と画素まで同じ', p0.gl === p1.gl && p0.text === p1.text && p0.lit > 0, { p0, p1 });
+  // 戻したあとも吸着できる
+  const snap = await page.evaluate(() => {
+    const a = window.__jww;
+    // 見えている線分の端で吸着するか
+    const pos = a.scene.linePos;
+    for (let i = 0; i < a.scene.lineLayer.length; i++) {
+      if (!a.layerMask[a.scene.lineLayer[i]]) continue;
+      return a.snapIndex.query(pos[i * 4], pos[i * 4 + 1], 5 * a.dpr / a.view.zoom).kind;
+    }
+    return 'none';
+  });
+  check('G1 戻した図面でも吸着できる', snap !== 'free' && snap !== 'none', { snap });
+}
+
+// ---------- G2. 端末に取っていない図面は手放さない（開けなくても、そのまま残る） ----------
+{
+  await page.evaluate(async () => {
+    const st = await import('/src/storage.ts');
+    const a = window.__jww;
+    await st.removeRecent(a.shownKey);
+    await a.refreshRecent();
+    window.__cleared = 0;
+  });
+  const s0 = await state();
+  await page.setInputFiles('#file', broken);
+  await hintHas(/読み込めませんでした/);
+  await idle();
+  const g = await page.evaluate(() => ({ cleared: window.__cleared, scene: !!window.__jww.scene }));
+  const s1 = await state();
+  check('G2 端末に取っていない図面は手放さず、開けなくてもそのまま見られる', g.cleared === 0 && g.scene && s0 === s1, g);
+}
+
+// ---------- G3. 前の図面も出し直せなかったら、最初の画面に戻して知らせる（繰り返さない・落ちない） ----------
+{
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.waitForTimeout(600);
+  // 計測の記録を 1 件作り、累進を入れておく（出し直せなくても、この記録は消さない）
+  {
+    const box = await page.evaluate(() => {
+      const r = document.getElementById('gl').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.touchscreen.tap(box.x - 40, box.y);
+    await page.waitForTimeout(250);
+    await page.touchscreen.tap(box.x + 40, box.y);
+    await page.waitForTimeout(250);
+    await page.evaluate(() => { window.__jww.recordMeasure(); window.__jww.setRuishinOn(true); });
+    await page.waitForTimeout(250);
+  }
+  const before3 = await state();
+  await page.evaluate(() => {
+    // 端末の写しを読み出せないことにする
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...a) {
+      if (this.name === 'recent-data') throw new DOMException('読み出しの失敗', 'UnknownError');
+      return get.apply(this, a);
+    };
+    window.__restoreGet = () => { IDBObjectStore.prototype.get = get; };
+  });
+  await page.setInputFiles('#file', broken);
+  await page.waitForFunction(() => !document.getElementById('welcome').classList.contains('hidden'), null, { timeout: 30000 }).catch(() => {});
+  await idle();
+  await page.evaluate(() => window.__restoreGet());
+  const g = await page.evaluate(() => ({
+    welcome: !document.getElementById('welcome').classList.contains('hidden'),
+    note: document.querySelector('#welcome .welcome-body p')?.textContent ?? '',
+    loading: !document.getElementById('loading').classList.contains('hidden'),
+    scene: !!window.__jww.scene, released: window.__jww.released, records: window.__jww.records.length,
+    opening: localStorage.getItem('jww-viewer:opening'),
+  }));
+  const kept = await page.evaluate(() => ({ records: window.__jww.kept?.records.length ?? 0, ruishin: window.__jww.kept?.ruishinOn ?? null }));
+  check('G3 前の図面も出し直せなければ、最初の画面で知らせ、画面からは前の図面の計測などを外す',
+    g.welcome && /出し直せませんでした/.test(g.note) && !g.loading && !g.scene && g.released === null && g.records === 0 && g.opening === null, g);
+  check('G3 出し直せなくても、計測の記録・累進の状態は消さずに控え、そう知らせる',
+    kept.records === 1 && kept.ruishin === true && /計測の記録（1 件）は消していません/.test(g.note), { kept, note: g.note });
+  // 同じ図面を開き直すと、記録・累進・拡大位置が戻る
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.waitForTimeout(600);
+  const after3 = await state();
+  check('G3 同じ図面を開き直すと、計測の記録・累進・拡大位置が出し直せなくなる前と同じに戻る', after3 === before3,
+    { before: before3.slice(0, 300), after: after3.slice(0, 300) });
+  check('G3 戻したことを知らせる', await hintHas(/前回の計測の記録（1 件）と累進の状態を戻しました/));
+  // もう一度出し直せなくしてから、ほかの図面を開くと、控えは消えたと知らせる（これまでと同じ）
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...a) {
+      if (this.name === 'recent-data') throw new DOMException('読み出しの失敗', 'UnknownError');
+      return get.apply(this, a);
+    };
+    window.__restoreGet = () => { IDBObjectStore.prototype.get = get; };
+  });
+  await page.setInputFiles('#file', broken);
+  await page.waitForFunction(() => !document.getElementById('welcome').classList.contains('hidden'), null, { timeout: 30000 }).catch(() => {});
+  await idle();
+  await page.evaluate(() => window.__restoreGet());
+  // そのあと普通に開ける
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  check('G3 そのあとほかの図面を普通に開ける', await page.evaluate(() => !!window.__jww.scene && !window.__jww.released && !window.__jww.kept));
+  check('G3 ほかの図面を開いたときは、前の図面の記録が消えたことを知らせる（これまでと同じ）', await hintHas(/前の図面の計測の記録（1 件）は消えました/));
+}
+
+// 段階の記録は新しい 160 件だけを残すので、G改の段階はここで読んでおく（あとの L1 で確かめる）
+const logAfterG = await page.evaluate(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').map((e) => e.s));
+
+// ---------- G4. 小さい図面どうし（既定の大きさの区切り未満）では手放さない ----------
+await setDev(null);
+{
+  await page.waitForTimeout(600);
+  await page.evaluate(() => {
+    const r = window.__jww.renderer;
+    window.__cleared = 0;
+    const clear = Object.getPrototypeOf(r).clearScene.bind(r);
+    r.clearScene = () => { window.__cleared++; return clear(); };
+  });
+  await page.setInputFiles('#file', broken);
+  await hintHas(/読み込めませんでした/);
+  await idle();
+  const g = await page.evaluate(() => ({ cleared: window.__cleared, scene: !!window.__jww.scene, title: document.getElementById('title').textContent }));
+  check('G4 小さい図面どうしでは手放さず、開けなければ前の図面がそのまま残る（これまでと同じ）', g.cleared === 0 && g.scene && g.title === 'a-ruishin.jww', g);
+}
+
+// ---------- G5. 手放したあと、続けてほかの図面を開いたら、そちらが開く（前の図面に戻らない） ----------
+await setDev({ releaseMinBytes: 0 });
+{
+  await page.setInputFiles('#file', broken);
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.waitForTimeout(1500);
+  const g = await page.evaluate(() => ({
+    title: document.getElementById('title').textContent, released: window.__jww.released, scene: !!window.__jww.scene,
+    hint: document.getElementById('hint').textContent,
+  }));
+  check('G5 開いている途中で次の図面を開くと、次の図面が開き、前の図面に戻らない', g.title === 'b-synth.jww' && g.scene && g.released === null && !/前の図面に戻しました/.test(g.hint ?? ''), g);
+}
+await setDev(null);
+
+// ================= エ：線種と破線の位置を詰めて持つ =================
+
+// ---------- E1. 詰めて持っても、GPU のコンテキストを取り上げられて作り直したあと、画素まで同じに描く ----------
+{
+  // 破線と点線の線分を含む図面を描画側へ直接渡す（模様が出るよう拡大して）
+  const r = await page.evaluate(async () => {
+    const a = window.__jww;
+    const rd = a.renderer;
+    const gl = rd.gl;
+    const dashes = new Uint32Array(128);
+    dashes[2 * 2] = 0x99999999; dashes[2 * 2 + 1] = 4 | (1 << 8);
+    dashes[9 * 2] = 0x22222222; dashes[9 * 2 + 1] = 4 | (1 << 8);
+    const lines = [];
+    const style = [];
+    const dist = [];
+    let sum = 0;
+    // 補助線の円（細かく折る）、点線の横線、実線の縦線
+    for (let i = 0; i < 360; i++) {
+      const t0 = (i / 360) * Math.PI * 2, t1 = ((i + 1) / 360) * Math.PI * 2;
+      const x0 = 30 * Math.cos(t0), y0 = 30 * Math.sin(t0), x1 = 30 * Math.cos(t1), y1 = 30 * Math.sin(t1);
+      lines.push(x0, y0, x1, y1); style.push(9); dist.push(sum); sum += Math.hypot(x1 - x0, y1 - y0);
+    }
+    lines.push(-40, 5, 40, 5); style.push(2); dist.push(0);
+    lines.push(0, -40, 0, 40); style.push(0); dist.push(0);
+    const n = style.length;
+    const make = () => ({
+      linePos: new Float32Array(lines), lineColor: new Uint16Array(n), lineLayer: new Uint8Array(n),
+      lineStyle: new Uint8Array(style), lineDist: new Float32Array(dist), dashes,
+      triPos: new Float32Array(0), triColor: new Uint16Array(0), triLayer: new Uint8Array(0),
+    });
+    rd.setPalette(new Uint8Array([255, 255, 255, 255]));
+    rd.setLayerVisibility(new Uint8Array(256).fill(1));
+    rd.setBackground([0, 0, 0]);
+    const view = { cx: 0, cy: 0, zoom: 8 * a.dpr };
+    const shot = () => {
+      rd.draw(view, a.dpr);
+      const px = new Uint8Array(rd.canvas.width * rd.canvas.height * 4);
+      gl.readPixels(0, 0, rd.canvas.width, rd.canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const diff = (p, q) => { let d = 0; for (let i = 0; i < p.length; i += 4) if (p[i] !== q[i]) d++; return d; };
+    // 詰めない（これまでの持ち方）
+    localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ compactStyle: false }));
+    const plain = make();
+    rd.setScene(plain);
+    const before = shot();
+    const plainKept = plain.lineStyle.length === n;
+    // 詰める
+    localStorage.removeItem('jww-viewer:dev-stage5');
+    const sc = make();
+    rd.setScene(sc);
+    const compacted = shot();
+    const emptied = sc.lineStyle.length === 0 && sc.lineDist.length === 0;
+    // コンテキストを取り上げて作り直す
+    const ext = gl.getExtension('WEBGL_lose_context');
+    ext.loseContext();
+    await new Promise((res) => setTimeout(res, 300));
+    ext.restoreContext();
+    await new Promise((res) => setTimeout(res, 800));
+    const after = shot();
+    let lit = 0;
+    for (let i = 0; i < before.length; i += 4) if (before[i] > 128) lit++;
+    return { n, plainKept, emptied, lit, 詰めたとき: diff(before, compacted), 作り直したあと: diff(before, after), lost: rd.isLost };
+  });
+  check('E1 詰めると線種と破線の位置の元の配列を手放す（詰めない設定では持ったまま）', r.emptied && r.plainKept, r);
+  check('E1 詰めても描画は画素まで同じ', r.詰めたとき === 0 && r.lit > 0, r);
+  check('E1 GPU のコンテキストを作り直したあとも、詰める前と画素まで同じ（破線・補助線の円・実線）', r.作り直したあと === 0 && !r.lost, r);
+  // 図面を描き直しておく
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+}
+
+// ================= ウ：図形ごとの属性の表を詰めて持つ =================
+
+// ---------- U1. 切り替えで従来の形に戻せる。どちらの形でも、表の値・属性の表示・全体の範囲・累進の列が同じ ----------
+{
+  const snapshot = () => page.evaluate(async () => {
+    const a = window.__jww;
+    const sc = a.scene;
+    const E = window.__jwwEnt;
+    const x = E.expandEntities(sc);
+    const cols = {};
+    for (const [k, v] of Object.entries(x)) cols[k] = ArrayBuffer.isView(v) ? Array.from(v) : v;
+    // 属性パネルの文（図形を 1 つずつ選ぶ。多ければ飛び飛びに 400 個）
+    document.getElementById('btn-tool-inspect').click();
+    const panel = [];
+    const step = Math.max(1, Math.floor(sc.entities.count / 400));
+    for (let i = 0; i < sc.entities.count; i += step) {
+      a.select(i);
+      panel.push(document.getElementById('inspect-panel').innerText);
+    }
+    a.select(-1);
+    return {
+      full: !!sc.entities.lineStart && !!sc.entities.text,
+      compact: !!sc.entities.textKey && !sc.entities.lineStart,
+      table: JSON.stringify(cols),
+      panel: JSON.stringify(panel),
+      fit: JSON.stringify(sc.fitBounds),
+      chains: (() => { a.setRuishinOn(true); const c = JSON.stringify(a.chains); a.setRuishinOn(false); return c; })(),
+      count: sc.entities.count,
+    };
+  });
+  // b-synth は図形が多い図面、a-ruishin は累進の列ができる図面
+  const both = async () => {
+    await page.setInputFiles('#file', fileB);
+    await opened('b-synth.jww');
+    const b = await snapshot();
+    await page.setInputFiles('#file', fileA);
+    await opened('a-ruishin.jww');
+    const a = await snapshot();
+    return { ...b, chains: b.chains + a.chains, panel: b.panel + a.panel, table: b.table + a.table, fit: b.fit + a.fit, aChains: a.chains };
+  };
+  await setDev({ compactTable: false });
+  const full = await both();
+  await setDev(null);
+  const compact = await both();
+  check('U1 切り替えで従来の形（全部の欄を図形の数だけ持つ）に戻せ、ふだんは詰めた形になる', full.full && !full.compact && compact.compact && !compact.full,
+    { full: full.full, compact: compact.compact });
+  check('U1 どちらの形でも、全部の図形・全部の欄の値が同じ', full.table === compact.table && full.count > 1000, { count: full.count });
+  check('U1 どちらの形でも、属性パネルの表示・全体の範囲・累進の列が同じ',
+    full.panel === compact.panel && full.fit === compact.fit && full.chains === compact.chains && full.panel.length > 1000 && full.aChains.length > 10,
+    { panel: full.panel === compact.panel, fit: full.fit === compact.fit, chains: full.chains === compact.chains });
+}
+
+// ================= 確かめ用ビルドの追加：処理の段階の記録・図面情報の 5 行・K の GPU 精度検査 =================
+{
+  // ここまでの G改の検査で、前の図面を手放す・戻す・戻せない、の段階も記録されている
+  const before = logAfterG;
+  check('L1 前の図面を手放す・前の図面へ戻す（読んだ・戻した・戻せず）の段階も記録される',
+    ['release', 'release-ok', 'restore', 'restore-read', 'restore-ok', 'restore-fail', 'launch'].every((x) => before.includes(x)), { seq: before.slice(-60).join(' ') });
+  await page.evaluate(() => localStorage.removeItem('jww-viewer:stage-log'));
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  // 開き終わり（文字まで描き終えた印）は少し遅れて記録する
+  await page.waitForFunction(() => (localStorage.getItem('jww-viewer:stage-log') ?? '').split('"shown"').length >= 3, null, { timeout: 15000 }).catch(() => {});
+  await page.setInputFiles('#file', broken);
+  await hintHas(/読み込めませんでした/);
+  await idle();
+  const log = await page.evaluate(() => localStorage.getItem('jww-viewer:stage-log') ?? '');
+  const list = JSON.parse(log || '[]');
+  const seq = list.map((e) => e.s);
+  // 1 回の読み込みの段階が、この順に並んでいるか
+  const inOrder = (from, names) => {
+    let i = from;
+    for (const n of names) {
+      i = seq.indexOf(n, i);
+      if (i < 0) return -1;
+      i++;
+    }
+    return i;
+  };
+  const steps = ['open', 'pending', 'pending-ok', 'parse', 'parse-ok', 'gpu', 'gpu-ok', 'draw1', 'shown'];
+  const first = inOrder(0, steps);
+  const second = first < 0 ? -1 : inOrder(first, steps);
+  check('L1 図面を開くと、開く・仮保存・解析・GPU へ送る・最初の描画・開き終わりの段階が順に記録される', first > 0 && second > 0, { seq: seq.join(' ') });
+  check('L1 正式保存の始めと終わりも記録される', seq.filter((x) => x === 'commit-ok').length >= 2 && seq.includes('commit'), { seq: seq.join(' ') });
+  check('L1 開けなかった図面は、解析できずと記録される', seq.lastIndexOf('parse-fail') > seq.lastIndexOf('open'), { seq: seq.join(' ') });
+  const parsed = list.find((e) => e.s === 'parse-ok');
+  check('L1 解析の終わりには図形の数（千）と描画用線分（千本）を記録する', parsed && parsed.a > 0 && parsed.b > 0, { parsed });
+  check('L1 記録には図面の名前・中身を入れない（数と段階だけ）',
+    !/ruishin|synth|broken|\.jww/i.test(log) && list.every((e) => Object.keys(e).every((k) => ['n', 'l', 't', 's', 'a', 'b', 'f'].includes(k))), { sample: log.slice(0, 200) });
+
+  // 図面情報の 5 行
+  await page.click('#btn-info');
+  await page.waitForTimeout(200);
+  const kv = await page.$$eval('#info-body dl.kv dt', (dts) => Object.fromEntries(dts.map((dt) => [dt.textContent, dt.nextElementSibling?.textContent ?? ''])));
+  const kb = `${Math.round(bytesA.length / 1024)} KB`;
+  check('I1 図面情報に、ファイル容量・部品の配置数・展開後の図形数・描画用線分数・未表示図形数が出る',
+    kv['ファイル容量'] === kb && /^\d[\d,]* 個（部品の中の配置も含む）$/.test(kv['部品の配置数']) && /^\d[\d,]* 個$/.test(kv['展開後の図形数'])
+    && /^\d[\d,]* 本（上限 3,000,000 本）$/.test(kv['描画用線分数']) && kv['未表示図形数'] === 'なし', { kv, kb });
+  const counts = await page.evaluate(() => ({ ents: window.__jww.scene.entities.count, segs: window.__jww.scene.linePos.length / 4 }));
+  check('I1 展開後の図形数・描画用線分数は、読み込んだデータの数と同じ',
+    kv['展開後の図形数'] === `${counts.ents.toLocaleString()} 個` && kv['描画用線分数'].startsWith(`${counts.segs.toLocaleString()} 本`), { kv, counts });
+  check('I1 確かめ用の欄は、ふだんの版では出ない', !(await page.$('#btn-check-k')));
+  await page.click('#btn-info-close');
+
+  // 確かめ用の欄（?check）：段階の記録のコピーと、K の GPU 精度検査
+  await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
+  await opened('a-ruishin.jww');
+  await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }; });
+  await page.click('#btn-info');
+  await page.click('#btn-check-stage');
+  await page.click('#btn-check-k');
+  await page.waitForFunction(() => window.__copied.length >= 2, null, { timeout: 30000 }).catch(() => {});
+  const copied = await page.evaluate(() => window.__copied);
+  const result = await page.textContent('#check-result');
+  check('K1 強制終了の記録を 1 回押すだけでコピーでき、起動と段階が入っていて名前は入らない',
+    /処理の段階の記録/.test(copied[0] ?? '') && /launch 起動/.test(copied[0]) && /parse-ok 解析 終わり/.test(copied[0]) && !/ruishin|synth/.test(copied[0]), { head: (copied[0] ?? '').slice(0, 300) });
+  check('K1 GPU の精度検査を 1 回押すだけで調べてコピーでき、提案は全部の場合で今と同等以上',
+    /K GPU 精度検査/.test(copied[1] ?? '') && /すべて OK/.test(result ?? '') && (copied[1].match(/\] 曲線/g) ?? []).length === 6, { result, head: (copied[1] ?? '').slice(0, 400) });
+  const drawn = await page.evaluate(() => !!window.__jww.scene && !window.__jww.renderer.isLost);
+  check('K1 検査のあとも、図面の表示はそのまま（別の描画の場で計算する）', drawn);
+  await page.click('#btn-info-close');
+}
+
+// ---------- 最後：設定は消えていない ----------
+{
+  const after = await page.evaluate(() => [localStorage.getItem('jww-viewer:display'), localStorage.getItem('jww-viewer:measure')]);
+  check('端末ごとの設定（背景・計測の好み）は最後まで消えない', JSON.stringify(after) === JSON.stringify(settingsBefore), { after });
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(JSON.stringify({ results, errors: errors.filter((e) => !/読み込めませんでした|Failed to load resource/.test(e)), 失敗: failed.length }, null, 2));
+await browser.close();
+await srv.close();
+process.exit(failed.length ? 1 : 0);

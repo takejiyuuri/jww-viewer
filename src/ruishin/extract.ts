@@ -4,6 +4,7 @@
 //    数字が線の長さ（実寸）と合うものだけを寸法とみなす（たまたま線の近くにある数字を拾わないように）
 import { KIND, type Scene, type SceneText } from '../render/geometry.ts';
 import { plainText } from '../render/textlayer.ts';
+import { RangeWalker, entLines, entText } from '../render/entities.ts';
 import { buildChains, markBroken, parseDimValue, type Chain, type DimInput } from './ordinate.ts';
 
 /** 文字の中ほど（始点は左下なので、進む向きに幅の半分、上に高さの半分） */
@@ -20,10 +21,11 @@ const PARALLEL_TOL = 0.002;
 function dimEntities(scene: Scene): DimInput[] {
   const { entities: e, linePos: pos, texts } = scene;
   const out: DimInput[] = [];
+  const w = new RangeWalker(scene);
   for (let i = 0; i < e.count; i++) {
-    if (e.kind[i] !== KIND.dim || e.lineCount[i] < 1) continue;
-    const s = e.lineStart[i];
-    const ti = e.text[i];
+    if (e.kind[i] !== KIND.dim || w.at(i).count < 1) continue;
+    const s = w.start;
+    const ti = entText(e, i);
     const t = ti >= 0 ? texts[ti] : undefined;
     const c = t ? textCenter(t) : undefined;
     out.push({
@@ -69,12 +71,14 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
 
   // 線分を、向きと位置でおおまかに引けるようにしておく
   const CELL = 2;
+  /** 線の図形の番号と、その線分の番号を 2 つずつ並べる */
   const buckets = new Map<string, number[]>();
   const keyOf = (th: number, off: number): string => `${Math.round(th / PARALLEL_TOL)}:${Math.floor(off / CELL)}`;
+  const w = new RangeWalker(scene);
   for (let i = 0; i < e.count; i++) {
-    if (e.kind[i] !== KIND.line || e.lineCount[i] !== 1) continue;
+    if (e.kind[i] !== KIND.line || w.at(i).count !== 1) continue;
     if (vis.entity && !vis.entity(i)) continue;
-    const s = e.lineStart[i];
+    const s = w.start;
     const x1 = pos[s * 4], y1 = pos[s * 4 + 1], x2 = pos[s * 4 + 2], y2 = pos[s * 4 + 3];
     let th = Math.atan2(y2 - y1, x2 - x1);
     if (th < 0) th += Math.PI;
@@ -83,7 +87,7 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
     const k = keyOf(th, off);
     let list = buckets.get(k);
     if (!list) buckets.set(k, (list = []));
-    list.push(i);
+    list.push(i, s);
   }
 
   // 文字ごとに、平行で、文字のすぐ下（または上）にあり、長さが数字と合う線を探す
@@ -98,8 +102,8 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
       for (let c = Math.floor((off - reach) / CELL); c <= Math.floor((off + reach) / CELL); c++) {
         const list = buckets.get(`${thKey + dk}:${c}`);
         if (!list) continue;
-        for (const i of list) {
-          const s = e.lineStart[i];
+        for (let q = 0; q < list.length; q += 2) {
+          const i = list[q], s = list[q + 1];
           const x1 = pos[s * 4], y1 = pos[s * 4 + 1], x2 = pos[s * 4 + 2], y2 = pos[s * 4 + 3];
           const lo = x1 * nx + y1 * ny;
           const gap = Math.abs(off - lo);
@@ -130,7 +134,7 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
   }
   const out: DimInput[] = [];
   for (const [ti, { line: i }] of byText) {
-    const s = e.lineStart[i];
+    const s = entLines(scene, i)[0];
     const t = texts[ti];
     const [tx, ty] = textCenter(t);
     out.push({

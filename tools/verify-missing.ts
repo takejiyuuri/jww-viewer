@@ -12,6 +12,7 @@ import { extractChains } from '../src/ruishin/extract.ts';
 import { ordinates, defaultOrigin } from '../src/ruishin/ordinate.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { entLineCount } from '../src/render/entities.ts';
 
 let failures = 0;
 const check = (msg: string, ok: boolean, info?: unknown): void => {
@@ -87,9 +88,9 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
   for (let i = 0; i < 3; i++) entities.push({ ref: 2, at: [0, 500 + i * 10] });
   const { scene, warnings } = await load(makeJww({ entities, defs: [{ no: 2, entities: [{ line: [0, 0, 5, 0] }] }] }), 'cap-lines.jww');
   // 答えは、描画データそのもの（どの円・寸法に線分が 1 本も無いか）から数えたものと同じ
-  const noLine = kindCount(scene, [KIND.circle], (i) => scene.entities.lineCount[i] === 0);
-  const someLine = kindCount(scene, [KIND.circle], (i) => scene.entities.lineCount[i] > 0 && scene.entities.lineCount[i] < per);
-  const dimNoLine = kindCount(scene, [KIND.dim], (i) => scene.entities.lineCount[i] === 0);
+  const noLine = kindCount(scene, [KIND.circle], (i) => entLineCount(scene, i) === 0);
+  const someLine = kindCount(scene, [KIND.circle], (i) => entLineCount(scene, i) > 0 && entLineCount(scene, i) < per);
+  const dimNoLine = kindCount(scene, [KIND.dim], (i) => entLineCount(scene, i) === 0);
   check('線分の上限：円の線分の数は上限の値と円の分け方のまま（描画データを変えていない）',
     per === 720 && scene.linePos.length / 4 === cap && noLine === circles - full - cut && someLine === cut,
     { per, segments: scene.linePos.length / 4, noLine, someLine });

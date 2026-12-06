@@ -9,6 +9,7 @@ import { parseJww } from '../src/jww/parser.ts';
 import { buildScene } from '../src/render/geometry.ts';
 import type { Scene } from '../src/render/geometry.ts';
 import { listSamples } from './samples.mjs';
+import { expandEntities } from '../src/render/entities.ts';
 
 /** FNV-1a（32 ビット）をバイト列に掛け続ける */
 class Fnv {
@@ -56,7 +57,8 @@ export function sceneDigest(scene: Scene, warnings: string[]): string {
     scene.scales, scene.colors, scene.colorGroup, scene.layerCounts, scene.curves,
   ];
   for (const a of arrays) f.view(a);
-  const e = scene.entities;
+  // 表の形（詰めた形・従来の形）によらず、従来の形に広げた値で数える
+  const e = expandEntities(scene);
   f.num(e.count);
   for (const a of [
     e.kind, e.layer, e.pen, e.style, e.color, e.block, e.lineStart, e.lineCount, e.triStart, e.triCount,

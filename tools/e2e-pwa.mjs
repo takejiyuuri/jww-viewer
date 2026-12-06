@@ -181,12 +181,14 @@ const stored = await page.evaluate(async () => {
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
-  const rec = await new Promise((res, rej) => {
-    const tx = db.transaction('last', 'readonly');
-    const q = tx.objectStore('last').get('file');
+  // 1.4.1 からは、直近の図面は名前と鍵だけ（'ref'）を置き、中身は最近の一覧の側にある。1.4 までは中身ごと（'file'）
+  const get = (store, key) => new Promise((res, rej) => {
+    const q = db.transaction(store, 'readonly').objectStore(store).get(key);
     q.onsuccess = () => res(q.result);
     q.onerror = () => rej(q.error);
   });
+  const ref = await get('last', 'ref');
+  const rec = ref ? { name: ref.name, buffer: await get('recent-data', ref.key) } : await get('last', 'file');
   db.close();
   return rec ? { name: rec.name, bytes: rec.buffer?.byteLength ?? 0 } : null;
 });
@@ -281,12 +283,13 @@ if (offlineLoaded) {
           r.onerror = () => rej(r.error);
           r.onblocked = () => rej(new Error('blocked'));
         });
-        const rec = await new Promise((res, rej) => {
-          const tx = db.transaction('last', 'readonly');
-          const q = tx.objectStore('last').get('file');
+        const get = (store, key) => new Promise((res, rej) => {
+          const q = db.transaction(store, 'readonly').objectStore(store).get(key);
           q.onsuccess = () => res(q.result);
           q.onerror = () => rej(q.error);
         });
+        const ref = await get('last', 'ref');
+        const rec = ref ? { name: ref.name, buffer: await get('recent-data', ref.key) } : await get('last', 'file');
         db.close();
         idb = rec ? { name: rec.name, bytes: rec.buffer?.byteLength ?? 0 } : 'empty';
       } catch (e) {

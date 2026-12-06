@@ -15,6 +15,7 @@ import { alignment, ap202ToSxf } from '../src/sxf/ap202.ts';
 import type { SxfDocument, SxfFeature } from '../src/sxf/types.ts';
 import { basicSfc, sjis } from './sxf-synth.mjs';
 import { writeP21 } from './sxf-p21.ts';
+import { expandEntities } from '../src/render/entities.ts';
 
 let failures = 0;
 const check = (msg: string, ok: boolean, info?: unknown): void => {
@@ -60,7 +61,7 @@ check('SFC は開ける形式', unsupportedReason('sfc') === null);
 {
   const bytes = basicSfc();
   const { scene, info } = await loadDrawing(buf(bytes), 'basic.sfc');
-  const e = scene.entities;
+  const e = expandEntities(scene);
   check('形式', info.format === 'sfc' && info.layerMode === 'flat' && info.formatLabel.includes('SFC'), [info.format, info.layerMode]);
   check('警告がない', info.warnings.length === 0, info.warnings);
   check('用紙は A3 横（420 × 297）', info.paperLabel === 'A3 横' && scene.paper?.maxX === 420 && scene.paper?.maxY === 297, [info.paperLabel, scene.paper]);
@@ -229,7 +230,7 @@ function digest(scene: Scene): string {
   const bytes = (b: Uint8Array): void => { for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 0x01000193); } };
   const view = (v: ArrayBufferView): void => bytes(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
   const str = (x: string): void => bytes(new TextEncoder().encode(`${x}\0`));
-  const e = scene.entities;
+  const e = expandEntities(scene);
   for (const v of [
     scene.linePos, scene.lineColor, scene.lineLayer, scene.lineSnap, scene.lineEntity, scene.lineStyle, scene.lineDist,
     scene.dashes, scene.dotPos, scene.triPos, scene.triColor, scene.triLayer, scene.triEntity, scene.snapPoint,
@@ -270,7 +271,7 @@ check('寄せの名前', alignment('baseline left') === 1 && alignment('centre c
     fromSfc.scene.entities.count, scene.entities.count, fromSfc.scene.texts.length, scene.texts.length]);
   if (a !== b) {
     // 違うところを探す手がかり
-    const e1 = fromSfc.scene.entities, e2 = scene.entities;
+    const e1 = expandEntities(fromSfc.scene), e2 = expandEntities(scene);
     for (let i = 0; i < Math.min(e1.count, e2.count); i++) {
       if (e1.kind[i] !== e2.kind[i] || e1.lineCount[i] !== e2.lineCount[i] || e1.color[i] !== e2.color[i] || e1.layer[i] !== e2.layer[i]
         || e1.size[i] !== e2.size[i] || e1.style[i] !== e2.style[i] || e1.group[i] !== e2.group[i] || e1.block[i] !== e2.block[i]) {
@@ -302,7 +303,7 @@ check('寄せの名前', alignment('baseline left') === 1 && alignment('centre c
   ].join('\n');
   const t0 = performance.now();
   const { scene, info } = await loadDrawing(buf(new TextEncoder().encode(`${head}${body}\nENDSEC;\nEND-ISO-10303-21;\n`)), 'b.p21');
-  const e = scene.entities;
+  const e = expandEntities(scene);
   const sp = ofKind(scene, KIND.spline);
   check('P21 の B スプライン（直線は長さ 10、有理の 2 次は (0,5) から）', sp.length >= 2 && near(e.size[sp[0]], 10, 1e-6)
     && near(scene.linePos[e.lineStart[sp[1]] * 4], 0, 1e-6) && near(scene.linePos[e.lineStart[sp[1]] * 4 + 1], 5, 1e-6),

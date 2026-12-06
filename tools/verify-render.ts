@@ -6,6 +6,7 @@ import { buildPalette, luminance } from '../src/render/theme.ts';
 import { plainText, specialRuns } from '../src/render/textlayer.ts';
 import { emptyEntities } from '../src/jww/types.ts';
 import type { JwwCommon, JwwDocument, JwwEntities, JwwHeader, JwwLineType, JwwSolid } from '../src/jww/types.ts';
+import { expandEntities } from '../src/render/entities.ts';
 
 let failures = 0;
 const fail = (msg: string, info?: unknown): void => {
@@ -76,7 +77,7 @@ function doc(fill: (e: JwwEntities) => void, drawPointRadius = false): JwwDocume
     });
     e.lines.push({ ...common(2, 2), x1: 0, y1: 0, x2: 30, y2: 0 });
   }));
-  const ent = scene.entities;
+  const ent = expandEntities(scene);
   // 図形は線、円弧の順に出る
   const arc = 1;
   const ls = ent.lineStart[arc], lc = ent.lineCount[arc];
@@ -103,7 +104,7 @@ function doc(fill: (e: JwwEntities) => void, drawPointRadius = false): JwwDocume
       ...common(5, 9), cx: 0, cy: 0, radius: 3, startAngle: 0, arcAngle: 0, tilt: 0, flatness: 1, isCircle: true,
     });
   }));
-  const ent = scene.entities;
+  const ent = expandEntities(scene);
   const g0 = scene.groups[scene.colorGroup[ent.color[0]]];
   const g1 = scene.groups[scene.colorGroup[ent.color[1]]];
   const g2 = scene.groups[scene.colorGroup[ent.color[2]]];

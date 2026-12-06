@@ -243,7 +243,7 @@ function emitText(b: Builder, m: JwwText, t: Xform, inherit: number | null, bloc
   // 文字の penStyle は線種ではなく基点位置なので、線種としては持たない
   const e = b.begin(KIND.text, m.penColor, 0, layer, color, block);
   const index = textItem(b, m, t, color, layer, e);
-  b.entText.set(e, index);
+  b.setText(e, index);
   b.end(m.sizeY * (Math.hypot(t.c, t.d) || 1));
 }
 
@@ -276,8 +276,8 @@ function emitDim(b: Builder, d: JwwDim, t: Xform, inherit: number | null, block:
   const textColor = b.palette.entry(d.text.penColor);
   const textEnt = b.begin(KIND.dimText, d.text.penColor, 0, textLayer, textColor, block, -1, group);
   const index = textItem(b, d.text, t, textColor, textLayer, textEnt);
-  b.entText.set(textEnt, index);
-  for (const m of members) b.entText.set(m, index);
+  b.setText(textEnt, index);
+  for (const m of members) b.setText(m, index);
   b.end(len);
 }
 
@@ -308,6 +308,7 @@ function emitEntities(
   // 上限に達したら、それ以上は展開しない（同じ部品を何重にも配置した入れ子で、時間とメモリを使い果たさないように）
   if (b.truncated) { b.lose(); return; }
   if (++b.expanded > MAX_EXPANSIONS) { b.cut('expansions'); b.lose(); return; }
+  if (depth > 0) b.placed++;
   const top = depth === 0;
   each(b, top, 'line', e.lines, (l) => emitLine(b, l, t, inherit, block));
   each(b, top, 'arc', e.arcs, (a) => emitArc(b, a, t, inherit, block));

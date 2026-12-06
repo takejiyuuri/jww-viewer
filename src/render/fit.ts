@@ -29,15 +29,43 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
 
   // 1 回目：数を数えて、配列を一度に確保する（大きな図面でも余計なメモリを使わないように）
   let nPts = 0, nSegs = 0, nMarks = 0;
+  // 線分・塗りの範囲。詰めた表では範囲の欄が無いので、線分・三角形ごとの図形の番号（図形の順に並ぶ）を
+  // 図形の順に読み進めて求める（二分探索をくり返さない。隠した図形でも読み進める）
+  const LS = e.lineStart, LC = e.lineCount, TS = e.triStart, TC = e.triCount;
+  const le = scene.lineEntity, te = scene.triEntity;
+  const nl = le.length, nt = te.length;
+  // 文字の番号も、詰めた表では文字のある図形だけの表（図形の順）を読み進める
+  const TX = e.text, tk = e.textKey ?? new Uint32Array(0), tv = e.textVal ?? new Int32Array(0);
+  const nk = tk.length;
+  let pl = 0, pt_ = 0, pk = 0, ls = 0, lc = 0, ts = 0, tc = 0, tx = -1;
+  const range = (i: number): void => {
+    if (LS && LC) { ls = LS[i]; lc = LC[i]; } else {
+      while (pl < nl && le[pl] < i) pl++;
+      ls = pl;
+      while (pl < nl && le[pl] === i) pl++;
+      lc = pl - ls;
+    }
+    if (TS && TC) { ts = TS[i]; tc = TC[i]; } else {
+      while (pt_ < nt && te[pt_] < i) pt_++;
+      ts = pt_;
+      while (pt_ < nt && te[pt_] === i) pt_++;
+      tc = pt_ - ts;
+    }
+    if (TX) tx = TX[i]; else {
+      while (pk < nk && tk[pk] < i) pk++;
+      tx = pk < nk && tk[pk] === i ? tv[pk] : -1;
+    }
+  };
   for (let i = 0; i < e.count; i++) {
+    range(i);
     if (!visible(e.color[i], e.layer[i])) continue;
     show[i] = 1;
     const kind = e.kind[i];
-    nSegs += e.lineCount[i];
-    if ((kind === KIND.text || kind === KIND.dimText) && e.text[i] >= 0) { nPts += 4; nMarks += 4; }
-    else if (e.triCount[i] > 0) { nPts += 4; nMarks += 4; }
-    else if (e.lineCount[i] === 1) nPts += 2;
-    else if (e.lineCount[i] > 1) nPts += 5;
+    nSegs += lc;
+    if ((kind === KIND.text || kind === KIND.dimText) && tx >= 0) { nPts += 4; nMarks += 4; }
+    else if (tc > 0) { nPts += 4; nMarks += 4; }
+    else if (lc === 1) nPts += 2;
+    else if (lc > 1) nPts += 5;
   }
   const sp = scene.snapPoint;
   for (let i = 0; i < sp.length / 2; i++) {
@@ -60,11 +88,14 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
     pt(x, y);
   };
 
+  pl = 0;
+  pt_ = 0;
+  pk = 0;
   for (let i = 0; i < e.count; i++) {
+    range(i);
     if (!show[i]) continue;
     const kind = e.kind[i];
-    const ls = e.lineStart[i];
-    const lc = e.lineCount[i];
+    const ti = kind === KIND.text || kind === KIND.dimText ? tx : -1;
     for (let j = ls; j < ls + lc; j++) {
       segEnt[is / 4] = i;
       segs[is++] = lp[j * 4];
@@ -72,18 +103,18 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
       segs[is++] = lp[j * 4 + 2];
       segs[is++] = lp[j * 4 + 3];
     }
-    if ((kind === KIND.text || kind === KIND.dimText) && e.text[i] >= 0) {
-      const t = scene.texts[e.text[i]];
+    if (ti >= 0) {
+      const t = scene.texts[ti];
       const a = (t.angle * Math.PI) / 180;
       const ux = Math.cos(a), uy = Math.sin(a);
       mark(t.x, t.y, i);
       mark(t.x + ux * t.width, t.y + uy * t.width, i);
       mark(t.x + ux * t.width - uy * t.height, t.y + uy * t.width + ux * t.height, i);
       mark(t.x - uy * t.height, t.y + ux * t.height, i);
-    } else if (e.triCount[i] > 0) {
+    } else if (tc > 0) {
       // 塗りは三角形の頂点を囲む四隅で代表させる
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (let t = e.triStart[i]; t < e.triStart[i] + e.triCount[i]; t++) {
+      for (let t = ts; t < ts + tc; t++) {
         for (let v = 0; v < 3; v++) {
           const x = tp[t * 6 + v * 2], y = tp[t * 6 + v * 2 + 1];
           if (x < x0) x0 = x;

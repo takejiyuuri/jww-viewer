@@ -523,11 +523,12 @@ await recentHas(1);
     const st = await import('/src/storage.ts');
     await st.saveRecent('q0.jww', new Uint8Array([9, 9, 9]).buffer);
     await window.__jww.refreshRecent();
-    // 次の図面の中身を書くとき、一度だけ容量不足にする
+    // 次の図面の中身を書くとき、2 回だけ容量不足にする（1 回目は解析の前の仮置き、2 回目は開けたあとの保存）。
+    // 仮置きで足りなかったときは、開けるかどうか分からない図面のために一覧を外さず、開けたあとで外して保存し直す
     const put = IDBObjectStore.prototype.put;
     let n = 0;
     IDBObjectStore.prototype.put = function (...a) {
-      if (this.name === 'recent-data' && n++ === 0) throw new DOMException('容量不足', 'QuotaExceededError');
+      if (this.name === 'recent-data' && n++ < 2) throw new DOMException('容量不足', 'QuotaExceededError');
       return put.apply(this, a);
     };
     window.__restorePut = () => { IDBObjectStore.prototype.put = put; };
@@ -628,8 +629,9 @@ await recentHas(1);
     window.__restorePut = () => { IDBObjectStore.prototype.put = put; };
   });
   const listed = await page.evaluate(() => window.__jww.recent.length);
-  await page.setInputFiles('#file', fileA);
-  await opened(nameA);
+  // 一覧にもう入っている図面は、開き直しても中身を書き直さない（書けなくても困らない）ので、まだ入っていない名前で開く
+  await page.setInputFiles('#file', { name: 'quota.jww', mimeType: 'application/octet-stream', buffer: fs.readFileSync(fileA) });
+  await opened('quota.jww');
   await page.waitForFunction(() => /保存できませんでした/.test(document.getElementById('hint').textContent ?? ''), null, { timeout: 10000 })
     .catch(() => {});
   const r = await page.evaluate(async () => {

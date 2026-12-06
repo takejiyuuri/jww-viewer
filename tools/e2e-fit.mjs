@@ -582,7 +582,7 @@ for (const [name, opts] of [
     // 属性パネルに図形の属性を出して背の高いパネルにする
     document.getElementById('btn-tool-inspect').click();
     for (let i = 0; i < a.scene.entities.count; i++) {
-      if (a.layerMask[a.scene.entities.layer[i]] && a.colorVisible[a.scene.entities.color[i]] && a.scene.entities.text[i] >= 0) { a.select(i); break; }
+      if (a.layerMask[a.scene.entities.layer[i]] && a.colorVisible[a.scene.entities.color[i]] && window.__jwwEnt.entText(a.scene.entities, i) >= 0) { a.select(i); break; }
     }
     await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
     const p = document.getElementById('inspect-panel').getBoundingClientRect();

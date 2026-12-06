@@ -1,4 +1,6 @@
 import { DASH_STYLES, type Scene } from './geometry.ts';
+import { stage } from '../stagelog.ts';
+import { stage5 } from '../stage5.ts';
 
 /**
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
@@ -300,6 +302,64 @@ export function joinTangentsRange(
 /** 画面へ渡すときの小分けの大きさ（バイト）。一度に作る一時データと、まとめて送る量をこれ以下にする */
 export const UPLOAD_CHUNK_BYTES = 1 << 20;
 
+/**
+ * エ：線種（1 本 1 バイト）と破線の位置（1 本 4 バイト）を GPU へ送ったあとに持っておく、詰めた形。
+ * GPU が使い直すのは、コンテキストを取り上げられて作り直すときだけなので、そのとき同じ描画になる分だけを持つ。
+ * 線種は同じ値が続く所をまとめ、破線の位置は模様のある線種の線分の分だけ持つ（実線では位置を使わないため）
+ */
+export interface CompactStyle {
+  /** 線分の数 */
+  n: number;
+  /** 同じ線種が続く区間の始まり（線分の番号）と、その線種 */
+  runStart: Uint32Array;
+  runStyle: Uint8Array;
+  /** 模様のある線種の線分の、破線の位置（線分の順） */
+  dist: Float32Array;
+}
+
+/** 線種 s の模様の 1 目の長さ（0 なら実線で、破線の位置を使わない）。シェーダの uDash の読み方と同じ */
+function dashUnit(dashes: Uint32Array, s: number): number {
+  return s < DASH_STYLES ? (dashes[s * 2 + 1] ?? 0) & 255 : 0;
+}
+
+export function compactStyle(style: Uint8Array, dist: Float32Array, dashes: Uint32Array): CompactStyle {
+  const n = style.length;
+  let runs = 0;
+  let patterned = 0;
+  const uses = new Uint8Array(256);
+  for (let s = 0; s < 256; s++) uses[s] = dashUnit(dashes, s) > 0 ? 1 : 0;
+  for (let i = 0; i < n; i++) {
+    if (i === 0 || style[i] !== style[i - 1]) runs++;
+    patterned += uses[style[i]];
+  }
+  const runStart = new Uint32Array(runs);
+  const runStyle = new Uint8Array(runs);
+  const keep = new Float32Array(patterned);
+  let r = 0;
+  let k = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === 0 || style[i] !== style[i - 1]) {
+      runStart[r] = i;
+      runStyle[r++] = style[i];
+    }
+    if (uses[style[i]]) keep[k++] = dist[i];
+  }
+  return { n, runStart, runStyle, dist: keep };
+}
+
+/** 詰めた形から、GPU へ送る線種と破線の位置を作り直す（実線の線分の位置は 0。描画には使わない） */
+export function expandStyle(c: CompactStyle, dashes: Uint32Array): { style: Uint8Array; dist: Float32Array } {
+  const style = new Uint8Array(c.n);
+  const dist = new Float32Array(c.n);
+  for (let r = 0; r < c.runStart.length; r++) {
+    style.fill(c.runStyle[r], c.runStart[r], r + 1 < c.runStart.length ? c.runStart[r + 1] : c.n);
+  }
+  let k = 0;
+  for (let i = 0; i < c.n; i++) if (dashUnit(dashes, style[i]) > 0) dist[i] = c.dist[k++];
+  return { style, dist };
+}
+
+
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type)!;
   gl.shaderSource(sh, src);
@@ -389,6 +449,8 @@ export class Renderer {
   /** レイヤごとの表示（256 ビット）。既定はすべて表示 */
   private layerMask = new Uint32Array(8).fill(0xffffffff);
   private lost = false;
+  /** エ：GPU へ送ったあとに詰めて持っている線種と破線の位置（scene の側は空にしてある） */
+  private compact: { scene: Scene; style: CompactStyle } | null = null;
   /** コンテキストが戻ったときに呼ばれる。再描画のきっかけに使う */
   onRestored: (() => void) | null = null;
 
@@ -411,6 +473,7 @@ export class Renderer {
     // コンテキストが取り上げられる。既定では二度と戻らないので、自前で組み直す。
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      stage('gl-lost');
       this.lost = true;
       this.buffers = [];
       this.lineVao = null;
@@ -422,6 +485,7 @@ export class Renderer {
       this.dotCount = 0;
     });
     canvas.addEventListener('webglcontextrestored', () => {
+      stage('gl-restored');
       this.rebuild();
     });
   }
@@ -460,7 +524,11 @@ export class Renderer {
     this.lost = false;
     this.setupPrograms();
     this.uploadPalette();
-    if (this.scene) this.setScene(this.scene);
+    if (this.scene) {
+      stage('gl-rebuild');
+      this.setScene(this.scene);
+      stage('gl-rebuild-ok');
+    }
     this.onRestored?.();
   }
 
@@ -554,16 +622,38 @@ export class Renderer {
     return buf;
   }
 
-  setScene(scene: Scene): void {
-    this.scene = scene;
-    if (this.isLost) return;
+  /** GPU のバッファと描画の入力を消す（何も描かなくなる） */
+  private dropBuffers(): void {
     const gl = this.gl;
     for (const b of this.buffers) gl.deleteBuffer(b);
     this.buffers = [];
     if (this.lineVao) gl.deleteVertexArray(this.lineVao);
     if (this.triVao) gl.deleteVertexArray(this.triVao);
     if (this.dotVao) gl.deleteVertexArray(this.dotVao);
+    this.lineVao = null;
+    this.triVao = null;
     this.dotVao = null;
+    this.lineCount = 0;
+    this.triCount = 0;
+    this.dotCount = 0;
+  }
+
+  /**
+   * 図面を手放す。GPU のバッファを消し、図面のデータへの参照も持たない（次の図面を解析するあいだ、メモリを空けておくため）。
+   * パレットとレイヤの表示はそのまま残す（同じ図面を出し直したとき、そのまま使えるように）
+   */
+  clearScene(): void {
+    this.scene = null;
+    this.compact = null;
+    if (this.isLost) return;
+    this.dropBuffers();
+  }
+
+  setScene(scene: Scene): void {
+    this.scene = scene;
+    if (this.isLost) return;
+    const gl = this.gl;
+    this.dropBuffers();
 
     // --- 線分（単位クアッドのインスタンス描画） ---
     this.lineCount = scene.linePos.length / 4;
@@ -573,15 +663,29 @@ export class Renderer {
     const corners = new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]);
     const cornerBuf = this.newBuffer(gl.ARRAY_BUFFER, corners);
     const n = this.lineCount;
+    this.dashes = new Uint32Array(DASH_STYLES * 2);
+    if (scene.dashes) this.dashes.set(scene.dashes.subarray(0, this.dashes.length));
+    // 線種を持たないシーン（検証で組み立てたものなど）は実線で描く。前に詰めておいたもの（エ）があれば、それを広げて使う
+    let style = scene.lineStyle ?? new Uint8Array(n);
+    let dist = scene.lineDist ?? new Float32Array(n);
+    if (this.compact && this.compact.scene !== scene) this.compact = null;
+    if (this.compact && style.length !== n) ({ style, dist } = expandStyle(this.compact.style, this.dashes));
     this.lineAttributes(
       cornerBuf, scene.linePos, scene.lineColor, scene.lineLayer,
       // 線分のつながりは、一度に全部作らず、小分けに作りながら送る（joinBuffer）
       null,
-      // 線種を持たないシーン（検証で組み立てたものなど）は実線で描く
-      scene.lineStyle ?? new Uint8Array(n), scene.lineDist ?? new Float32Array(n),
+      style, dist,
     );
-    this.dashes = new Uint32Array(DASH_STYLES * 2);
-    if (scene.dashes) this.dashes.set(scene.dashes.subarray(0, this.dashes.length));
+    // エ：送り終えたら、線種と破線の位置は詰めた形だけを持つ（コンテキストを作り直すときに広げて送り直す）
+    // 線種がこまかく入れ替わる図面などで、詰めても小さくならなければ、そのまま持つ
+    if (!this.compact && n > 0 && style.length === n && dist.length === n && stage5().compactStyle) {
+      const c = compactStyle(style, dist, this.dashes);
+      if (c.runStart.byteLength + c.runStyle.byteLength + c.dist.byteLength < style.byteLength + dist.byteLength) {
+        this.compact = { scene, style: c };
+        scene.lineStyle = new Uint8Array(0);
+        scene.lineDist = new Float32Array(0);
+      }
+    }
 
     // --- 実点の丸（長さ 0 の線分として、線と同じシェーダで描く） ---
     const dots = scene.dotPos ?? new Float32Array(0);

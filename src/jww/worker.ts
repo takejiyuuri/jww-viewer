@@ -1,6 +1,7 @@
 import type { Scene } from '../render/geometry.ts';
 import type { LoadedInfo } from '../formats/info.ts';
 import { loadDrawing } from '../formats/load.ts';
+import { entityTable } from '../render/builder.ts';
 import type { DetectedFormat } from '../formats/detect.ts';
 
 export type { LayerState, LayerInfo, LayerGroupInfo, LoadedInfo } from '../formats/info.ts';
@@ -12,6 +13,8 @@ export interface LoadRequest {
   format?: DetectedFormat | null;
   /** 読み込めたら元のファイルの中身を返してもらう（端末に保存するため。画面側で複製を取らずに済む） */
   keep?: boolean;
+  /** 図形ごとの属性の表を詰めた形で作る（段階 5 ウ。省けば詰める） */
+  compactTable?: boolean;
 }
 
 export type LoadResponse =
@@ -19,7 +22,8 @@ export type LoadResponse =
   | { ok: false; error: string };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
-  const { buffer, name, format, keep } = ev.data;
+  const { buffer, name, format, keep, compactTable } = ev.data;
+  entityTable.compact = compactTable ?? true;
   try {
     const { scene, info } = await loadDrawing(buffer, name, format ?? undefined);
 

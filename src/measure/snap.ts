@@ -1,4 +1,5 @@
 import { CURVE_STRIDE, KIND, SNAP_FLAG, type Scene } from '../render/geometry.ts';
+import { entLines } from '../render/entities.ts';
 
 export type SnapKind = 'endpoint' | 'center' | 'intersection' | 'midpoint' | 'online' | 'free';
 
@@ -286,10 +287,8 @@ function curveRange(scene: Scene, k: number, lines: number): [number, number] {
     count = ranges[k * 2 + 1];
   } else {
     // 範囲の無い古い形は、図形の線分すべて
-    const e = scene.entities;
     const ent = scene.curves[k * CURVE_STRIDE];
-    from = e.lineStart[ent] ?? 0;
-    count = e.lineCount[ent] ?? 0;
+    [from, count] = ent < scene.entities.count ? entLines(scene, ent) : [0, 0];
   }
   return [from, Math.min(lines, from + count)];
 }

@@ -13,6 +13,8 @@ import { SnapIndex } from '../src/measure/snap.ts';
 import { describeEntity, entityShape, pickEntity, textContains } from '../src/ui/inspect.ts';
 import { LayerVisibility } from '../src/ui/layers.ts';
 import { sampleFiles } from './samples.mjs';
+import { entLines } from '../src/render/entities.ts';
+import { expandEntities } from '../src/render/entities.ts';
 
 // 引数がなければ samples/ の .jww すべて
 const files = sampleFiles();
@@ -47,8 +49,7 @@ function segDist(pos: Float32Array, i: number, x: number, y: number): number {
 
 /** 図形の線分のうち、点にいちばん近いものまでの距離 */
 function entityDist(scene: Scene, e: number, x: number, y: number): number {
-  const s = scene.entities.lineStart[e];
-  const n = scene.entities.lineCount[e];
+  const [s, n] = entLines(scene, e);
   let best = Infinity;
   for (let j = s; j < s + n; j++) best = Math.min(best, segDist(scene.linePos, j, x, y));
   return best;
@@ -117,7 +118,7 @@ for (const file of files) {
   const doc = parseJww(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
   const scene = buildScene(doc);
   const info = buildInfo(doc, scene, path.basename(file), 0);
-  const e = scene.entities;
+  const e = expandEntities(scene);
   console.log(`\n${path.basename(file)}  図形 ${e.count.toLocaleString()}  線分 ${(scene.linePos.length / 4).toLocaleString()}`);
   const before = failures;
 

@@ -8,9 +8,17 @@ import { MEASURE_MODES, type MeasureMode } from './measure/measure.ts';
  */
 
 const DB_NAME = 'jww-viewer';
-/** 直近に開いた図面（次に起動したとき出し直す）。KEY の 1 件だけ */
+/**
+ * 直近に開いた図面（次に起動したとき出し直す）と、解析を始める前に仮に置いた図面の記録。
+ * KEY は 1.4 までの形（中身ごと持つ）。1.4.1 からは REF_KEY に名前と鍵だけを置き、中身は最近の一覧の側の 1 つだけにする
+ * （同じ図面を 2 つ持たないので、端末の容量も、保存するときのメモリも半分で済む）
+ */
 const STORE = 'last';
 const KEY = 'file';
+/** 直近に開いた図面を、中身を持たずに指す記録（LastRef）。中身は RECENT_DATA の key */
+const REF_KEY = 'ref';
+/** 解析を始める前に仮に置いた図面の記録（PendingRecord）。中身は RECENT_DATA の key に置き、一覧（RECENT_META）にはまだ出さない */
+const PENDING_KEY = 'pending';
 /** 最近開いた図面の名前・大きさ・日時（一覧を出すたびに中身まで読まないよう、中身とは分けて置く） */
 const RECENT_META = 'recent-meta';
 /** 最近開いた図面の中身。recentKey の鍵で RECENT_META と対にする（名前だけを鍵にしていたころのものは名前が鍵） */
@@ -46,16 +54,50 @@ export interface StoredFile {
   key?: string;
 }
 
+/** 直近に開いた図面を指す記録（中身は最近の一覧の側にある） */
+interface LastRef {
+  name: string;
+  key: string;
+  savedAt: number;
+}
+
+/** 解析を始める前に仮に置いた図面。開けたら正式に一覧へ入れ、開けなければ（落ちたときは次の起動で）消す */
+interface PendingRecord {
+  name: string;
+  key: string;
+  size: number;
+  savedAt: number;
+  /** この仮置きの印。あとから同じ図面を仮置きし直したときに、前のものの後始末で消さないように見分ける */
+  token: string;
+}
+
+function isRef(v: unknown): v is LastRef {
+  return !!v && typeof (v as LastRef).name === 'string' && typeof (v as LastRef).key === 'string';
+}
+
+function isLegacy(v: unknown): v is StoredFile {
+  return !!v && typeof (v as StoredFile).name === 'string' && (v as StoredFile).buffer instanceof ArrayBuffer;
+}
+
+/**
+ * 次に起動したとき出し直す図面。1.4.1 からの形（指す記録）を先に見て、1.4 までの形（中身ごと）のほうが新しければそちらを使う
+ * （1.4 に戻して開いた図面のあとで、また新しい版にしたときなど）
+ */
 export async function loadLast(): Promise<StoredFile | null> {
   const db = await open();
-  const result = await new Promise<StoredFile | null>((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readonly');
-    const req = tx.objectStore(STORE).get(KEY);
-    req.onsuccess = () => resolve((req.result as StoredFile | undefined) ?? null);
-    req.onerror = () => reject(req.error);
-  });
-  db.close();
-  return result;
+  try {
+    const tx = db.transaction([STORE, RECENT_DATA], 'readonly');
+    const store = tx.objectStore(STORE);
+    const [ref, file] = await Promise.all([get<unknown>(store, REF_KEY), get<unknown>(store, KEY)]);
+    const legacy = isLegacy(file) ? file : null;
+    if (isRef(ref) && (!legacy || ref.savedAt >= legacy.savedAt)) {
+      const buffer = await get<unknown>(tx.objectStore(RECENT_DATA), ref.key);
+      if (buffer instanceof ArrayBuffer) return { name: ref.name, buffer, savedAt: ref.savedAt, key: ref.key };
+    }
+    return legacy;
+  } finally {
+    db.close();
+  }
 }
 
 // ---------- 最近開いた図面 ----------
@@ -143,10 +185,19 @@ function allMeta(store: IDBObjectStore): Promise<RecentFile[]> {
   });
 }
 
-/** 新しい順に並べて、RECENT_MAX を超えた古いものを消す */
-function trim(meta: IDBObjectStore, data: IDBObjectStore, list: RecentFile[]): void {
+/**
+ * 新しい順に並べて、RECENT_MAX を超えた古いものを消す。keep（次に起動したとき出し直す図面の中身）は消さずに 1 件と数え、
+ * ほかを新しい順に残りの数だけ残す
+ */
+function trim(meta: IDBObjectStore, data: IDBObjectStore, list: RecentFile[], keep: string | null): void {
   list.sort((a, b) => b.openedAt - a.openedAt);
-  for (const old of list.slice(RECENT_MAX)) {
+  let room = RECENT_MAX - (keep !== null && list.some((r) => r.key === keep) ? 1 : 0);
+  for (const old of list) {
+    if (old.key === keep) continue;
+    if (room > 0) {
+      room--;
+      continue;
+    }
     meta.delete(old.key);
     data.delete(old.key);
   }
@@ -156,27 +207,57 @@ function isQuota(e: unknown): boolean {
   return e instanceof DOMException && e.name === 'QuotaExceededError';
 }
 
+/** 鍵の中身が置いてあるか（中身を読み出さずに数だけ見る） */
+function has(store: IDBObjectStore, key: IDBValidKey): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const req = store.count(key);
+    req.onsuccess = () => resolve(req.result > 0);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/** 次に起動したとき出し直す図面の中身の鍵（1.4 までの形なら null） */
+async function refKey(lastStore: IDBObjectStore): Promise<string | null> {
+  const ref = await get<unknown>(lastStore, REF_KEY);
+  return isRef(ref) ? ref.key : null;
+}
+
+/**
+ * 一覧に入れたあとの後始末。名前だけを鍵にしていたころに取っておいた同じ図面は入れ替え（中身が違えば別の図面として残す）、
+ * 一覧の数を RECENT_MAX に収める
+ */
+async function tidy(tx: IDBTransaction, name: string, size: number, key: string): Promise<void> {
+  const meta = tx.objectStore(RECENT_META);
+  const data = tx.objectStore(RECENT_DATA);
+  let list = await allMeta(meta);
+  const legacy = list.find((r) => r.key === name && r.size === size);
+  if (legacy) {
+    const old = await get<unknown>(data, name);
+    if (old instanceof ArrayBuffer && recentKey(name, old) === key) {
+      meta.delete(name);
+      data.delete(name);
+      list = list.filter((r) => r !== legacy);
+    }
+  }
+  trim(meta, data, list, await refKey(tx.objectStore(STORE)));
+}
+
+/** 次に起動したとき出し直す図面を key にする（1.4 までの形の、中身ごとの記録は消す） */
+function pointLast(lastStore: IDBObjectStore, name: string, key: string, savedAt: number): void {
+  lastStore.put({ name, key, savedAt } satisfies LastRef, REF_KEY);
+  lastStore.delete(KEY);
+}
+
 /** 最近開いた図面として取っておく。last なら、次に起動したとき出し直す図面にもする */
 async function putFile(name: string, buffer: ArrayBuffer, key: string, last: boolean): Promise<void> {
   const openedAt = Date.now();
-  await write(last ? [STORE, RECENT_META, RECENT_DATA] : [RECENT_META, RECENT_DATA], async (tx) => {
-    if (last) tx.objectStore(STORE).put({ name, buffer, savedAt: openedAt, key } satisfies StoredFile, KEY);
+  await write([STORE, RECENT_META, RECENT_DATA], async (tx) => {
     const meta = tx.objectStore(RECENT_META);
     const data = tx.objectStore(RECENT_DATA);
     meta.put({ key, name, size: buffer.byteLength, openedAt } satisfies RecentFile, key);
     data.put(buffer, key);
-    let list = await allMeta(meta);
-    // 名前だけを鍵にしていたころに取っておいた同じ図面は、入れ替える（中身が違えば別の図面として残す）
-    const legacy = list.find((r) => r.key === name && r.size === buffer.byteLength);
-    if (legacy) {
-      const old = await get<unknown>(data, name);
-      if (old instanceof ArrayBuffer && recentKey(name, old) === key) {
-        meta.delete(name);
-        data.delete(name);
-        list = list.filter((r) => r !== legacy);
-      }
-    }
-    trim(meta, data, list);
+    if (last) pointLast(tx.objectStore(STORE), name, key, openedAt);
+    await tidy(tx, name, buffer.byteLength, key);
   });
 }
 
@@ -217,6 +298,105 @@ export async function saveOpened(name: string, buffer: ArrayBuffer, key = recent
   }
 }
 
+// ---------- 仮置き（解析を始める前に端末へ置く） ----------
+// 開けた図面を保存するとき、図面の中身を複製して書き込むので、解析したデータが残っている最中だと
+// メモリがいちばん高くなる所をさらに押し上げる。そこで、解析を始める前（まだ図面のデータが無いうち）に
+// 中身を「仮置き」し、開けたら一覧の記録だけを足して正式な保存にする（中身はもう一度は書かない）。
+// 仮置きは一覧にも、次に起動したとき出し直す図面にも出さない。開けなかったら消し、
+// 開いている途中でアプリが落ちたら、次に起動したとき消す（cleanup）
+
+/** 仮置きの印を作る */
+function newToken(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 仮置きの中身を消す。一覧に載っている図面や、次に起動したとき出し直す図面の中身は消さない（同じ図面を開き直したとき） */
+async function dropPendingData(tx: IDBTransaction, key: string): Promise<void> {
+  if (await get(tx.objectStore(RECENT_META), key) !== undefined) return;
+  if (await refKey(tx.objectStore(STORE)) === key) return;
+  tx.objectStore(RECENT_DATA).delete(key);
+}
+
+/** 前の起動で残った仮置きを片付ける（落ちた・閉じたなどで、開けたかどうか決まらないまま終わったもの） */
+async function cleanup(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  await write([STORE, RECENT_META, RECENT_DATA], async (tx) => {
+    const lastStore = tx.objectStore(STORE);
+    const p = await get<PendingRecord>(lastStore, PENDING_KEY);
+    if (!p) return;
+    lastStore.delete(PENDING_KEY);
+    if (typeof p.key === 'string') await dropPendingData(tx, p.key);
+  });
+}
+
+/** 起動したときの片付け。仮置きはこれが済んでから行う（このあと置いた仮置きを消してしまわないように） */
+const cleaned: Promise<void> = cleanup().catch(() => {});
+
+/**
+ * 解析を始める前に、図面の中身を仮置きする。仮置きの印を返す。
+ * 同じ図面（同じ鍵）が一覧にもうあれば、中身は書き直さない。
+ * 容量が足りないなどで置けなければ投げる（このときは一覧の古いものを外さない。開けるかどうか分からない図面のために消さないように）
+ */
+export async function stagePending(name: string, buffer: ArrayBuffer, key: string): Promise<string> {
+  await cleaned;
+  const token = newToken();
+  await write([STORE, RECENT_META, RECENT_DATA], async (tx) => {
+    const lastStore = tx.objectStore(STORE);
+    const data = tx.objectStore(RECENT_DATA);
+    // 前の仮置きが残っていたら（開いている途中でほかの図面を開いたなど）、それは片付ける
+    const prev = await get<PendingRecord>(lastStore, PENDING_KEY);
+    if (prev && typeof prev.key === 'string' && prev.key !== key) await dropPendingData(tx, prev.key);
+    const known = await get(tx.objectStore(RECENT_META), key) !== undefined && await has(data, key);
+    if (!known) data.put(buffer, key);
+    lastStore.put({ name, key, size: buffer.byteLength, savedAt: Date.now(), token } satisfies PendingRecord, PENDING_KEY);
+  });
+  return token;
+}
+
+/**
+ * 仮置きした図面が開けたので、正式に保存する（最近の一覧の先頭に入れ、次に起動したとき出し直す図面にする）。
+ * 書くのは一覧の記録だけで、中身はもう一度書かない。中身が見つからなければ投げる
+ */
+export async function commitPending(token: string, name: string, key: string, size: number): Promise<void> {
+  forgottenView = null;
+  const openedAt = Date.now();
+  await write([STORE, RECENT_META, RECENT_DATA], async (tx) => {
+    const lastStore = tx.objectStore(STORE);
+    if (!await has(tx.objectStore(RECENT_DATA), key)) throw new Error('仮置きした図面が見つかりません');
+    tx.objectStore(RECENT_META).put({ key, name, size, openedAt } satisfies RecentFile, key);
+    pointLast(lastStore, name, key, openedAt);
+    const p = await get<PendingRecord>(lastStore, PENDING_KEY);
+    if (p?.token === token) lastStore.delete(PENDING_KEY);
+    await tidy(tx, name, size, key);
+  });
+}
+
+/** 開けなかった図面の仮置きを消す（印が違えば、もうほかの仮置きに替わっているので何もしない） */
+export async function discardPending(token: string): Promise<void> {
+  await write([STORE, RECENT_META, RECENT_DATA], async (tx) => {
+    const lastStore = tx.objectStore(STORE);
+    const p = await get<PendingRecord>(lastStore, PENDING_KEY);
+    if (!p || p.token !== token) return;
+    lastStore.delete(PENDING_KEY);
+    await dropPendingData(tx, p.key);
+  });
+}
+
+/** key の図面が端末に取ってあるか（一覧に載っていて、中身もある）。読み出せなければ false */
+export async function isStored(key: string): Promise<boolean> {
+  try {
+    const db = await open();
+    try {
+      const tx = db.transaction([RECENT_META, RECENT_DATA], 'readonly');
+      return await get(tx.objectStore(RECENT_META), key) !== undefined && await has(tx.objectStore(RECENT_DATA), key);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 /** 図面を最近開いたものとして取っておく（次に起動したとき出し直す図面は変えない）。同じ図面なら入れ替えて先頭へ */
 export async function saveRecent(name: string, buffer: ArrayBuffer): Promise<void> {
   await putFile(name, buffer, recentKey(name, buffer), false);
@@ -253,8 +433,8 @@ export async function loadRecent(key: string): Promise<ArrayBuffer | null> {
 export interface RemovedRecent {
   meta: RecentFile;
   buffer: ArrayBuffer;
-  /** 次に起動したとき出し直す図面でもあったら、その記録 */
-  last: StoredFile | null;
+  /** 次に起動したとき出し直す図面でもあったら、その記録（1.4.1 からの指す形か、1.4 までの中身ごとの形） */
+  last: LastRef | StoredFile | null;
   /** 消した表示の状態の記録（localStorage の中身そのまま） */
   view: string | null;
 }
@@ -269,18 +449,29 @@ export async function removeRecent(key: string): Promise<RemovedRecent | null> {
     const metaStore = tx.objectStore(RECENT_META);
     const dataStore = tx.objectStore(RECENT_DATA);
     const lastStore = tx.objectStore(STORE);
-    const [meta, buffer, last] = await Promise.all([
-      get<Partial<RecentFile>>(metaStore, key), get<unknown>(dataStore, key), get<StoredFile>(lastStore, KEY),
+    const [meta, buffer, ref, file] = await Promise.all([
+      get<Partial<RecentFile>>(metaStore, key), get<unknown>(dataStore, key),
+      get<unknown>(lastStore, REF_KEY), get<unknown>(lastStore, KEY),
     ]);
     metaStore.delete(key);
     dataStore.delete(key);
-    if (!meta || typeof meta.name !== 'string' || !(buffer instanceof ArrayBuffer)) return null;
+    if (!meta || typeof meta.name !== 'string' || !(buffer instanceof ArrayBuffer)) {
+      // 中身が無くても、それを指す記録は残さない
+      if (isRef(ref) && ref.key === key) lastStore.delete(REF_KEY);
+      return null;
+    }
     // 名前だけを鍵にしていたころのものや、鍵を持たない直近の図面は、中身から鍵を作って比べる
     const content = key === meta.name ? recentKey(meta.name, buffer) : key;
-    const lastKey = last && last.buffer instanceof ArrayBuffer ? (last.key ?? recentKey(last.name, last.buffer)) : null;
-    const same = lastKey === content;
-    if (same) lastStore.delete(KEY);
-    return { meta: { ...meta, key } as RecentFile, buffer, last: same ? last ?? null : null, view: null };
+    let last: LastRef | StoredFile | null = null;
+    if (isRef(ref) && (ref.key === key || ref.key === content)) {
+      lastStore.delete(REF_KEY);
+      last = ref;
+    }
+    if (isLegacy(file) && (file.key ?? recentKey(file.name, file.buffer)) === content) {
+      lastStore.delete(KEY);
+      last ??= file;
+    }
+    return { meta: { ...meta, key } as RecentFile, buffer, last, view: null };
   });
   if (removed?.last) removed.view = forgetView(removed.meta.name);
   return removed;
@@ -295,8 +486,11 @@ export async function restoreRecent(r: RemovedRecent): Promise<void> {
     meta.put(r.meta, r.meta.key);
     data.put(r.buffer, r.meta.key);
     // 次に起動したとき出し直す図面は、外したあとにほかの図面を開いていなければ戻す
-    if (r.last && !(await get(lastStore, KEY))) lastStore.put(r.last, KEY);
-    trim(meta, data, await allMeta(meta));
+    if (r.last && !(await get(lastStore, REF_KEY)) && !(await get(lastStore, KEY))) {
+      if (isLegacy(r.last)) lastStore.put(r.last, KEY);
+      else lastStore.put(r.last, REF_KEY);
+    }
+    trim(meta, data, await allMeta(meta), await refKey(lastStore));
   });
   if (!r.last) return;
   if (forgottenView === r.meta.name) forgottenView = null;
