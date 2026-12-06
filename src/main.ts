@@ -319,6 +319,34 @@ interface Released {
   lineFloats: number;
 }
 
+/**
+ * 手放した図面を出し直せなかったときに、その図面の計測・累進の状態を取っておく控え（端末には書かない）。
+ * 出し直せないことを理由に計測の記録を消さないため。同じ図面（同じ中身）を開き直したら当て直し、
+ * ほかの図面を開いたら、これまでと同じく「前の図面の計測の記録は消えました」と知らせて手放す
+ */
+interface Kept {
+  key: string;
+  name: string;
+  entities: number;
+  lineFloats: number;
+  scales: Float64Array;
+  view: View;
+  points: MeasurePoint[];
+  records: MeasureRecord[];
+  nextRecordNo: number;
+  focusNo: number | null;
+  measureScale: number;
+  manualScale: boolean;
+  chains: Chain[];
+  chainKey: string | null;
+  origins: Map<number, Origin>;
+  originPast: OriginStep[];
+  originFuture: OriginStep[];
+  keptOrigins: Map<string, Origin>;
+  ruishinOn: boolean;
+  activeChain: number;
+}
+
 const el = <T extends HTMLElement>(id: string): T => {
   const node = document.getElementById(id);
   if (!node) throw new Error(`要素が見つかりません: ${id}`);
@@ -350,6 +378,8 @@ class App {
    * App にそのまま残っている。開けなかったら、端末の写しから出し直してこれらを当て直す
    */
   private released: Released | null = null;
+  /** 出し直せなかった図面の計測・累進の控え（Kept） */
+  private kept: Kept | null = null;
   /** いま進めている読み込み（前の図面の出し直しも）。無ければ null。ほかの読み込みに替わったかを見分ける */
   private active: object | null = null;
   /** いま解析している作業場を打ち切る */
@@ -776,7 +806,7 @@ class App {
       return;
     }
     try {
-      this.onLoaded(res.scene, res.info);
+      this.onLoaded(res.scene, res.info, key);
     } catch {
       // 表示の準備で止まったら（壊れた座標で吸着の索引が作れないなど）、前の図面をそのまま残して知らせる
       this.loadFailed('図面の内容が壊れているか大きすぎるため、表示できません', token, unmark);
@@ -951,6 +981,16 @@ class App {
 
   /** 前の図面を出し直せなかった。図面の無い最初の画面に戻し（前の図面の計測などの状態は残さない）、知らせる */
   private giveUpRestore(r: Released, failed: string): void {
+    // 計測の記録・累進の起点などは消さずに控えておく（同じ図面を開き直したら戻す）。画面からは外す
+    const n = this.records.length;
+    const worth = n > 0 || this.points.length > 0 || this.origins.size > 0 || this.keptOrigins.size > 0 || this.ruishinOn;
+    this.kept = !worth ? null : {
+      key: r.key, name: r.name, entities: r.entities, lineFloats: r.lineFloats, scales: r.scales,
+      view: { ...this.view }, points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
+      measureScale: this.measureScale, manualScale: this.manualScale,
+      chains: this.chains, chainKey: this.chainKey, origins: this.origins, originPast: this.originPast, originFuture: this.originFuture,
+      keptOrigins: this.keptOrigins, ruishinOn: this.ruishinOn, activeChain: this.activeChain,
+    };
     this.released = null;
     this.shownKey = null;
     this.shownSize = 0;
@@ -962,11 +1002,45 @@ class App {
     this.selected = -1;
     this.chains = [];
     this.activeChain = -1;
+    this.origins = new Map();
+    this.originPast = [];
+    this.originFuture = [];
+    this.keptOrigins = new Map();
+    this.chainKey = null;
     this.updateRecordsUi();
     el('title').textContent = '';
     this.updateMissingUi();
     this.requestDraw(true);
-    this.showWelcome(`${failed}。前の図面（${r.name}）も出し直せませんでした。「図面を開く」から開き直してください。`, true);
+    const keptNote = n > 0 ? `計測の記録（${n} 件）は消していません。同じ図面を開き直すと戻ります。` : '';
+    this.showWelcome(`${failed}。前の図面（${r.name}）も出し直せませんでした。「図面を開く」から開き直してください。${keptNote}`, true);
+  }
+
+  /** 出し直せなかった図面の控えを、開き直した同じ図面に当て直す（図形の番号が同じなので、列や起点はそのまま使える）。知らせる文を返す */
+  private applyKept(k: Kept, scene: Scene): string {
+    scene.scales.set(k.scales);
+    this.view = { ...k.view };
+    this.points = k.points;
+    this.records = k.records;
+    this.nextRecordNo = k.nextRecordNo;
+    this.focusNo = k.focusNo;
+    this.measureScale = k.measureScale;
+    this.manualScale = k.manualScale;
+    this.chains = k.chains;
+    this.chainKey = k.chainKey;
+    this.origins = k.origins;
+    this.originPast = k.originPast;
+    this.originFuture = k.originFuture;
+    this.keptOrigins = k.keptOrigins;
+    this.setRuishinOn(k.ruishinOn);
+    this.activeChain = k.activeChain;
+    this.applyRuishinTexts();
+    this.updateRuishinPanel();
+    this.updateRuishinMark();
+    this.updateRecordsUi();
+    this.updateReadout();
+    this.textLayer.render(this.view);
+    this.requestDraw(true);
+    return k.records.length > 0 ? `前回の計測の記録（${k.records.length} 件）と累進の状態を戻しました` : '前回の計測と累進の状態を戻しました';
   }
 
   /** 仮置きした図面を正式に保存する（一覧の記録を足すだけ）。できなければ、仮置きは消して知らせる */
@@ -1203,7 +1277,7 @@ class App {
     void held.discard();
   }
 
-  private onLoaded(scene: Scene, info: LoadedInfo): void {
+  private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null): void {
     // 吸着の索引は、いまの図面の状態を書き換える前に作る。壊れた座標などで作れなければここで止まり、前の図面がそのまま残る
     const index = new SnapIndex(scene);
     this.scene = scene;
@@ -1242,7 +1316,13 @@ class App {
     clearTimeout(this.fitCheckTimer);
     this.layers.useCounts(scene.layerCounts);
     // 計測の記録はその図面のものなので、別の図面では消す（同じ図面を開き直したときも、縮尺などが変わりうるので消す）
-    const droppedRecords = this.records.length;
+    let droppedRecords = this.records.length;
+    // 前の図面を出し直せなかったときの控えは、同じ図面なら下で当て直し、ほかの図面なら消えたものとして数える
+    const kept = this.kept;
+    this.kept = null;
+    const reuse = kept !== null && key !== null && kept.key === key
+      && scene.entities.count === kept.entities && scene.linePos.length === kept.lineFloats && scene.scales.length === kept.scales.length;
+    if (kept && !reuse) droppedRecords += kept.records.length;
     this.records = [];
     this.nextRecordNo = 1;
     this.focusNo = null;
@@ -1309,6 +1389,7 @@ class App {
     this.recordFit();
     // 隠れているものがあれば知らせる（前回隠した線色も、レイヤと同じく）
     const notes: string[] = [];
+    if (reuse && kept) notes.push(this.applyKept(kept, scene));
     const hiddenLayers = this.layers.hiddenCount(scene.layerCounts);
     if (hiddenLayers > 0) notes.push(`${hiddenLayers} 個のレイヤが非表示です`);
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);

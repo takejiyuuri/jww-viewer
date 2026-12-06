@@ -336,6 +336,20 @@ await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
   await page.setInputFiles('#file', fileB);
   await opened('b-synth.jww');
   await page.waitForTimeout(600);
+  // 計測の記録を 1 件作り、累進を入れておく（出し直せなくても、この記録は消さない）
+  {
+    const box = await page.evaluate(() => {
+      const r = document.getElementById('gl').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.touchscreen.tap(box.x - 40, box.y);
+    await page.waitForTimeout(250);
+    await page.touchscreen.tap(box.x + 40, box.y);
+    await page.waitForTimeout(250);
+    await page.evaluate(() => { window.__jww.recordMeasure(); window.__jww.setRuishinOn(true); });
+    await page.waitForTimeout(250);
+  }
+  const before3 = await state();
   await page.evaluate(() => {
     // 端末の写しを読み出せないことにする
     const get = IDBObjectStore.prototype.get;
@@ -356,12 +370,37 @@ await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
     scene: !!window.__jww.scene, released: window.__jww.released, records: window.__jww.records.length,
     opening: localStorage.getItem('jww-viewer:opening'),
   }));
-  check('G3 前の図面も出し直せなければ、最初の画面で知らせ、前の図面の計測などは残さない',
+  const kept = await page.evaluate(() => ({ records: window.__jww.kept?.records.length ?? 0, ruishin: window.__jww.kept?.ruishinOn ?? null }));
+  check('G3 前の図面も出し直せなければ、最初の画面で知らせ、画面からは前の図面の計測などを外す',
     g.welcome && /出し直せませんでした/.test(g.note) && !g.loading && !g.scene && g.released === null && g.records === 0 && g.opening === null, g);
+  check('G3 出し直せなくても、計測の記録・累進の状態は消さずに控え、そう知らせる',
+    kept.records === 1 && kept.ruishin === true && /計測の記録（1 件）は消していません/.test(g.note), { kept, note: g.note });
+  // 同じ図面を開き直すと、記録・累進・拡大位置が戻る
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.waitForTimeout(600);
+  const after3 = await state();
+  check('G3 同じ図面を開き直すと、計測の記録・累進・拡大位置が出し直せなくなる前と同じに戻る', after3 === before3,
+    { before: before3.slice(0, 300), after: after3.slice(0, 300) });
+  check('G3 戻したことを知らせる', await hintHas(/前回の計測の記録（1 件）と累進の状態を戻しました/));
+  // もう一度出し直せなくしてから、ほかの図面を開くと、控えは消えたと知らせる（これまでと同じ）
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...a) {
+      if (this.name === 'recent-data') throw new DOMException('読み出しの失敗', 'UnknownError');
+      return get.apply(this, a);
+    };
+    window.__restoreGet = () => { IDBObjectStore.prototype.get = get; };
+  });
+  await page.setInputFiles('#file', broken);
+  await page.waitForFunction(() => !document.getElementById('welcome').classList.contains('hidden'), null, { timeout: 30000 }).catch(() => {});
+  await idle();
+  await page.evaluate(() => window.__restoreGet());
   // そのあと普通に開ける
   await page.setInputFiles('#file', fileA);
   await opened('a-ruishin.jww');
-  check('G3 そのあとほかの図面を普通に開ける', await page.evaluate(() => !!window.__jww.scene && !window.__jww.released));
+  check('G3 そのあとほかの図面を普通に開ける', await page.evaluate(() => !!window.__jww.scene && !window.__jww.released && !window.__jww.kept));
+  check('G3 ほかの図面を開いたときは、前の図面の記録が消えたことを知らせる（これまでと同じ）', await hintHas(/前の図面の計測の記録（1 件）は消えました/));
 }
 
 // ---------- G4. 小さい図面どうし（既定の大きさの区切り未満）では手放さない ----------
