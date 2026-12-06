@@ -163,7 +163,9 @@ check('端末の保存先（データベースの版と置き場）が変わら�
   after.version === before.version && JSON.stringify(after.stores) === JSON.stringify(before.stores),
 { before: [before.version, before.stores], after: [after.version, after.stores] });
 {
-  const changed = Object.keys({ ...before.ls, ...after.ls }).filter((k) => before.ls[k] !== after.ls[k]);
+  // 処理の段階の記録（段階 5 で足した、強制終了を調べるための記録）は設定ではなく、今の版が新しく書くもの
+  const changed = Object.keys({ ...before.ls, ...after.ls })
+    .filter((k) => k !== 'jww-viewer:stage-log' && before.ls[k] !== after.ls[k]);
   check('端末に残した設定（表示・計測・レイヤ）が 1 つも変わらない', changed.length === 0, { changed, before: before.ls, after: after.ls });
 }
 check('直近に開いた図面がそのまま残る', JSON.stringify(after.last) === JSON.stringify(before.last), { before: before.last, after: after.last });
