@@ -110,6 +110,15 @@ function compare(name: string, a: Scene, b: Scene, gpu = true): void {
     if (!Object.is(ga.x1(i), gb.x1(i)) || !Object.is(ga.y2(i), gb.y2(i)) || ga.snap(i) !== gb.snap(i) || ga.entity(i) !== gb.entity(i)) rb++;
   }
   check(`${name}: 飛び飛び・逆向きに読んでも同じ`, rb === 0, { rb });
+  // でたらめな順に読む（取っておく円の点の置き場が入れ替わる・円の一部の点だけ作ってある読み方）
+  let xb = 0, seed = 12345;
+  for (let t = 0; t < Math.min(n * 2, 400000); t++) {
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    const i = seed % n;
+    if (!Object.is(ga.x1(i), gb.x1(i)) || !Object.is(ga.y1(i), gb.y1(i)) || !Object.is(ga.x2(i), gb.x2(i)) || !Object.is(ga.y2(i), gb.y2(i))
+      || !Object.is(ga.dist2(i, 1.5, -2.25), gb.dist2(i, 1.5, -2.25))) xb++;
+  }
+  check(`${name}: でたらめな順に読んでも同じ`, xb === 0, { xb });
   // まとめて作る（破線の位置も）：区切りの大きさを変えて
   for (const chunk of [1, 7, 4096, 65536]) {
     let cb = 0;

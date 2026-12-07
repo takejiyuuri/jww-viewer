@@ -1,5 +1,8 @@
 import { CURVE_STRIDE, type Scene } from './builder.ts';
 
+/** 点を取っておく円の数（1 件あたり点の数 × 16 バイト。ふつうの円は数百点まで） */
+const CACHE_SLOTS = 16;
+
 /** 窓口が読む Scene の欄 */
 export type SegScene = Pick<Scene, 'linePos' | 'lineColor' | 'lineLayer' | 'lineSnap' | 'lineEntity'>
   & Partial<Pick<Scene, 'lineStyle' | 'lineDist' | 'curves' | 'curveLines' | 'segRuns' | 'segIndex' | 'segCount'
@@ -27,7 +30,8 @@ export interface SegFillOut {
  * - 線分の番号 i（0 から count - 1）は、今の線分の番号と同じ（仮の番号）。描く順番・図形の番号もそのまま
  * - posRange で受け取った配列は、次に窓口を呼ぶまでのあいだだけ使う（取っておかない）。
  *   持たない形では、窓口の中の一時の置き場（使い回す）に作って返すため。取っておくときは slicePos で写しを作る
- * - 全部の線分を一度に作ることはしない。続けて読むときは番号の順に読むと速い（前の線分の終点を使い回す）
+ * - 全部の線分を一度に作ることはしない。最近読んだ円（16 件）の点は取っておき、同じ円を読み直すときは作り直さない。
+ *   たくさん続けて読むときは posRange・fill で小分けに読むと速い
  * - 作る所（render/builder.ts）は、ここを通さない
  */
 export class SegReader {
@@ -63,11 +67,18 @@ export class SegReader {
   private fy1 = 0;
   private fx2 = 0;
   private fy2 = 0;
-  /** 作った線分の終点（倍精度。次の線分の始点に使い回す） */
-  private ex = 0;
-  private ey = 0;
   /** posRange の一時の置き場（持たない形だけ。使い回す） */
   private scratch: Float32Array | null = null;
+  /**
+   * 最近読んだ円の点の置き場（持たない形だけ）。CACHE_SLOTS 件の円について、作った点（倍精度）を取っておく。
+   * 吸着で同じ所を何度も調べるとき（指を動かしている間など）、同じ円の点を作り直さないため。
+   * 点は必要な番号だけ作る（have で作ったかどうかを持つ）ので、円の一部しか読まないときも損をしない
+   */
+  private readonly slotKey = new Int32Array(CACHE_SLOTS).fill(-1);
+  private readonly slotPts: Float64Array[] = [];
+  private readonly slotHave: Uint8Array[] = [];
+  private slotNext = 0;
+  private slotLast = -1;
 
   constructor(scene: SegScene) {
     this.pos = scene.linePos;
@@ -134,33 +145,48 @@ export class SegReader {
       this.fx2 = pos[p * 4 + 2];
       this.fy2 = pos[p * 4 + 3];
     } else {
-      const k = code >>> 1, o = k * CURVE_STRIDE, cv = this.cv;
-      const s = i - this.rLo, n = this.cl[k * 2 + 1];
-      const cx = cv[o + 1], cy = cv[o + 2], ux = cv[o + 3], uy = cv[o + 4], vx = cv[o + 5], vy = cv[o + 6];
-      const st = cv[o + 7], sw = cv[o + 8];
-      let ax: number, ay: number;
-      if (i === this.ci + 1 && s > 0) {
-        // 前の線分の終点（同じ円の続き）をそのまま始点にする（同じ θ の同じ式なので値も同じ）
-        ax = this.ex;
-        ay = this.ey;
-      } else {
-        const t0 = st + (sw * s) / n;
-        const c0 = Math.cos(t0), s0 = Math.sin(t0);
-        ax = cx + ux * c0 + vx * s0;
-        ay = cy + uy * c0 + vy * s0;
-      }
-      const t1 = st + (sw * (s + 1)) / n;
-      const c1 = Math.cos(t1), s1 = Math.sin(t1);
-      const bx = cx + ux * c1 + vx * s1;
-      const by = cy + uy * c1 + vy * s1;
-      this.fx1 = Math.fround(ax);
-      this.fy1 = Math.fround(ay);
-      this.fx2 = Math.fround(bx);
-      this.fy2 = Math.fround(by);
-      this.ex = bx;
-      this.ey = by;
+      const k = code >>> 1, s = i - this.rLo;
+      const slot = this.slotOf(k);
+      const pts = this.slotPts[slot], have = this.slotHave[slot];
+      if (!have[s]) this.makePoint(k, s, pts, have);
+      if (!have[s + 1]) this.makePoint(k, s + 1, pts, have);
+      this.fx1 = Math.fround(pts[s * 2]);
+      this.fy1 = Math.fround(pts[s * 2 + 1]);
+      this.fx2 = Math.fround(pts[s * 2 + 2]);
+      this.fy2 = Math.fround(pts[s * 2 + 3]);
     }
     this.ci = i;
+  }
+
+  /** 円 k の点の置き場の番号（無ければ古い置き場を空けて使う） */
+  private slotOf(k: number): number {
+    const last = this.slotLast;
+    if (last >= 0 && this.slotKey[last] === k) return last;
+    const keys = this.slotKey;
+    for (let q = 0; q < CACHE_SLOTS; q++) {
+      if (keys[q] === k) return (this.slotLast = q);
+    }
+    const q = this.slotNext;
+    this.slotNext = (q + 1) % CACHE_SLOTS;
+    const need = this.cl[k * 2 + 1] + 1;
+    if (!this.slotPts[q] || this.slotHave[q].length < need) {
+      this.slotPts[q] = new Float64Array(Math.max(need, 64) * 2);
+      this.slotHave[q] = new Uint8Array(Math.max(need, 64));
+    } else {
+      this.slotHave[q].fill(0, 0, need);
+    }
+    keys[q] = k;
+    return (this.slotLast = q);
+  }
+
+  /** 円 k の s 番目の点（読み込みで確かめたのと同じ式・同じ θ）を作って置き場に入れる */
+  private makePoint(k: number, s: number, pts: Float64Array, have: Uint8Array): void {
+    const o = k * CURVE_STRIDE, cv = this.cv, n = this.cl[k * 2 + 1];
+    const t = cv[o + 7] + (cv[o + 8] * s) / n;
+    const c = Math.cos(t), sn = Math.sin(t);
+    pts[s * 2] = cv[o + 1] + cv[o + 3] * c + cv[o + 5] * sn;
+    pts[s * 2 + 1] = cv[o + 2] + cv[o + 4] * c + cv[o + 6] * sn;
+    have[s] = 1;
   }
 
   // ---- 1 本ずつ読む ----
