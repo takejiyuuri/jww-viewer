@@ -124,10 +124,11 @@ export function makeJww(doc) {
       common(e.style ?? 1, e.color ?? 1, L);
       for (const v of e.line) o.f64(v);
     } else if (e.arc) {
-      const [cx, cy, rad, st, sw, circle] = e.arc;
+      // 傾き・扁平率は省けば 0・1（真円）
+      const [cx, cy, rad, st, sw, circle, tilt = 0, flat = 1] = e.arc;
       tag('CDataEnko');
       common(e.style ?? 1, e.color ?? 1, L);
-      o.f64(cx); o.f64(cy); o.f64(rad); o.f64(st); o.f64(sw); o.f64(0); o.f64(1); o.u32(circle ? 1 : 0);
+      o.f64(cx); o.f64(cy); o.f64(rad); o.f64(st); o.f64(sw); o.f64(tilt); o.f64(flat); o.u32(circle ? 1 : 0);
     } else if (e.point) {
       tag('CDataTen');
       common(1, e.color ?? 1, L);
@@ -177,7 +178,9 @@ export function makeJww(doc) {
       const [x, y] = e.at ?? [0, 0];
       tag('CDataBlock');
       common(1, 1, L);
-      o.f64(x); o.f64(y); o.f64(1); o.f64(1); o.f64(0);
+      // 倍率（横・縦。負なら裏返し）と回転（ラジアン）は省けば 1・1・0
+      const [sx, sy] = e.scale ?? [1, 1];
+      o.f64(x); o.f64(y); o.f64(sx); o.f64(sy); o.f64(e.rot ?? 0);
       o.u32(e.ref);
     } else {
       throw new Error('未対応の図形');

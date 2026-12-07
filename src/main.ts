@@ -908,7 +908,7 @@ class App {
       }, 1000);
       worker.onmessage = (ev: MessageEvent<LoadResponse>) => finish(ev.data);
       worker.onerror = (ev) => finish({ ok: false, error: ev.message || '読み込みに失敗しました' });
-      const req: LoadRequest = { buffer, name, format, keep, compactTable: stage5().compactTable };
+      const req: LoadRequest = { buffer, name, format, keep, compactTable: stage5().compactTable, lazyCurves: stage5().lazyCurves };
       worker.postMessage(req, [buffer]);
     });
   }

@@ -41,7 +41,7 @@ export function emitConic(
   const [vx, vy] = linear(t, c.vx, c.vy);
   const [major, minor] = conicAxes(ux, uy, vx, vy);
   const n = b.arcSegments(major, c.sweep);
-  const from = b.lineCount;
+  const from = b.curveStart();
   let px = 0, py = 0;
   let chords = 0;
   for (let i = 0; i <= n; i++) {
