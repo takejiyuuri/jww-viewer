@@ -1,5 +1,6 @@
 // DXF の読み取りの検査（ブラウザ不要）。答えの分かっている合成の DXF（dxf-synth.mjs）を loadDrawing で読み、
 // ふくらみの半円・楕円の 1/4・入れ子・回転・反転した部品の位置・文字コード・真の色・レイヤの状態・単位を確かめる
+import { lines as fullLines } from './full-lines.ts';
 import { loadDrawing } from '../src/formats/load.ts';
 import { detectFormat, unsupportedReason } from '../src/formats/detect.ts';
 import { KIND, type Scene } from '../src/render/builder.ts';
@@ -37,12 +38,12 @@ function ofKind(scene: Scene, kind: number): number[] {
 
 /** 端点が (x1,y1)-(x2,y2) の線分を持つ図形 */
 function segmentAt(scene: Scene, x1: number, y1: number, x2: number, y2: number): number[] {
-  const p = scene.linePos;
+  const p = fullLines(scene).linePos;
   const out: number[] = [];
   for (let i = 0; i < p.length / 4; i++) {
     const a = near(p[i * 4], x1, 1e-3) && near(p[i * 4 + 1], y1, 1e-3) && near(p[i * 4 + 2], x2, 1e-3) && near(p[i * 4 + 3], y2, 1e-3);
     const b = near(p[i * 4], x2, 1e-3) && near(p[i * 4 + 1], y2, 1e-3) && near(p[i * 4 + 2], x1, 1e-3) && near(p[i * 4 + 3], y1, 1e-3);
-    if (a || b) out.push(scene.lineEntity[i]);
+    if (a || b) out.push(fullLines(scene).lineEntity[i]);
   }
   return out;
 }
@@ -94,10 +95,10 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   check('POLYLINE（VERTEX）= 50π + 100', polys.some((v) => near(v, 50 * Math.PI + 100, 1e-3)), polys);
   {
     // 半円の頂点 (100, 300 − 100)：ふくらみ 1 は左回りなので、(0,300)→(200,300) は下へふくらむ
-    const p = scene.linePos;
+    const p = fullLines(scene).linePos;
     let low = Infinity;
     for (let i = 0; i < p.length / 4; i++) {
-      if (e.kind[scene.lineEntity[i]] !== KIND.polyline) continue;
+      if (e.kind[fullLines(scene).lineEntity[i]] !== KIND.polyline) continue;
       if (p[i * 4] >= 0 && p[i * 4] <= 200 && p[i * 4 + 1] > 150 && p[i * 4 + 1] <= 300) low = Math.min(low, p[i * 4 + 1]);
     }
     check('半円は下へふくらむ', near(low, 200, 0.05), low);
@@ -105,7 +106,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
     const curveOf = curveIndex(scene);
     let worst = 0, arcLines = 0, mid: [number, number] | null = null;
     for (let i = 0; i < p.length / 4; i++) {
-      if (e.kind[scene.lineEntity[i]] !== KIND.polyline || curveOf.of(i) < 0) continue;
+      if (e.kind[fullLines(scene).lineEntity[i]] !== KIND.polyline || curveOf.of(i) < 0) continue;
       if (!(p[i * 4] >= 0 && p[i * 4] <= 200 && p[i * 4 + 1] <= 300 && p[i * 4 + 1] > 150)) continue;
       arcLines++;
       const q = onlinePoint(scene, curveOf, i, (p[i * 4] + p[i * 4 + 2]) / 2, (p[i * 4 + 1] + p[i * 4 + 3]) / 2);
@@ -117,7 +118,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
     // POLYLINE の直線の辺は式を持たない
     let straight = 0;
     for (let i = 0; i < p.length / 4; i++) {
-      if (e.kind[scene.lineEntity[i]] === KIND.polyline && near(p[i * 4], 100, 1e-6) && near(p[i * 4 + 2], 100, 1e-6) && curveOf.of(i) < 0) straight++;
+      if (e.kind[fullLines(scene).lineEntity[i]] === KIND.polyline && near(p[i * 4], 100, 1e-6) && near(p[i * 4 + 2], 100, 1e-6) && curveOf.of(i) < 0) straight++;
     }
     check('折れ線の直線の辺は直線のまま', straight === 1, straight);
   }
@@ -131,7 +132,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
     const want = ellipseLength(200, 100, 0, Math.PI / 2);
     check('楕円の 1/4 の長さ', near(e.length[i], want, want * 1e-5), [e.length[i], want]);
     const s = e.lineStart[i], n = e.lineCount[i];
-    const p = scene.linePos;
+    const p = fullLines(scene).linePos;
     check('楕円弧の始点 (700,500)', near(p[s * 4], 700, 1e-3) && near(p[s * 4 + 1], 500, 1e-3));
     check('楕円弧の終点 (500,600)', near(p[(s + n - 1) * 4 + 2], 500, 1e-3) && near(p[(s + n - 1) * 4 + 3], 600, 1e-3));
   }
@@ -233,7 +234,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   const dims = ofKind(scene, KIND.dim), aux = ofKind(scene, KIND.dimAux), dimTexts = ofKind(scene, KIND.dimText);
   const dimLine = dims.find((i) => near(e.size[i], 1000, 1e-6));
   check('寸法線（長さ 1000）', dimLine !== undefined, dims.map((i) => e.size[i]));
-  check('寸法の補助線 2 本（吸着しない）', aux.length === 2 && aux.every((i) => scene.lineSnap[e.lineStart[i]] === 0), aux.length);
+  check('寸法の補助線 2 本（吸着しない）', aux.length === 2 && aux.every((i) => fullLines(scene).lineSnap[e.lineStart[i]] === 0), aux.length);
   check('寸法値の文字', dimTexts.length === 1 && scene.texts[e.text[dimTexts[0]]]?.text === '1000');
   if (dimLine !== undefined) check('寸法線から寸法値をたどれる', scene.texts[e.text[dimLine]]?.text === '1000');
   check('寸法の中身は線の数に入れない（部品の線 13 本だけ）', r.counts.LINE === 13, r.counts);
@@ -277,11 +278,11 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   const patterned = hatches.filter((i) => e.lineCount[i] > 0);
   if (patterned[0] !== undefined) {
     const i = patterned[0];
-    const p = scene.linePos;
+    const p = fullLines(scene).linePos;
     let len = 0, snap = 0;
     for (let k = e.lineStart[i]; k < e.lineStart[i] + e.lineCount[i]; k++) {
       len += Math.hypot(p[k * 4 + 2] - p[k * 4], p[k * 4 + 3] - p[k * 4 + 1]);
-      snap |= scene.lineSnap[k];
+      snap |= fullLines(scene).lineSnap[k];
     }
     check('模様の線の長さの合計 = 面積 / 間隔', near(len, 2000, 2000 * 0.01), len);
     check('模様の線は吸着しない', snap === 0);
@@ -294,7 +295,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   check('SPLINE が 1 つ', splines.length === 1, splines.length);
   if (splines[0] !== undefined) {
     const i = splines[0];
-    const p = scene.linePos;
+    const p = fullLines(scene).linePos;
     const s = e.lineStart[i], n = e.lineCount[i];
     let inHull = true, best = Infinity;
     for (let k = s; k < s + n; k++) {
@@ -307,7 +308,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
       && near(p[(s + n - 1) * 4 + 2], 300, 1e-3) && near(p[(s + n - 1) * 4 + 3], 3000, 1e-3));
     check('SPLINE は制御点の囲みの中', inHull);
     check('SPLINE は (150,3000) を通る', best < 0.5, best);
-    check('SPLINE の両端は端点', (scene.lineSnap[s] & 2) !== 0 && (scene.lineSnap[s + n - 1] & 4) !== 0);
+    check('SPLINE の両端は端点', (fullLines(scene).lineSnap[s] & 2) !== 0 && (fullLines(scene).lineSnap[s + n - 1] & 4) !== 0);
   }
 
   // OCS
@@ -319,7 +320,7 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   check('押し出し -Z の円の中心', hasPoint(-100, 4000));
   {
     const arcs = ofKind(scene, KIND.arc).filter((i) => near(e.size[i], 10, 1e-9));
-    const p = scene.linePos;
+    const p = fullLines(scene).linePos;
     const ends = arcs.map((i) => {
       const s = e.lineStart[i], n = e.lineCount[i];
       return [p[s * 4], p[s * 4 + 1], p[(s + n - 1) * 4 + 2], p[(s + n - 1) * 4 + 3]].map((v) => Math.round(v * 1000) / 1000);
@@ -338,13 +339,13 @@ check('ほかの形式は null', detectFormat(enc('hello world'), 'a.txt') === n
   {
     const xl = ofKind(scene, KIND.line).filter((i) => {
       const k = e.lineStart[i];
-      return near(scene.linePos[k * 4 + 1], 6000, 1e-6) && near(scene.linePos[k * 4 + 3], 6000, 1e-6);
+      return near(fullLines(scene).linePos[k * 4 + 1], 6000, 1e-6) && near(fullLines(scene).linePos[k * 4 + 3], 6000, 1e-6);
     });
     const k = xl[0] !== undefined ? e.lineStart[xl[0]] : -1;
-    const x1 = k >= 0 ? Math.min(scene.linePos[k * 4], scene.linePos[k * 4 + 2]) : NaN;
-    const x2 = k >= 0 ? Math.max(scene.linePos[k * 4], scene.linePos[k * 4 + 2]) : NaN;
+    const x1 = k >= 0 ? Math.min(fullLines(scene).linePos[k * 4], fullLines(scene).linePos[k * 4 + 2]) : NaN;
+    const x2 = k >= 0 ? Math.max(fullLines(scene).linePos[k * 4], fullLines(scene).linePos[k * 4 + 2]) : NaN;
     check('XLINE は図面の範囲で切る', xl.length === 1 && x1 <= -210 && x2 >= 3500 && x2 < 1e6, [x1, x2]);
-    check('XLINE の切った端は端点にしない', k >= 0 && (scene.lineSnap[k] & 6) === 0);
+    check('XLINE の切った端は端点にしない', k >= 0 && (fullLines(scene).lineSnap[k] & 6) === 0);
   }
   check('段階 B の図面に読み飛ばしの警告はない', !r.warnings.some((w) => w.includes('読み飛ばし')), r.warnings);
 

@@ -3,6 +3,7 @@
 // - すべての図形で属性の説明とハイライトの形が作れるか
 // - タップで拾う図形が、総当たりで求めた答えと一致するか（見えていない図形を拾わないか）
 // - レイヤの表示状態（Jw_cad の状態・このレイヤだけ・元に戻す・保存形式）が正しく往復するか
+import { lines as fullLines } from './full-lines.ts';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseJww } from '../src/jww/parser.ts';
@@ -51,7 +52,7 @@ function segDist(pos: Float32Array, i: number, x: number, y: number): number {
 function entityDist(scene: Scene, e: number, x: number, y: number): number {
   const [s, n] = entLines(scene, e);
   let best = Infinity;
-  for (let j = s; j < s + n; j++) best = Math.min(best, segDist(scene.linePos, j, x, y));
+  for (let j = s; j < s + n; j++) best = Math.min(best, segDist(fullLines(scene).linePos, j, x, y));
   return best;
 }
 
@@ -72,15 +73,15 @@ function brute(
   scene: Scene, x: number, y: number, r: number,
   visible: (color: number, layer: number) => boolean,
 ): { branch: Branch; entity: number; dist: number } {
-  const pos = scene.linePos;
+  const pos = fullLines(scene).linePos;
   let bestLine = -1;
   let bestD = Infinity;
   for (let i = 0; i < pos.length / 4; i++) {
-    if (!visible(scene.lineColor[i], scene.lineLayer[i])) continue;
+    if (!visible(fullLines(scene).lineColor[i], fullLines(scene).lineLayer[i])) continue;
     const d = segDist(pos, i, x, y);
     if (d <= r && d < bestD) { bestD = d; bestLine = i; }
   }
-  if (bestLine >= 0 && bestD <= r * 0.35) return { branch: 'line-near', entity: scene.lineEntity[bestLine], dist: bestD };
+  if (bestLine >= 0 && bestD <= r * 0.35) return { branch: 'line-near', entity: fullLines(scene).lineEntity[bestLine], dist: bestD };
 
   let textHit = -1;
   let area = Infinity;
@@ -92,7 +93,7 @@ function brute(
     if (a < area) { area = a; textHit = i; }
   }
   if (textHit >= 0) return { branch: 'text', entity: scene.texts[textHit].entity, dist: area };
-  if (bestLine >= 0) return { branch: 'line', entity: scene.lineEntity[bestLine], dist: bestD };
+  if (bestLine >= 0) return { branch: 'line', entity: fullLines(scene).lineEntity[bestLine], dist: bestD };
 
   const pts = scene.snapPoint;
   let bestP = -1;
@@ -119,16 +120,16 @@ for (const file of files) {
   const scene = buildScene(doc);
   const info = buildInfo(doc, scene, path.basename(file), 0);
   const e = expandEntities(scene);
-  console.log(`\n${path.basename(file)}  図形 ${e.count.toLocaleString()}  線分 ${(scene.linePos.length / 4).toLocaleString()}`);
+  console.log(`\n${path.basename(file)}  図形 ${e.count.toLocaleString()}  線分 ${(fullLines(scene).linePos.length / 4).toLocaleString()}`);
   const before = failures;
 
   // ---------- 1. 図形と描画データの対応 ----------
-  const lineOwner = new Int32Array(scene.linePos.length / 4).fill(-1);
+  const lineOwner = new Int32Array(fullLines(scene).linePos.length / 4).fill(-1);
   let mismatch = 0;
   for (let i = 0; i < e.count; i++) {
     for (let j = e.lineStart[i]; j < e.lineStart[i] + e.lineCount[i]; j++) {
       lineOwner[j] = i;
-      if (scene.lineEntity[j] !== i || scene.lineLayer[j] !== e.layer[i] || scene.lineColor[j] !== e.color[i]) mismatch++;
+      if (fullLines(scene).lineEntity[j] !== i || fullLines(scene).lineLayer[j] !== e.layer[i] || fullLines(scene).lineColor[j] !== e.color[i]) mismatch++;
     }
     for (let j = e.triStart[i]; j < e.triStart[i] + e.triCount[i]; j++) {
       if (scene.triEntity[j] !== i || scene.triLayer[j * 3] !== e.layer[i] || scene.triColor[j * 3] !== e.color[i]) mismatch++;
@@ -203,7 +204,7 @@ for (const file of files) {
     if (e.kind[i] !== KIND.arc) continue;
     let chords = 0;
     for (let j = e.lineStart[i]; j < e.lineStart[i] + e.lineCount[i]; j++) {
-      chords += Math.hypot(scene.linePos[j * 4 + 2] - scene.linePos[j * 4], scene.linePos[j * 4 + 3] - scene.linePos[j * 4 + 1]);
+      chords += Math.hypot(fullLines(scene).linePos[j * 4 + 2] - fullLines(scene).linePos[j * 4], fullLines(scene).linePos[j * 4 + 3] - fullLines(scene).linePos[j * 4 + 1]);
     }
     // 弦の和は実際の弧より短い。いちばん粗い 4 分割の全周でも弧は弦の和の 1.11 倍まで。
     // 座標は float32 なので、ごく小さな円弧では弦の和のほうが丸めでわずかに長く出ることがある
@@ -217,7 +218,7 @@ for (const file of files) {
   const layers = new LayerVisibility();
   const b = scene.fitBounds;
   const random = rng(20260923);
-  const n = scene.linePos.length / 4;
+  const n = fullLines(scene).linePos.length / 4;
 
   const states: { name: string; setup: () => { color: Uint8Array; layer: Uint8Array } }[] = [
     {
@@ -259,7 +260,7 @@ for (const file of files) {
     // 線の上（中点）、文字の中、図面の中の無作為な点
     for (let k = 0; k < 500; k++) {
       const i = Math.floor(random() * n);
-      taps.push({ x: (scene.linePos[i * 4] + scene.linePos[i * 4 + 2]) / 2, y: (scene.linePos[i * 4 + 1] + scene.linePos[i * 4 + 3]) / 2 });
+      taps.push({ x: (fullLines(scene).linePos[i * 4] + fullLines(scene).linePos[i * 4 + 2]) / 2, y: (fullLines(scene).linePos[i * 4 + 1] + fullLines(scene).linePos[i * 4 + 3]) / 2 });
     }
     for (let k = 0; k < 200 && scene.texts.length; k++) {
       const t = scene.texts[Math.floor(random() * scene.texts.length)];
@@ -309,7 +310,7 @@ for (const file of files) {
       const outer: Record<string, number[]> = { left: [], right: [], top: [], bottom: [] };
       let insideSeg = 0;
       let touching = 0;
-      const pos = scene.linePos;
+      const pos = fullLines(scene).linePos;
       const segs = pos.length / 4;
       for (let i = 0; i < segs; i++) {
         const a = inP(pos[i * 4], pos[i * 4 + 1]);
@@ -383,7 +384,7 @@ for (const file of files) {
       const ys: number[] = [];
       for (let i = 0; i < e.count; i++) {
         if (e.layer[i] !== k) continue;
-        if (e.lineCount[i] > 0) { xs.push(scene.linePos[e.lineStart[i] * 4]); ys.push(scene.linePos[e.lineStart[i] * 4 + 1]); }
+        if (e.lineCount[i] > 0) { xs.push(fullLines(scene).linePos[e.lineStart[i] * 4]); ys.push(fullLines(scene).linePos[e.lineStart[i] * 4 + 1]); }
         else if (e.text[i] >= 0) { xs.push(scene.texts[e.text[i]].x); ys.push(scene.texts[e.text[i]].y); }
         else if (e.triCount[i] > 0) { xs.push(scene.triPos[e.triStart[i] * 6]); ys.push(scene.triPos[e.triStart[i] * 6 + 1]); }
         else if (pointAt.has(i)) { const [px, py] = pointAt.get(i)!; xs.push(px); ys.push(py); }
@@ -396,11 +397,11 @@ for (const file of files) {
         y0 = Math.min(y0, ys[j]); y1 = Math.max(y1, ys[j]);
       }
       // 図形そのものの広がり（線分の両端、文字の四隅）も含める。幅の広い文字は基点から遠くまで伸びる
-      for (let i = 0; i < scene.lineLayer.length; i++) {
-        if (scene.lineLayer[i] !== k) continue;
+      for (let i = 0; i < fullLines(scene).lineLayer.length; i++) {
+        if (fullLines(scene).lineLayer[i] !== k) continue;
         for (const j of [0, 2]) {
-          x0 = Math.min(x0, scene.linePos[i * 4 + j]); x1 = Math.max(x1, scene.linePos[i * 4 + j]);
-          y0 = Math.min(y0, scene.linePos[i * 4 + j + 1]); y1 = Math.max(y1, scene.linePos[i * 4 + j + 1]);
+          x0 = Math.min(x0, fullLines(scene).linePos[i * 4 + j]); x1 = Math.max(x1, fullLines(scene).linePos[i * 4 + j]);
+          y0 = Math.min(y0, fullLines(scene).linePos[i * 4 + j + 1]); y1 = Math.max(y1, fullLines(scene).linePos[i * 4 + j + 1]);
         }
       }
       for (const t of scene.texts) {
