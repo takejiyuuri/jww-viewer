@@ -1,6 +1,7 @@
 import { DASH_STYLES, type Scene } from './geometry.ts';
 import { stage } from '../stagelog.ts';
 import { stage5 } from '../stage5.ts';
+import { segsOf } from './segs.ts';
 
 /**
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
@@ -656,13 +657,17 @@ export class Renderer {
     this.dropBuffers();
 
     // --- 線分（単位クアッドのインスタンス描画） ---
-    this.lineCount = scene.linePos.length / 4;
+    // 段階5-6 第2段階：円・円弧の線分を持たない形（segRuns がある）では、線分の数は仮の番号の数。
+    // linePos などに持つのは、持たない円を除いた線分（実の線分）だけ
+    const phys = scene.linePos.length / 4;
+    const lazy = !!scene.segRuns && scene.segCount !== undefined;
+    this.lineCount = lazy ? scene.segCount! : phys;
     this.lineVao = gl.createVertexArray();
     gl.bindVertexArray(this.lineVao);
 
     const corners = new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]);
     const cornerBuf = this.newBuffer(gl.ARRAY_BUFFER, corners);
-    const n = this.lineCount;
+    const n = phys;
     this.dashes = new Uint32Array(DASH_STYLES * 2);
     if (scene.dashes) this.dashes.set(scene.dashes.subarray(0, this.dashes.length));
     // 線種を持たないシーン（検証で組み立てたものなど）は実線で描く。前に詰めておいたもの（エ）があれば、それを広げて使う
@@ -670,12 +675,17 @@ export class Renderer {
     let dist = scene.lineDist ?? new Float32Array(n);
     if (this.compact && this.compact.scene !== scene) this.compact = null;
     if (this.compact && style.length !== n) ({ style, dist } = expandStyle(this.compact.style, this.dashes));
-    this.lineAttributes(
-      cornerBuf, scene.linePos, scene.lineColor, scene.lineLayer,
-      // 線分のつながりは、一度に全部作らず、小分けに作りながら送る（joinBuffer）
-      null,
-      style, dist,
-    );
+    if (lazy) {
+      // 持たない円の線分は、窓口で小分けに作りながら送る（全部の線分を一度に並べない）
+      this.lazyLineAttributes(cornerBuf, scene, style, dist);
+    } else {
+      this.lineAttributes(
+        cornerBuf, scene.linePos, scene.lineColor, scene.lineLayer,
+        // 線分のつながりは、一度に全部作らず、小分けに作りながら送る（joinBuffer）
+        null,
+        style, dist,
+      );
+    }
     // エ：送り終えたら、線種と破線の位置は詰めた形だけを持つ（コンテキストを作り直すときに広げて送り直す）
     // 線種がこまかく入れ替わる図面などで、詰めても小さくならなければ、そのまま持つ
     if (!this.compact && n > 0 && style.length === n && dist.length === n && stage5().compactStyle) {
@@ -725,6 +735,74 @@ export class Renderer {
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_BYTE, 0, 0);
 
     gl.bindVertexArray(null);
+  }
+
+  /**
+   * 段階5-6 第2段階：円・円弧の線分を持たない形の線分を、窓口（segs.ts）で UPLOAD_CHUNK_BYTES ずつ作りながら送り、
+   * いま結んでいる VAO に結ぶ。送る中身（位置・色・レイヤ・つながり・線種・破線の位置）は、今の形で送るのと 1 つも違わない。
+   * style・dist は実の線分の分（エで詰めていれば広げたもの）
+   */
+  private lazyLineAttributes(corners: WebGLBuffer, scene: Scene, style: Uint8Array, dist: Float32Array): void {
+    const gl = this.gl;
+    const g = segsOf({ ...scene, lineStyle: style, lineDist: dist });
+    const n = g.count;
+    const make = (bytes: number): WebGLBuffer => {
+      const buf = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, Math.max(4, bytes), gl.STATIC_DRAW);
+      this.buffers.push(buf);
+      return buf;
+    };
+    const bPos = make(n * 16), bColor = make(n * 2), bLayer = make(n), bJoin = make(n * 4), bStyle = make(n), bDist = make(n * 4);
+    const per = Math.max(1, UPLOAD_CHUNK_BYTES / 16);
+    // 前後の 1 本ずつも作る（つながりは隣の線分を見るため）
+    const w = Math.min(n, per) + 2;
+    const pos = new Float32Array(w * 4), color = new Uint16Array(w), layer = new Uint8Array(w);
+    const sty = new Uint8Array(w), dst = new Float32Array(w), join = new Int16Array(Math.min(n, per) * 2);
+    const sub = (buf: WebGLBuffer, at: number, data: ArrayBufferView): void => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, at, data);
+    };
+    for (let from = 0; from < n; from += per) {
+      const to = Math.min(n, from + per);
+      const lo = Math.max(0, from - 1), hi = Math.min(n, to + 1), m = hi - lo, a = from - lo, c = to - from;
+      g.fill(lo, hi, { pos, color, layer, style: sty, dist: dst });
+      sub(bPos, from * 16, pos.subarray(a * 4, (a + c) * 4));
+      sub(bColor, from * 2, color.subarray(a, a + c));
+      sub(bLayer, from, layer.subarray(a, a + c));
+      sub(bStyle, from, sty.subarray(a, a + c));
+      sub(bDist, from * 4, dst.subarray(a, a + c));
+      joinTangentsRange(pos.subarray(0, m * 4), color.subarray(0, m), layer.subarray(0, m), a, a + c, join);
+      sub(bJoin, from * 4, join.subarray(0, c * 2));
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bPos);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bColor);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_SHORT, 0, 0);
+    gl.vertexAttribDivisor(2, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bLayer);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_BYTE, 0, 0);
+    gl.vertexAttribDivisor(3, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bJoin);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribIPointer(4, 2, gl.SHORT, 0, 0);
+    gl.vertexAttribDivisor(4, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bStyle);
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribIPointer(5, 1, gl.UNSIGNED_BYTE, 0, 0);
+    gl.vertexAttribDivisor(5, 1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bDist);
+    gl.enableVertexAttribArray(6);
+    gl.vertexAttribPointer(6, 1, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(6, 1);
   }
 
   /** いま結んでいる VAO に、線のシェーダの入力（線分ごとのインスタンス）を結ぶ */

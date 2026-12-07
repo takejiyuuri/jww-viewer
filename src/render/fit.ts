@@ -8,10 +8,18 @@ export interface FitSource {
    * 線は両端、円・円弧は数か所、文字・塗りは四隅、点はその位置（細かく分けた線分の数に左右されないように）
    */
   pts: Float32Array;
-  /** 線分（x1, y1, x2, y2 の並び）。用紙の外へ続いているかを数えるのに使う */
-  segs: Float32Array;
+  /** 線分（x1, y1, x2, y2 の並び）。用紙の外へ続いているかを数えるのに使う。eachSeg があれば使わない */
+  segs?: Float32Array;
   /** 線分ごとの図形の番号。同じ図形（円弧を分けた線分など）を 1 つとして数えるのに使う。なければ線分ごとに別 */
   segEnt?: Int32Array;
+  /**
+   * segs の代わりに、線分を順に fn へ渡す（全部の線分を一度に並べないため。段階5-6 第2段階）。
+   * ent は図形の番号。skip が true を返す範囲の箱の円は、まるごと飛ばしてよい（どの線分も数えない円）
+   */
+  eachSeg?: (
+    fn: (x1: number, y1: number, x2: number, y2: number, ent: number) => void,
+    skip: (minX: number, minY: number, maxX: number, maxY: number) => boolean,
+  ) => void;
   /** 線分以外の点（文字・塗りの四隅、点） */
   marks: Float32Array;
   /** 点ごとの図形の番号（文字の四隅を 1 つとして数える）。なければ点ごとに別 */
@@ -29,7 +37,7 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
   const show = new Uint8Array(e.count);
 
   // 1 回目：数を数えて、配列を一度に確保する（大きな図面でも余計なメモリを使わないように）
-  let nPts = 0, nSegs = 0, nMarks = 0;
+  let nPts = 0, nRanges = 0, nMarks = 0;
   // 線分・塗りの範囲。詰めた表では範囲の欄が無いので、線分・三角形ごとの図形の番号（図形の順に並ぶ）を
   // 図形の順に読み進めて求める（二分探索をくり返さない。隠した図形でも読み進める）
   const LS = e.lineStart, LC = e.lineCount, TS = e.triStart, TC = e.triCount;
@@ -62,7 +70,7 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
     if (!visible(e.color[i], e.layer[i])) continue;
     show[i] = 1;
     const kind = e.kind[i];
-    nSegs += lc;
+    if (lc > 0) nRanges++;
     if ((kind === KIND.text || kind === KIND.dimText) && tx >= 0) { nPts += 4; nMarks += 4; }
     else if (tc > 0) { nPts += 4; nMarks += 4; }
     else if (lc === 1) nPts += 2;
@@ -76,11 +84,11 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
   if (nPts === 0) return scene.paper ?? scene.bounds;
 
   const pts = new Float32Array(nPts * 2);
-  const segs = new Float32Array(nSegs * 4);
-  const segEnt = new Int32Array(nSegs);
+  // 線分は並べて写さず、見えている図形の線分の範囲 [最初, 本数, 図形] だけを覚える（用紙の外へ続くかを数えるときに読む）
+  const ranges = new Int32Array(nRanges * 3);
   const marks = new Float32Array(nMarks * 2);
   const markEnt = new Int32Array(nMarks);
-  let ip = 0, is = 0, im = 0;
+  let ip = 0, ir = 0, im = 0;
   const pt = (x: number, y: number): void => { pts[ip++] = x; pts[ip++] = y; };
   const mark = (x: number, y: number, ent: number): void => {
     markEnt[im / 2] = ent;
@@ -97,12 +105,10 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
     if (!show[i]) continue;
     const kind = e.kind[i];
     const ti = kind === KIND.text || kind === KIND.dimText ? tx : -1;
-    for (let j = ls; j < ls + lc; j++) {
-      segEnt[is / 4] = i;
-      segs[is++] = g.x1(j);
-      segs[is++] = g.y1(j);
-      segs[is++] = g.x2(j);
-      segs[is++] = g.y2(j);
+    if (lc > 0) {
+      ranges[ir++] = ls;
+      ranges[ir++] = lc;
+      ranges[ir++] = i;
     }
     if (ti >= 0) {
       const t = scene.texts[ti];
@@ -153,7 +159,18 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
     if (y > maxY) maxY = y;
   }
   if (!Number.isFinite(minX)) return scene.paper ?? scene.bounds;
-  return fitRange({ pts, segs, segEnt, marks, markEnt }, { minX, minY, maxX, maxY }, scene.paper);
+  const box = scene.curveBox;
+  const eachSeg: FitSource['eachSeg'] = (fn, skip) => {
+    for (let r = 0; r < ranges.length; r += 3) {
+      const ent = ranges[r + 2];
+      g.eachRun(ranges[r], ranges[r] + ranges[r + 1], (lo, hi, k) => {
+        // 持たない円は、範囲の箱で数えないと分かれば作らずに飛ばす
+        if (k >= 0 && box && skip(box[k * 4], box[k * 4 + 1], box[k * 4 + 2], box[k * 4 + 3])) return;
+        for (let j = lo; j < hi; j++) fn(g.x1(j), g.y1(j), g.x2(j), g.y2(j), ent);
+      });
+    }
+  };
+  return fitRange({ pts, eachSeg, marks, markEnt }, { minX, minY, maxX, maxY }, scene.paper);
 }
 
 /**
@@ -272,29 +289,39 @@ function continuation(src: FitSource, paper: Bounds, side: number): number {
     }
   };
 
-  const segs = src.segs;
-  for (let i = 0; i < segs.length; i += 4) {
-    let x1 = segs[i], y1 = segs[i + 1], x2 = segs[i + 2], y2 = segs[i + 3];
+  const seg = (x1: number, y1: number, x2: number, y2: number, ent: number): void => {
     let d1 = out(x1, y1), d2 = out(x2, y2);
-    if (d1 <= tol && d2 <= tol) continue;
+    if (d1 <= tol && d2 <= tol) return;
     // 辺に沿った帯からはみ出す部分は切り落とす
     let t0 = 0, t1 = 1;
     const a1 = along(x1, y1), a2 = along(x2, y2);
     if (a1 === a2) {
-      if (a1 < lo || a1 > hi) continue;
+      if (a1 < lo || a1 > hi) return;
     } else {
       const ta = (lo - a1) / (a2 - a1);
       const tb = (hi - a1) / (a2 - a1);
       t0 = Math.max(t0, Math.min(ta, tb));
       t1 = Math.min(t1, Math.max(ta, tb));
-      if (t0 > t1) continue;
+      if (t0 > t1) return;
     }
     const nx1 = x1 + (x2 - x1) * t0, ny1 = y1 + (y2 - y1) * t0;
     const nx2 = x1 + (x2 - x1) * t1, ny2 = y1 + (y2 - y1) * t1;
     x1 = nx1; y1 = ny1; x2 = nx2; y2 = ny2;
     d1 = out(x1, y1);
     d2 = out(x2, y2);
-    count(Math.max(0, Math.min(d1, d2)), Math.max(d1, d2), src.segEnt ? src.segEnt[i / 4] : -1);
+    count(Math.max(0, Math.min(d1, d2)), Math.max(d1, d2), ent);
+  };
+  if (src.eachSeg) {
+    // 範囲の箱のどの点も辺の内側（外への距離が tol 以下）なら、その円のどの線分も上で飛ばされるので、まるごと飛ばす
+    // （外への距離は座標について単調なので、箱の端がいちばん外になる）
+    const inside = (x0: number, y0: number, x1: number, y1: number): boolean =>
+      side === 0 ? out(x0, 0) <= tol : side === 1 ? out(x1, 0) <= tol : side === 2 ? out(0, y0) <= tol : out(0, y1) <= tol;
+    src.eachSeg(seg, inside);
+  } else {
+    const segs = src.segs ?? new Float32Array(0);
+    for (let i = 0; i < segs.length; i += 4) {
+      seg(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], src.segEnt ? src.segEnt[i / 4] : -1);
+    }
   }
   flush();
   curEnt = -2;

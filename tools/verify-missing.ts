@@ -2,6 +2,7 @@
 // 答えの分かっている合成の図面を読み、欠けた図形の種類・数・原因が正確か、
 // 上限に当たっても何も欠けていなければ警告も数えも出ないか（誤った警告をなくす）を確かめる。
 // 描画データそのものは変えていないことも、上限の値と円の分け方から計算した線分の数で確かめる
+import { lines as fullLines } from './full-lines.ts';
 import { loadDrawing } from '../src/formats/load.ts';
 import {
   DEEP_WARNING, KIND, MAX_ENTITIES, MAX_LINE_FLOATS, TRUNCATED_WARNING, arcSegments, type MissingReport, type Scene,
@@ -58,8 +59,8 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
   const entities = Array.from({ length: placements }, (_, i) => ({ ref: 1, at: [i * 20, 0] }));
   const { scene, warnings } = await load(makeJww({ entities, defs: [lineDef] }), 'cap-exact.jww');
   check('図形の上限に当たっても、欠けた図形が無ければ数えも警告も出さない',
-    scene.missing === undefined && !warnings.includes(TRUNCATED_WARNING) && scene.linePos.length / 4 === placements * perDef,
-    { missing: scene.missing, warnings, segments: scene.linePos.length / 4 });
+    scene.missing === undefined && !warnings.includes(TRUNCATED_WARNING) && fullLines(scene).linePos.length / 4 === placements * perDef,
+    { missing: scene.missing, warnings, segments: fullLines(scene).linePos.length / 4 });
 }
 
 // 3. 2 のあとに部品を 5 つ足す → その 5 つは出ない（線・寸法・文字は出続ける）
@@ -92,8 +93,8 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
   const someLine = kindCount(scene, [KIND.circle], (i) => entLineCount(scene, i) > 0 && entLineCount(scene, i) < per);
   const dimNoLine = kindCount(scene, [KIND.dim], (i) => entLineCount(scene, i) === 0);
   check('線分の上限：円の線分の数は上限の値と円の分け方のまま（描画データを変えていない）',
-    per === 720 && scene.linePos.length / 4 === cap && noLine === circles - full - cut && someLine === cut,
-    { per, segments: scene.linePos.length / 4, noLine, someLine });
+    per === 720 && fullLines(scene).linePos.length / 4 === cap && noLine === circles - full - cut && someLine === cut,
+    { per, segments: fullLines(scene).linePos.length / 4, noLine, someLine });
   // 線の出ない寸法の数字には印を付け、出なかった寸法線の位置だけを覚える（寸法 1 つあたり 5 つの数）
   check('寸法線の出ない寸法の数字に印を付け、出なかった寸法線を覚える',
     scene.texts.filter((t) => t.lost).length === 10 && scene.texts.filter((t) => !t.lost).length === 4 && scene.lostDims?.length === 10 * 5,
@@ -149,8 +150,8 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
   const { scene, warnings } = await load(makeJww({ entities: [{ ref: 1 }], defs }), 'deep.jww');
   check('入れ子が深すぎて出さない配置を数え、深さの警告を出す（線は 16 段ぶん出る）',
     same(scene.missing, { part: { block: 1 }, deep: 1, causes: ['depth'] })
-      && warnings.includes(DEEP_WARNING) && !warnings.includes(TRUNCATED_WARNING) && scene.linePos.length / 4 === 16,
-    { missing: scene.missing, warnings, segments: scene.linePos.length / 4 });
+      && warnings.includes(DEEP_WARNING) && !warnings.includes(TRUNCATED_WARNING) && fullLines(scene).linePos.length / 4 === 16,
+    { missing: scene.missing, warnings, segments: fullLines(scene).linePos.length / 4 });
 }
 
 // 7. 自分を参照し返す部品は（もともと出さないので）欠けたと数えない
@@ -242,8 +243,8 @@ const dxfBlock = (name: string, body: string[]): string[] =>
   if (existsSync(jww)) {
     const { scene, warnings } = await load(new Uint8Array(readFileSync(jww)), 'JWW_test_50MB.jww');
     check('50MB の検証図面（線 1,020,056 本）：線はすべて出て、欠けも誤った警告も無い',
-      scene.missing === undefined && scene.linePos.length / 4 === 1_020_056 && !warnings.includes(TRUNCATED_WARNING),
-      { missing: scene.missing, segments: scene.linePos.length / 4, warnings });
+      scene.missing === undefined && fullLines(scene).linePos.length / 4 === 1_020_056 && !warnings.includes(TRUNCATED_WARNING),
+      { missing: scene.missing, segments: fullLines(scene).linePos.length / 4, warnings });
   } else {
     console.log(`SKIP: ${jww} が無いので 50MB の検証図面は確かめていません`);
   }

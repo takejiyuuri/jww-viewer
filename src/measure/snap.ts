@@ -31,6 +31,8 @@ const WEIGHT: Record<SnapKind, number> = {
 
 /** 1 セルにまたがりすぎる線分は個別に持たず全件走査に回す */
 const BIG_SPAN = 24;
+/** 索引を作るとき、線分をまとめて読む本数（一時の置き場は 4096 × 16 バイト） */
+const BUILD_CHUNK = 4096;
 /** 調べ済みの印（2 バイト）に使う回の番号の上限。ここに届いたら印を全部消して 1 から数え直す */
 export const VISIT_LIMIT = 0xffff;
 
@@ -458,14 +460,19 @@ export class SnapIndex {
 
     // 1 パス目: セルごとの件数を数える。
     // 吸着先にしない線（寸法の補助線）も、タップで図形を拾うときのために載せておく
-    for (let i = 0; i < segCount; i++) {
-      const r = this.cellRange(segs.x1(i), segs.y1(i), segs.x2(i), segs.y2(i));
-      if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > BIG_SPAN) {
-        bigList.push(i);
-        continue;
-      }
-      for (let gy = r.y0; gy <= r.y1; gy++) {
-        for (let gx = r.x0; gx <= r.x1; gx++) counts[gy * this.gw + gx]++;
+    // 線分は小分けにまとめて読む（持たない円の線分も 1 本ずつ読むより速い。値は同じ）
+    for (let from = 0; from < segCount; from += BUILD_CHUNK) {
+      const n = Math.min(BUILD_CHUNK, segCount - from);
+      const p = segs.posRange(from, n);
+      for (let j = 0; j < n; j++) {
+        const r = this.cellRange(p[j * 4], p[j * 4 + 1], p[j * 4 + 2], p[j * 4 + 3]);
+        if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > BIG_SPAN) {
+          bigList.push(from + j);
+          continue;
+        }
+        for (let gy = r.y0; gy <= r.y1; gy++) {
+          for (let gx = r.x0; gx <= r.x1; gx++) counts[gy * this.gw + gx]++;
+        }
       }
     }
 
@@ -475,13 +482,17 @@ export class SnapIndex {
 
     // 2 パス目: 実際に詰める
     const cursor = this.offsets.slice(0, cells);
-    for (let i = 0; i < segCount; i++) {
-      const r = this.cellRange(segs.x1(i), segs.y1(i), segs.x2(i), segs.y2(i));
-      if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > BIG_SPAN) continue;
-      for (let gy = r.y0; gy <= r.y1; gy++) {
-        for (let gx = r.x0; gx <= r.x1; gx++) {
-          const c = gy * this.gw + gx;
-          this.items[cursor[c]++] = i;
+    for (let from = 0; from < segCount; from += BUILD_CHUNK) {
+      const n = Math.min(BUILD_CHUNK, segCount - from);
+      const p = segs.posRange(from, n);
+      for (let j = 0; j < n; j++) {
+        const r = this.cellRange(p[j * 4], p[j * 4 + 1], p[j * 4 + 2], p[j * 4 + 3]);
+        if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > BIG_SPAN) continue;
+        for (let gy = r.y0; gy <= r.y1; gy++) {
+          for (let gx = r.x0; gx <= r.x1; gx++) {
+            const c = gy * this.gw + gx;
+            this.items[cursor[c]++] = from + j;
+          }
         }
       }
     }

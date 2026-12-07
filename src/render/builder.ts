@@ -104,6 +104,30 @@ export interface Scene {
    * 欠けた寸法が無ければ無い（欠けた寸法 1 つあたり 20 バイト）
    */
   lostDims?: Float32Array;
+
+  // ---- 段階5-6 第2段階：円・円弧の線分を持たない形（無ければ、線分は全部 linePos などに持つ今の形） ----
+  /**
+   * 区切りの表。[仮の番号の始まり, 中身] の並び。仮の番号は今の線分の番号と同じ（描く順番そのもの）。
+   * 中身は「実の番号 << 1」（linePos などに持つ線分のひと続き）か「曲線の番号 << 1 | 1」（curves の何件目か。
+   * 線分は持たず、元の式から作る）。読むときは segs.ts の窓口（segsOf）を通す
+   */
+  segRuns?: Uint32Array;
+  /** 64 本ごとの目次：segIndex[j] は仮の番号 j × 64 が入る区切り（segRuns の何件目か） */
+  segIndex?: Uint32Array;
+  /** 仮の番号の数（＝今の線分の数） */
+  segCount?: number;
+  /** 曲線ごとの色番号・レイヤ・線種（線分を持たない曲線の線分は、どれも同じ値） */
+  curveColor?: Uint16Array;
+  curveLayer?: Uint8Array;
+  curveStyle?: Uint8Array;
+  /** 曲線ごとの吸着の印 [最初の線分, 間の線分, 最後の線分] */
+  curveSnap?: Uint8Array;
+  /** 曲線ごとの、図形の始まりからその曲線の最初の線分の始点までの長さ（破線の位置を作る。倍精度） */
+  curveDist?: Float64Array;
+  /** 曲線ごとの、作った線分の端の範囲 [minX, minY, maxX, maxY]（単精度に丸めた端の最小・最大） */
+  curveBox?: Float32Array;
+  /** 線分を持たなかった曲線と、確かめて線分のまま持った曲線の数（図面情報・記録用） */
+  curveKeep?: { lazy: number; kept: number; keptLines: number };
 }
 
 /**
@@ -273,6 +297,12 @@ export interface SceneEntities {
  */
 export const entityTable = { compact: true };
 
+/**
+ * 段階5-6 第2段階：円・円弧の線分を持たない形で作るか。Builder を作るときに読む（画面からは Worker への依頼で渡す）。
+ * 最初は「今の持ち方」（false）を既定にし、確かめてから入れる
+ */
+export const lineTable = { lazy: false };
+
 /** 短い半径の既定：円・円弧は大きさ（真円）と同じ、ほかは 0。詰めた形ではこれと違う図形だけを表に持つ */
 export function size2Default(kind: number, size: number): number {
   return kind === KIND.arc || kind === KIND.circle ? size : 0;
@@ -441,7 +471,7 @@ export class Palette {
   }
 }
 
-type Typed = Float32Array | Uint8Array | Uint16Array | Uint32Array | Int32Array;
+type Typed = Float32Array | Float64Array | Uint8Array | Uint16Array | Uint32Array | Int32Array;
 
 /** 1 つの区切りに入れる要素の数（2 の累乗） */
 const CHUNK_BITS = 14;
@@ -530,6 +560,7 @@ const u8 = (n: number) => new Uint8Array(n);
 const u16 = (n: number) => new Uint16Array(n);
 const u32 = (n: number) => new Uint32Array(n);
 const i32 = (n: number) => new Int32Array(n);
+const f64 = (n: number) => new Float64Array(n);
 
 /** Builder の形式ごとの設定 */
 export interface BuilderOptions {
@@ -561,8 +592,34 @@ export class Builder {
   snapPointEntity = new Buf(u32);
   /** 円・円弧・楕円の元の式（Scene.curves と同じ並び） */
   curves: number[] = [];
-  /** curves の 1 件ごとの線分の範囲 [最初の線分, 本数, ...] */
+  /** curves の 1 件ごとの線分の範囲 [最初の線分, 本数, ...]（仮の番号） */
   curveLines: number[] = [];
+
+  // ---- 段階5-6 第2段階：円・円弧の線分を持たない形 ----
+  /** 円・円弧の線分を持たない形で作るか（作り始めに lineTable から決める） */
+  readonly lazy = lineTable.lazy;
+  /** 線分の仮の番号の数（持たなかった円の線分も数える。今の形の線分の数と同じ） */
+  private vLen = 0;
+  /** 区切りの表 [仮の番号の始まり, 中身]（Scene.segRuns） */
+  private segRuns: Buf<Uint32Array> | null = this.lazy ? new Buf(u32) : null;
+  /** いま linePos などに積んでいる線分のひと続きが、区切りの表に入っているか */
+  private physOpen = false;
+  /** 線分を持たなかった曲線の、いちばん後ろの線分の次（仮の番号）。これより前から始まる式は持たない形にしない */
+  private lazyEnd = 0;
+  /** curveStart で覚えた、曲線を書き始めた所（仮の番号）と、そこまでの図形の長さ（破線の位置） */
+  private markAt = -1;
+  private markDist = 0;
+  /** 曲線ごとの欄（Scene.curveColor など。curves と同じ並び） */
+  private cColor: Buf<Uint16Array> | null = this.lazy ? new Buf(u16) : null;
+  private cLayer: Buf<Uint8Array> | null = this.lazy ? new Buf(u8) : null;
+  private cStyle: Buf<Uint8Array> | null = this.lazy ? new Buf(u8) : null;
+  private cSnap: Buf<Uint8Array> | null = this.lazy ? new Buf(u8) : null;
+  private cDist: Buf<Float64Array> | null = this.lazy ? new Buf(f64) : null;
+  private cBox: Buf<Float32Array> | null = this.lazy ? new Buf(f32) : null;
+  /** 線分を持たなかった曲線・確かめて線分のまま持った曲線とその線分の数 */
+  lazyCurves = 0;
+  keptCurves = 0;
+  keptLines = 0;
   layerCounts = new Uint32Array(256);
 
   // 図形ごとの属性
@@ -686,7 +743,7 @@ export class Builder {
     if (this.open && !this.entLineStart) this.keepRanges();
     this.cur = this.entKind.len;
     this.open = true;
-    this.curLineStart = this.lineLayer.len;
+    this.curLineStart = this.vLen;
     this.curTriStart = this.triEntity.len;
     this.curLost = this.lost;
     this.curSnap = this.snapPoint.len;
@@ -727,7 +784,7 @@ export class Builder {
   end(size = 0, length = 0, size2 = 0): void {
     const i = this.cur;
     this.open = false;
-    const lines = this.lineLayer.len - this.curLineStart;
+    const lines = this.vLen - this.curLineStart;
     const tris = this.triEntity.len - this.curTriStart;
     if (this.lost !== this.curLost && lines === 0 && tris === 0) {
       // 上限で線も塗りも 1 つも出なかった図形（線の出ない円など）は、吸着点と曲線の式も取り消す。
@@ -738,6 +795,15 @@ export class Builder {
       this.snapPointEntity.truncate(this.curSnap / 2);
       this.curves.length = this.curCurves;
       this.curveLines.length = this.curCurveLines;
+      if (this.lazy) {
+        const k = this.curCurves / CURVE_STRIDE;
+        this.cColor!.truncate(k);
+        this.cLayer!.truncate(k);
+        this.cStyle!.truncate(k);
+        this.cSnap!.truncate(k * 3);
+        this.cDist!.truncate(k);
+        this.cBox!.truncate(k * 4);
+      }
     }
     this.entLineCount?.push(lines);
     this.entTriCount?.push(tris);
@@ -784,23 +850,38 @@ export class Builder {
     const begun = this.entKind.len;
     const ended = this.open ? begun - 1 : begun;
     const ls = new Buf(u32), lc = new Buf(u32), ts = new Buf(u32), tc = new Buf(u32);
-    const walk = (owner: Buf<Uint32Array>, start: Buf<Uint32Array>, count: Buf<Uint32Array>): void => {
+    const walk = (get: (p: number) => number, n: number, start: Buf<Uint32Array>, count: Buf<Uint32Array>): void => {
       let p = 0;
-      const n = owner.len;
       for (let e = 0; e < begun; e++) {
-        while (p < n && owner.get(p) < e) p++;
+        while (p < n && get(p) < e) p++;
         const s0 = p;
-        while (p < n && owner.get(p) === e) p++;
+        while (p < n && get(p) === e) p++;
         start.push(s0);
         if (e < ended) count.push(p - s0);
       }
     };
-    walk(this.lineEntity, ls, lc);
-    walk(this.triEntity, ts, tc);
+    // 線分は仮の番号で（持たない円の線分は、その円の図形の番号）
+    walk(this.lazy ? this.virtualEntity() : (p) => this.lineEntity.get(p), this.vLen, ls, lc);
+    walk((p) => this.triEntity.get(p), this.triEntity.len, ts, tc);
     this.entLineStart = ls;
     this.entLineCount = lc;
     this.entTriStart = ts;
     this.entTriCount = tc;
+  }
+
+  /**
+   * 仮の番号 p の線分の図形の番号を返す関数（p は増える順に呼ぶ。区切りの表を前から読み進める）。
+   * keepRanges でだけ使う
+   */
+  private virtualEntity(): (p: number) => number {
+    const runs = this.segRuns!;
+    const nr = runs.len >> 1;
+    let r = 0;
+    return (p: number): number => {
+      while (r + 1 < nr && runs.get((r + 1) * 2) <= p) r++;
+      const code = runs.get(r * 2 + 1);
+      return code & 1 ? this.curves[(code >>> 1) * CURVE_STRIDE] : this.lineEntity.get((code >>> 1) + (p - runs.get(r * 2)));
+    };
   }
 
   /** 閉じていない図形に線分・三角形を足す前に呼ぶ（前提が崩れるなら範囲の欄を持つ形に切り替える） */
@@ -825,7 +906,8 @@ export class Builder {
     // 壊れたファイルでは座標が NaN や Infinity になりうる。
     // そのまま入れると範囲計算も索引も総崩れになるので、ここで落とす。
     if (!finite4(x1, y1, x2, y2)) return;
-    if (this.linePos.len >= MAX_LINE_FLOATS) {
+    // 上限は仮の番号の数で見る（持たない円の線分も数える。切れる所は今の形と同じ）
+    if (this.vLen * 4 >= MAX_LINE_FLOATS) {
       this.cut('lines');
       this.lose('lines');
       // 寸法線は、累進寸法の列が欠けた寸法とつながっているかを見分けるために位置だけ覚えておく
@@ -836,6 +918,12 @@ export class Builder {
       return;
     }
     this.checkOpen();
+    if (this.segRuns && !this.physOpen) {
+      // 線分を持つひと続きの始まり（仮の番号・実の番号）を区切りの表に入れる
+      this.segRuns.push(this.vLen, this.lineLayer.len * 2);
+      this.physOpen = true;
+    }
+    this.vLen++;
     this.linePos.push(x1, y1, x2, y2);
     this.lineColor.push(color);
     this.lineLayer.push(layer);
@@ -873,9 +961,19 @@ export class Builder {
     this.snapPointEntity.push(this.cur);
   }
 
-  /** いま積んである線分の数（曲線の式に線分の範囲を持たせるときの始まり） */
+  /** いま積んである線分の数（仮の番号。曲線の式に線分の範囲を持たせるときの始まり） */
   get lineCount(): number {
-    return this.lineLayer.len;
+    return this.vLen;
+  }
+
+  /**
+   * 曲線（ふくらみの弧など、図形の途中から始まる式）を書き始める所。lineCount と同じ値を返し、
+   * そこまでの図形の長さ（破線の位置）も覚えておく（線分を持たない形で、その曲線の破線の位置を作り直すため）
+   */
+  curveStart(): number {
+    this.markAt = this.vLen;
+    this.markDist = this.curDist;
+    return this.vLen;
   }
 
   /**
@@ -890,7 +988,146 @@ export class Builder {
     if (!v.every(Number.isFinite)) return;
     if (!(Math.abs(ux * vy - uy * vx) > 1e-9 * (ux * ux + uy * uy + vx * vx + vy * vy))) return;
     this.curves.push(this.cur, ...v);
-    this.curveLines.push(from, this.lineLayer.len - from);
+    this.curveLines.push(from, this.vLen - from);
+    if (this.lazy) this.tryLazy(from);
+  }
+
+  /**
+   * 段階5-6 第2段階：いま足した式（curves の最後の 1 件）の線分を、元の式から作り直して 1 ビットも違わなければ、
+   * 線分を持たない形にする（積んだ線分を取り消し、区切りの表に「曲線」として入れる）。違えば今までどおり線分で持つ。
+   * 線分のまま持つのは：作り直しが 1 ビットでも違う（位置・破線の位置）、上限などで欠けた（途中で切れた）、
+   * 範囲がほかの式と重なる、図形の始まりでも curveStart の所でもない所から始まる、
+   * 色・レイヤ・線種・図形の番号・吸着の印が途中で変わる
+   */
+  private tryLazy(from: number): void {
+    const k = this.curves.length / CURVE_STRIDE - 1;
+    // 欄はどの式にも積む（線分のまま持つ式は使わない値）
+    this.cColor!.push(0);
+    this.cLayer!.push(0);
+    this.cStyle!.push(0);
+    this.cSnap!.push(0, 0, 0);
+    this.cDist!.push(0);
+    this.cBox!.push(0, 0, 0, 0);
+    const cnt = this.vLen - from;
+    const dist0 = from === this.curLineStart ? 0 : from === this.markAt ? this.markDist : NaN;
+    const pBase = this.lineLayer.len - cnt;
+    const ok = cnt >= 1 && this.lost === this.curLost && from >= this.lazyEnd && this.physOpen
+      && pBase >= 0 && Number.isFinite(dist0) && this.verifyCurve(k, pBase, cnt, dist0);
+    if (!ok) {
+      if (cnt >= 1) { this.keptCurves++; this.keptLines += cnt; }
+      return;
+    }
+    // 積んだ線分を取り消す（この式の分だけ。前の線分のひと続きは残す）
+    this.linePos.truncate(pBase * 4);
+    this.lineColor.truncate(pBase);
+    this.lineLayer.truncate(pBase);
+    this.lineSnap.truncate(pBase);
+    this.lineEntity.truncate(pBase);
+    this.lineStyle.truncate(pBase);
+    this.lineDist.truncate(pBase);
+    const runs = this.segRuns!;
+    const last = runs.len - 2;
+    if (runs.get(last) === from) runs.set(last + 1, k * 2 + 1);
+    else runs.push(from, k * 2 + 1);
+    this.physOpen = false;
+    this.lazyEnd = this.vLen;
+    this.lazyCurves++;
+  }
+
+  /**
+   * 式 k の線分 cnt 本（実の番号 pBase から）を元の式から作り直し、積んだ値と 1 ビットも違わないかを確かめる。
+   * 同じなら曲線ごとの欄（色・レイヤ・線種・吸着の印・破線の始まり・範囲）を埋めて true。
+   * 点は c + u·cosθ + v·sinθ、θ = 開始角 + (円弧角 × s) ÷ 本数（読み込みで折るときと同じ式）。
+   * 破線の位置は、始まりの長さ dist0（倍精度）に、作り直した点のあいだの長さを順に足したもの（addSegment と同じ足し方）
+   */
+  private verifyCurve(k: number, pBase: number, cnt: number, dist0: number): boolean {
+    const c = this.curves, o = k * CURVE_STRIDE;
+    const ent = c[o], cx = c[o + 1], cy = c[o + 2], ux = c[o + 3], uy = c[o + 4], vx = c[o + 5], vy = c[o + 6];
+    const st = c[o + 7], sw = c[o + 8];
+    const pos = this.linePos, col = this.lineColor, lay = this.lineLayer, snp = this.lineSnap;
+    const en = this.lineEntity, sty = this.lineStyle, dst = this.lineDist;
+    const c0 = col.get(pBase), l0 = lay.get(pBase), y0 = sty.get(pBase);
+    const sFirst = snp.get(pBase), sLast = snp.get(pBase + cnt - 1), sMid = cnt > 2 ? snp.get(pBase + 1) : 0;
+    // θ は折るときと同じ式で（s = 0 も st + (sw × 0) ÷ cnt。-0 の扱いまで同じにする）
+    const th0 = st + (sw * 0) / cnt;
+    let ax = cx + ux * Math.cos(th0) + vx * Math.sin(th0);
+    let ay = cy + uy * Math.cos(th0) + vy * Math.sin(th0);
+    let d = dist0;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let s = 0; s < cnt; s++) {
+      const p = pBase + s;
+      if (en.get(p) !== ent || col.get(p) !== c0 || lay.get(p) !== l0 || sty.get(p) !== y0) return false;
+      const want = s === 0 ? sFirst : s === cnt - 1 ? sLast : sMid;
+      if (snp.get(p) !== want) return false;
+      const th = st + (sw * (s + 1)) / cnt;
+      const cs = Math.cos(th), sn = Math.sin(th);
+      const bx = cx + ux * cs + vx * sn;
+      const by = cy + uy * cs + vy * sn;
+      const fx1 = Math.fround(ax), fy1 = Math.fround(ay), fx2 = Math.fround(bx), fy2 = Math.fround(by);
+      if (!Object.is(pos.get(p * 4), fx1) || !Object.is(pos.get(p * 4 + 1), fy1)
+        || !Object.is(pos.get(p * 4 + 2), fx2) || !Object.is(pos.get(p * 4 + 3), fy2)) return false;
+      if (!Object.is(dst.get(p), Math.fround(d))) return false;
+      d += Math.hypot(bx - ax, by - ay);
+      if (fx1 < minX) minX = fx1;
+      if (fx1 > maxX) maxX = fx1;
+      if (fy1 < minY) minY = fy1;
+      if (fy1 > maxY) maxY = fy1;
+      if (fx2 < minX) minX = fx2;
+      if (fx2 > maxX) maxX = fx2;
+      if (fy2 < minY) minY = fy2;
+      if (fy2 > maxY) maxY = fy2;
+      ax = bx;
+      ay = by;
+    }
+    this.cColor!.set(k, c0);
+    this.cLayer!.set(k, l0);
+    this.cStyle!.set(k, y0);
+    this.cSnap!.set(k * 3, sFirst);
+    this.cSnap!.set(k * 3 + 1, sMid);
+    this.cSnap!.set(k * 3 + 2, sLast);
+    this.cDist!.set(k, dist0);
+    this.cBox!.set(k * 4, minX);
+    this.cBox!.set(k * 4 + 1, minY);
+    this.cBox!.set(k * 4 + 2, maxX);
+    this.cBox!.set(k * 4 + 3, maxY);
+    return true;
+  }
+
+  /** 仮の番号の数（今の形の線分の数と同じ） */
+  get virtualLines(): number {
+    return this.vLen;
+  }
+
+  /** 段階5-6 第2段階の表（線分を持たない曲線が 1 つも無ければ null。そのときは今の形と同じ） */
+  lazyColumns(): Partial<Scene> | null {
+    if (!this.lazy) return null;
+    const stats = { lazy: this.lazyCurves, kept: this.keptCurves, keptLines: this.keptLines };
+    if (this.lazyCurves === 0) {
+      return { curveKeep: stats };
+    }
+    const runs = this.segRuns!.trim();
+    const n = this.vLen;
+    // 64 本ごとの目次：仮の番号 j × 64 が入る区切り
+    const index = new Uint32Array(Math.ceil(n / 64));
+    const nr = runs.length >> 1;
+    let r = 0;
+    for (let j = 0; j < index.length; j++) {
+      const at = j * 64;
+      while (r + 1 < nr && runs[(r + 1) * 2] <= at) r++;
+      index[j] = r;
+    }
+    return {
+      segRuns: runs,
+      segIndex: index,
+      segCount: n,
+      curveColor: this.cColor!.trim(),
+      curveLayer: this.cLayer!.trim(),
+      curveStyle: this.cStyle!.trim(),
+      curveSnap: this.cSnap!.trim(),
+      curveDist: this.cDist!.trim(),
+      curveBox: this.cBox!.trim(),
+      curveKeep: stats,
+    };
   }
 
   /** 打ち切りの印を立てる。cause は当たった上限（最初のものを覚える） */
@@ -927,7 +1164,7 @@ export class Builder {
 
   /** 画面に出したものの量（線分・三角形・文字・丸の数の和。増えたかどうかだけを見る。吸着点は見えないので入れない） */
   private get drawn(): number {
-    return this.linePos.len + this.triPos.len + this.texts.length + this.dotPos.len;
+    return this.vLen * 4 + this.triPos.len + this.texts.length + this.dotPos.len;
   }
 
   /** いちばん外側の図形（部品の配置・寸法も 1 つ）を書き出し始める。入れ子で呼んでもよい（外側だけを数える） */
@@ -1073,6 +1310,8 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
     curveLines: Uint32Array.from(b.curveLines),
   };
   if (x.origin) scene.origin = x.origin;
+  const lazy = b.lazyColumns();
+  if (lazy) Object.assign(scene, lazy);
   const missing = b.missingReport();
   if (missing) scene.missing = missing;
   scene.placements = b.placed;

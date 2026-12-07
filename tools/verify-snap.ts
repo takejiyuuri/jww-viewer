@@ -2,6 +2,7 @@
 // グリッド索引の走査順に引きずられて遠い図形へ吸着していないか、交点を取りこぼしていないか、
 // 円・円弧を折った継ぎ目を端点にしていないか、円・円弧との交点が元の曲線の上に乗っているかを見る。
 // 合成した図形で答えの分かっている場面を確かめたあと、引数に渡した図面でも総当たりと突き合わせる。
+import { lines as fullLines } from './full-lines.ts';
 import { readFileSync } from 'node:fs';
 import { sampleFiles } from './samples.mjs';
 import { parseJww } from '../src/jww/parser.ts';
@@ -68,8 +69,8 @@ interface Best {
 
 /** 索引を使わずに、すべての線分と点から最良の候補を求める */
 function bruteForce(scene: Scene, curveOf: CurveMap, x: number, y: number, radius: number): Best | null {
-  const pos = scene.linePos;
-  const snap = scene.lineSnap;
+  const pos = fullLines(scene).linePos;
+  const snap = fullLines(scene).lineSnap;
   const r2 = radius * radius;
   let best: Best | null = null;
 
@@ -125,8 +126,8 @@ function bruteForce(scene: Scene, curveOf: CurveMap, x: number, y: number, radiu
  */
 function fakeSnap(scene: Scene, curveOf: CurveMap, got: SnapResult): string | null {
   if (got.kind !== 'endpoint' && got.kind !== 'midpoint') return null;
-  const pos = scene.linePos;
-  const snap = scene.lineSnap;
+  const pos = fullLines(scene).linePos;
+  const snap = fullLines(scene).lineSnap;
   for (let i = 0; i < pos.length / 4; i++) {
     const f = snap[i];
     const ax = pos[i * 4], ay = pos[i * 4 + 1];
@@ -146,7 +147,7 @@ function fakeSnap(scene: Scene, curveOf: CurveMap, got: SnapResult): string | nu
 /** 円・円弧を折った線分の、端・中点の扱い（lineSnap のビット）が正しいか */
 function checkFlags(scene: Scene, label: string): void {
   const e = expandEntities(scene);
-  const snap = scene.lineSnap;
+  const snap = fullLines(scene).lineSnap;
   const ends = SNAP_FLAG.start | SNAP_FLAG.end;
   let bad = 0;
   for (let k = 0; k < e.count; k++) {
@@ -271,7 +272,7 @@ const dist = (p: { x: number; y: number }, x: number, y: number): number => Math
     const mid = index.query(mx + 0.03, my + 0.02, 1);
     if (mid.kind !== 'midpoint' || dist(mid, mx, my) > 1e-9) fail('円弧の中点が円弧の上の真ん中にならない', mid);
     // 継ぎ目（折れ線の頂点）のすぐ外側を押す
-    const pos = scene.linePos;
+    const pos = fullLines(scene).linePos;
     const [s, n0] = entLines(scene, 0);
     let seams = 0;
     for (let j = s + 1; j < s + n0 - 1; j++) {
@@ -379,7 +380,7 @@ const dist = (p: { x: number; y: number }, x: number, y: number): number => Math
     const got = index.query(0.3, 0.3, 10);
     if (got.kind !== 'endpoint' || dist(got, 0, 0) > 1e-9) fail('密な行の上にある壁の角に吸着しない', got);
     const near = index.nearestLine(0.3, 0.3, 10);
-    const ent = near.index >= 0 ? scene.lineEntity[near.index] : -1;
+    const ent = near.index >= 0 ? fullLines(scene).lineEntity[near.index] : -1;
     if (ent < 24000 || Math.abs(near.dist - 0.3) > 1e-6) fail('密な行の上にある壁を拾わない', near);
   }
 
@@ -414,7 +415,7 @@ for (const file of sampleFiles()) {
   for (let k = 0; k < e.count; k++) {
     if ((e.kind[k] !== KIND.arc && e.kind[k] !== KIND.circle) || e.lineCount[k] < 3) continue;
     const j = e.lineStart[k] + (e.lineCount[k] >> 1);
-    seams.push([scene.linePos[j * 4], scene.linePos[j * 4 + 1]]);
+    seams.push([fullLines(scene).linePos[j * 4], fullLines(scene).linePos[j * 4 + 1]]);
   }
 
   // iPhone 縦持ち相当の画面に収めたときの倍率を基準に、拡大率を変えて試す
@@ -438,9 +439,9 @@ for (const file of sampleFiles()) {
       // 実在する線分の端点のそば、図面の中の無作為な位置、円・円弧の継ぎ目のすぐそばを 1/3 ずつ
       let x: number, y: number;
       if (n % 3 === 0) {
-        const seg = Math.floor((n / TRIALS) * (scene.linePos.length / 4));
-        x = scene.linePos[seg * 4] + radius * 0.35;
-        y = scene.linePos[seg * 4 + 1] - radius * 0.35;
+        const seg = Math.floor((n / TRIALS) * (fullLines(scene).linePos.length / 4));
+        x = fullLines(scene).linePos[seg * 4] + radius * 0.35;
+        y = fullLines(scene).linePos[seg * 4 + 1] - radius * 0.35;
       } else if (n % 3 === 1 || seams.length === 0) {
         x = b.minX + random() * (b.maxX - b.minX);
         y = b.minY + random() * (b.maxY - b.minY);

@@ -3,6 +3,7 @@
 // 循環する複合図形で止まらないこと・壊れたファイルで落ちないことを確かめる。
 // P21 は、同じ図面を AP202 に書き直したもの（sxf-p21.ts）が SFC と同じ Scene になるか、\X2\ の文字列、
 // B スプライン、循環する参照で止まること、壊れた P21 で落ちないことを確かめる
+import { lines as fullLines } from './full-lines.ts';
 import { loadDrawing } from '../src/formats/load.ts';
 import { detectFormat, unsupportedReason } from '../src/formats/detect.ts';
 import { KIND, type Scene } from '../src/render/builder.ts';
@@ -34,12 +35,12 @@ function layerNo(info: LoadedInfo, name: string): number {
 
 /** 端点が (x1,y1)-(x2,y2) の線分を持つ図形 */
 function segmentAt(scene: Scene, x1: number, y1: number, x2: number, y2: number, tol = 1e-3): number[] {
-  const p = scene.linePos;
+  const p = fullLines(scene).linePos;
   const out: number[] = [];
   for (let i = 0; i < p.length / 4; i++) {
     const a = near(p[i * 4], x1, tol) && near(p[i * 4 + 1], y1, tol) && near(p[i * 4 + 2], x2, tol) && near(p[i * 4 + 3], y2, tol);
     const b = near(p[i * 4], x2, tol) && near(p[i * 4 + 1], y2, tol) && near(p[i * 4 + 2], x1, tol) && near(p[i * 4 + 3], y1, tol);
-    if (a || b) out.push(scene.lineEntity[i]);
+    if (a || b) out.push(fullLines(scene).lineEntity[i]);
   }
   return out;
 }
@@ -140,7 +141,7 @@ check('SFC は開ける形式', unsupportedReason('sfc') === null);
     check('寸法線の実寸は 1000 mm、寸法は枠 1', near(e.size[dims[0]] * scene.scales[e.group[dims[0]]], 1000, 1e-2)
       && e.group[dims[0]] === 1, [e.size[dims[0]], e.group[dims[0]]]);
     let auxSnap = 0;
-    for (let i = 0; i < scene.lineEntity.length; i++) if (aux.includes(scene.lineEntity[i]) && scene.lineSnap[i]) auxSnap++;
+    for (let i = 0; i < fullLines(scene).lineEntity.length; i++) if (aux.includes(fullLines(scene).lineEntity[i]) && fullLines(scene).lineSnap[i]) auxSnap++;
     check('補助線は吸着しない', auxSnap === 0, auxSnap);
   }
 
@@ -155,8 +156,8 @@ check('SFC は開ける形式', unsupportedReason('sfc') === null);
   let patternSnap = 0;
   if (pattern !== undefined) {
     for (let k = e.lineStart[pattern]; k < e.lineStart[pattern] + e.lineCount[pattern]; k++) {
-      if (scene.lineSnap[k]) patternSnap++;
-      const dx = scene.linePos[k * 4 + 2] - scene.linePos[k * 4], dy = scene.linePos[k * 4 + 3] - scene.linePos[k * 4 + 1];
+      if (fullLines(scene).lineSnap[k]) patternSnap++;
+      const dx = fullLines(scene).linePos[k * 4 + 2] - fullLines(scene).linePos[k * 4], dy = fullLines(scene).linePos[k * 4 + 3] - fullLines(scene).linePos[k * 4 + 1];
       if (!near(Math.abs(dx), Math.abs(dy), 1e-3)) patternSnap += 1000;
     }
   }
@@ -166,7 +167,7 @@ check('SFC は開ける形式', unsupportedReason('sfc') === null);
   // スプライン・クロソイド・楕円弧・点・引出し線
   const splines = ofKind(scene, KIND.spline);
   check('スプラインとクロソイド', splines.length === 2, splines.length);
-  const clothoid = splines.find((i) => near(scene.linePos[e.lineStart[i] * 4], 200, 1e-6));
+  const clothoid = splines.find((i) => near(fullLines(scene).linePos[e.lineStart[i] * 4], 200, 1e-6));
   check('クロソイドの長さ 50', clothoid !== undefined && near(e.size[clothoid], 50, 0.05), clothoid !== undefined ? e.size[clothoid] : null);
   check('楕円弧', ofKind(scene, KIND.arc).some((i) => near(e.size[i], 20, 1e-6) && near(e.size2[i], 10, 1e-6)));
   check('点', ofKind(scene, KIND.point).length === 1 && scene.dotPos.length === 3);
@@ -203,7 +204,7 @@ check('SFC は開ける形式', unsupportedReason('sfc') === null);
   try {
     const doc = parseSfc(buf(sjis(head + broken)));
     const r = buildSxfScene(doc);
-    ok = r.scene.linePos.every(Number.isFinite);
+    ok = fullLines(r.scene).linePos.every(Number.isFinite);
   } catch (err) {
     ok = false;
     console.log(err);
@@ -232,7 +233,7 @@ function digest(scene: Scene): string {
   const str = (x: string): void => bytes(new TextEncoder().encode(`${x}\0`));
   const e = expandEntities(scene);
   for (const v of [
-    scene.linePos, scene.lineColor, scene.lineLayer, scene.lineSnap, scene.lineEntity, scene.lineStyle, scene.lineDist,
+    fullLines(scene).linePos, fullLines(scene).lineColor, fullLines(scene).lineLayer, fullLines(scene).lineSnap, fullLines(scene).lineEntity, fullLines(scene).lineStyle, fullLines(scene).lineDist,
     scene.dashes, scene.dotPos, scene.triPos, scene.triColor, scene.triLayer, scene.triEntity, scene.snapPoint,
     scene.scales, scene.colors, scene.colorGroup, scene.layerCounts, scene.curves,
     e.kind, e.layer, e.pen, e.style, e.color, e.block, e.lineStart, e.lineCount, e.triStart, e.triCount, e.group, e.text,
@@ -267,7 +268,7 @@ check('寄せの名前', alignment('baseline left') === 1 && alignment('centre c
   check('P21 の用紙と縮尺の枠', info.paperLabel === 'A3 横' && info.scaleSlots.length === 2 && info.scaleSlots[1].scale === 100,
     [info.paperLabel, info.scaleSlots]);
   const a = digest(fromSfc.scene), b = digest(scene);
-  check('同じ図面の SFC と P21 で Scene の指紋が同じ', a === b, [a, b, fromSfc.scene.linePos.length, scene.linePos.length,
+  check('同じ図面の SFC と P21 で Scene の指紋が同じ', a === b, [a, b, fullLines(fromSfc.scene).linePos.length, fullLines(scene).linePos.length,
     fromSfc.scene.entities.count, scene.entities.count, fromSfc.scene.texts.length, scene.texts.length]);
   if (a !== b) {
     // 違うところを探す手がかり
@@ -306,7 +307,7 @@ check('寄せの名前', alignment('baseline left') === 1 && alignment('centre c
   const e = expandEntities(scene);
   const sp = ofKind(scene, KIND.spline);
   check('P21 の B スプライン（直線は長さ 10、有理の 2 次は (0,5) から）', sp.length >= 2 && near(e.size[sp[0]], 10, 1e-6)
-    && near(scene.linePos[e.lineStart[sp[1]] * 4], 0, 1e-6) && near(scene.linePos[e.lineStart[sp[1]] * 4 + 1], 5, 1e-6),
+    && near(fullLines(scene).linePos[e.lineStart[sp[1]] * 4], 0, 1e-6) && near(fullLines(scene).linePos[e.lineStart[sp[1]] * 4 + 1], 5, 1e-6),
   sp.map((i) => e.size[i]));
   check('循環する参照で止まる', performance.now() - t0 < 5000 && info.format === 'p21');
 }
@@ -325,7 +326,7 @@ check('寄せの名前', alignment('baseline left') === 1 && alignment('centre c
   for (const c of cases) {
     try {
       const r = buildSxfScene(ap202ToSxf(parseP21(buf(new TextEncoder().encode(head + c)))));
-      if (!r.scene.linePos.every(Number.isFinite)) ok = false;
+      if (!fullLines(r.scene).linePos.every(Number.isFinite)) ok = false;
     } catch (err) {
       // DATA 節のないものは理由を出して断る
       if (!(c === 'no data section' && /DATA/.test((err as Error).message))) { ok = false; console.log(err); }
@@ -350,7 +351,7 @@ check('寄せの名前', alignment('baseline left') === 1 && alignment('centre c
       const t0 = performance.now();
       try {
         const r = loadSxf(buf(b), 'x', format).scene;
-        if (!r.linePos.every(Number.isFinite) || !r.triPos.every(Number.isFinite)) bad++;
+        if (!fullLines(r).linePos.every(Number.isFinite) || !r.triPos.every(Number.isFinite)) bad++;
       } catch (err) {
         if (!/DATA/.test((err as Error).message)) { bad++; if (bad < 3) console.log(format, k, err); }
       }
