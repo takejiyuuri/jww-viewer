@@ -1,5 +1,6 @@
 import { CURVE_STRIDE, KIND, SNAP_FLAG, type Scene } from '../render/geometry.ts';
 import { entLines } from '../render/entities.ts';
+import { segsOf, type SegReader } from '../render/segs.ts';
 
 export type SnapKind = 'endpoint' | 'center' | 'intersection' | 'midpoint' | 'online' | 'free';
 
@@ -42,19 +43,6 @@ const CROSS_MAX = 60;
  * （A0 の用紙の中なら丸めはこれより小さい）。はみ出して外れても、そこには端点の候補がある
  */
 const LEN_EPS = 1e-4;
-
-/** 点と線分の距離の 2 乗 */
-function segDist2(pos: Float32Array, i: number, x: number, y: number): number {
-  const ax = pos[i * 4], ay = pos[i * 4 + 1];
-  const bx = pos[i * 4 + 2], by = pos[i * 4 + 3];
-  const dx = bx - ax, dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  let t = len2 > 1e-12 ? ((x - ax) * dx + (y - ay) * dy) / len2 : 0;
-  t = t < 0 ? 0 : t > 1 ? 1 : t;
-  const px = ax + dx * t - x;
-  const py = ay + dy * t - y;
-  return px * px + py * py;
-}
 
 /**
  * 円・円弧・楕円（弧）の元の式。曲線上の点は (cx, cy) + (ux, uy)·cosθ + (vx, vy)·sinθ で、
@@ -298,7 +286,7 @@ function curveRange(scene: Scene, k: number, lines: number): [number, number] {
  * 吸着の索引は curveIndex（範囲だけを持つ軽い形）を使う。これは同じ答えになるかを確かめるための元の形
  */
 export function curveIndexArray(scene: Scene): Int32Array {
-  const lines = scene.lineEntity.length;
+  const lines = segsOf(scene).count;
   const out = new Int32Array(lines).fill(-1);
   for (let k = 0; k < scene.curves.length / CURVE_STRIDE; k++) {
     const [from, to] = curveRange(scene, k, lines);
@@ -314,7 +302,7 @@ export function curveIndexArray(scene: Scene): Int32Array {
  * 並びが崩れている・重なっているときは、線分ごとの表に戻す（どちらでも答えは curveIndexArray と同じ）
  */
 export function curveIndex(scene: Scene): CurveMap {
-  const lines = scene.lineEntity.length;
+  const lines = segsOf(scene).count;
   const n = Math.floor(scene.curves.length / CURVE_STRIDE);
   const from = new Int32Array(n);
   const to = new Int32Array(n);
@@ -338,10 +326,11 @@ export function curveIndex(scene: Scene): CurveMap {
  * 線分 i の上で (x, y) にいちばん近い点。円・円弧を折った線分なら、元の曲線の上に移した点。
  * 長さのない線分なら null
  */
-export function onlinePoint(scene: Scene, curveOf: CurveMap, i: number, x: number, y: number): [number, number] | null {
-  const pos = scene.linePos;
-  const ax = pos[i * 4], ay = pos[i * 4 + 1];
-  const dx = pos[i * 4 + 2] - ax, dy = pos[i * 4 + 3] - ay;
+export function onlinePoint(
+  scene: Scene, curveOf: CurveMap, i: number, x: number, y: number, segs: SegReader = segsOf(scene),
+): [number, number] | null {
+  const ax = segs.x1(i), ay = segs.y1(i);
+  const dx = segs.x2(i) - ax, dy = segs.y2(i) - ay;
   const len2 = dx * dx + dy * dy;
   if (!(len2 > 1e-12)) return null;
   let t = ((x - ax) * dx + (y - ay) * dy) / len2;
@@ -355,8 +344,8 @@ export function onlinePoint(scene: Scene, curveOf: CurveMap, i: number, x: numbe
 }
 
 /** 線分 i が円弧（両端のある曲線）の一部なら、その円弧の中点。そうでなければ null */
-export function arcMidpoint(scene: Scene, curveOf: CurveMap, i: number): [number, number] | null {
-  const e = scene.lineEntity[i];
+export function arcMidpoint(scene: Scene, curveOf: CurveMap, i: number, segs: SegReader = segsOf(scene)): [number, number] | null {
+  const e = segs.entity(i);
   const k = curveOf.of(i);
   // 円弧と、折れ線の中のふくらみの弧
   if (k < 0 || (scene.entities.kind[e] !== KIND.arc && scene.entities.kind[e] !== KIND.polyline)) return null;
@@ -372,16 +361,15 @@ export function arcMidpoint(scene: Scene, curveOf: CurveMap, i: number): [number
  * solved を渡すと、同じ直線と曲線の組は二度解かない（どの弦から辿っても答えは同じなので）
  */
 export function segmentCrossings(
-  scene: Scene, curveOf: CurveMap, i: number, j: number, out: number[], solved?: Set<number>,
+  scene: Scene, curveOf: CurveMap, i: number, j: number, out: number[], solved?: Set<number>, segs: SegReader = segsOf(scene),
 ): void {
-  const ei = scene.lineEntity[i], ej = scene.lineEntity[j];
+  const ei = segs.entity(i), ej = segs.entity(j);
   if (ei === ej) return;
-  const pos = scene.linePos;
   const ci = curveOf.of(i), cj = curveOf.of(j);
   if (ci < 0 && cj < 0) {
     const p = intersect(
-      pos[i * 4], pos[i * 4 + 1], pos[i * 4 + 2], pos[i * 4 + 3],
-      pos[j * 4], pos[j * 4 + 1], pos[j * 4 + 2], pos[j * 4 + 3],
+      segs.x1(i), segs.y1(i), segs.x2(i), segs.y2(i),
+      segs.x1(j), segs.y1(j), segs.x2(j), segs.y2(j),
     );
     if (p) out.push(p[0], p[1]);
     return;
@@ -394,12 +382,12 @@ export function segmentCrossings(
       if (solved.has(key)) return;
       solved.add(key);
     }
-    lineCurve(pos[line * 4], pos[line * 4 + 1], pos[line * 4 + 2], pos[line * 4 + 3], curveAt(scene.curves, k), out);
+    lineCurve(segs.x1(line), segs.y1(line), segs.x2(line), segs.y2(line), curveAt(scene.curves, k), out);
     return;
   }
   // 曲線どうし：弦の交点を手がかりに、両方の曲線の上に乗るまで詰める。詰められなければ弦の交点のまま
-  const ax = pos[i * 4], ay = pos[i * 4 + 1], bx = pos[i * 4 + 2], by = pos[i * 4 + 3];
-  const cx = pos[j * 4], cy = pos[j * 4 + 1], dx = pos[j * 4 + 2], dy = pos[j * 4 + 3];
+  const ax = segs.x1(i), ay = segs.y1(i), bx = segs.x2(i), by = segs.y2(i);
+  const cx = segs.x1(j), cy = segs.y1(j), dx = segs.x2(j), dy = segs.y2(j);
   const p = intersect(ax, ay, bx, by, cx, cy, dx, dy);
   if (!p) return;
   const reach = Math.max(Math.hypot(bx - ax, by - ay), Math.hypot(dx - cx, dy - cy));
@@ -424,6 +412,8 @@ export class SnapIndex {
   private pOffsets: Int32Array;
   private pItems: Int32Array;
   private scene: Scene;
+  /** 線分を読む窓口 */
+  private segs: SegReader;
   /**
    * 色番号ごとに吸着させるかどうか。null なら全部。
    * 画面で隠している色の線に吸着すると、見えない所に点が乗って混乱するため。
@@ -444,11 +434,13 @@ export class SnapIndex {
 
   constructor(scene: Scene) {
     this.scene = scene;
+    const segs = segsOf(scene);
+    this.segs = segs;
     this.curveOf = curveIndex(scene);
     const { bounds } = scene;
     const w = Math.max(bounds.maxX - bounds.minX, 1e-6);
     const h = Math.max(bounds.maxY - bounds.minY, 1e-6);
-    const segCount = scene.linePos.length / 4;
+    const segCount = segs.count;
     this.visited = new Uint16Array(segCount);
 
     // 1 セルあたり数本になるようにセル数を決める
@@ -464,12 +456,10 @@ export class SnapIndex {
     const counts = new Int32Array(cells);
     const bigList: number[] = [];
 
-    const pos = scene.linePos;
-
     // 1 パス目: セルごとの件数を数える。
     // 吸着先にしない線（寸法の補助線）も、タップで図形を拾うときのために載せておく
     for (let i = 0; i < segCount; i++) {
-      const r = this.cellRange(pos[i * 4], pos[i * 4 + 1], pos[i * 4 + 2], pos[i * 4 + 3]);
+      const r = this.cellRange(segs.x1(i), segs.y1(i), segs.x2(i), segs.y2(i));
       if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > BIG_SPAN) {
         bigList.push(i);
         continue;
@@ -486,7 +476,7 @@ export class SnapIndex {
     // 2 パス目: 実際に詰める
     const cursor = this.offsets.slice(0, cells);
     for (let i = 0; i < segCount; i++) {
-      const r = this.cellRange(pos[i * 4], pos[i * 4 + 1], pos[i * 4 + 2], pos[i * 4 + 3]);
+      const r = this.cellRange(segs.x1(i), segs.y1(i), segs.x2(i), segs.y2(i));
       if ((r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1) > BIG_SPAN) continue;
       for (let gy = r.y0; gy <= r.y1; gy++) {
         for (let gx = r.x0; gx <= r.x1; gx++) {
@@ -535,8 +525,8 @@ export class SnapIndex {
   lineVisible(i: number): boolean {
     const v = this.visibleColor;
     const l = this.visibleLayer;
-    return (!v || v[this.scene.lineColor[i]] === 1)
-      && (!l || l[this.scene.lineLayer[i]] === 1);
+    return (!v || v[this.segs.color(i)] === 1)
+      && (!l || l[this.segs.layer(i)] === 1);
   }
 
   private clampGx(v: number): number {
@@ -571,7 +561,7 @@ export class SnapIndex {
    * pickable が true なら、吸着先にしない線（寸法の補助線）も含める
    */
   private nearbySegments(x: number, y: number, r: number, limit: number, pickable = false): number[] {
-    const snap = this.scene.lineSnap;
+    const segs = this.segs;
     const gx0 = this.clampGx(Math.floor((x - r - this.minX) / this.cell));
     const gx1 = this.clampGx(Math.floor((x + r - this.minX) / this.cell));
     const gy0 = this.clampGy(Math.floor((y - r - this.minY) / this.cell));
@@ -582,7 +572,6 @@ export class SnapIndex {
       this.visit = 1;
     }
     const visit = this.visit;
-    const pos = this.scene.linePos;
     const r2 = r * r;
     // 近い limit 本を、いちばん遠いものが先頭に来るヒープで持つ
     const hd: number[] = [];
@@ -595,9 +584,9 @@ export class SnapIndex {
     const add = (i: number): void => {
       if (visited[i] === visit) return;
       visited[i] = visit;
-      if (!pickable && !snap[i]) return;
+      if (!pickable && !segs.snap(i)) return;
       if (!this.lineVisible(i)) return;
-      const d2 = segDist2(pos, i, x, y);
+      const d2 = segs.dist2(i, x, y);
       if (d2 > r2) return;
       if (hd.length < limit) {
         hd.push(d2);
@@ -658,11 +647,11 @@ export class SnapIndex {
    * radius は図面座標での許容半径。
    */
   query(x: number, y: number, radius: number): SnapResult {
-    const pos = this.scene.linePos;
+    const sg = this.segs;
     // 縮尺の判定に使うレイヤグループは、レイヤ番号の上位 4 ビット
     // 実寸に直すときのレイヤグループ（寸法は寸法そのもののグループ）
-    const { lineEntity, entities } = this.scene;
-    const group = (i: number): number => entities.group[lineEntity[i]];
+    const { entities } = this.scene;
+    const group = (i: number): number => entities.group[sg.entity(i)];
     const r2 = radius * radius;
 
     let best: SnapResult = { x, y, kind: 'free', glayer: 0 };
@@ -704,25 +693,24 @@ export class SnapIndex {
     }
 
     const segs = this.nearbySegments(x, y, radius, 400);
-    const snap = this.scene.lineSnap;
 
     for (const i of segs) {
-      const ax = pos[i * 4], ay = pos[i * 4 + 1];
-      const bx = pos[i * 4 + 2], by = pos[i * 4 + 3];
+      const ax = sg.x1(i), ay = sg.y1(i);
+      const bx = sg.x2(i), by = sg.y2(i);
       const g = group(i);
       // 円・円弧を折った線分の継ぎ目や弦の真ん中は、端点・中点にしない（SNAP_FLAG）
-      const f = snap[i];
+      const f = sg.snap(i);
       if (f & SNAP_FLAG.start) consider(ax, ay, 'endpoint', g);
       if (f & SNAP_FLAG.end) consider(bx, by, 'endpoint', g);
       if (f & SNAP_FLAG.mid) consider((ax + bx) / 2, (ay + by) / 2, 'midpoint', g);
       // 円弧の中点は元の式から求める（図形ごとに一度だけ）
       const k = this.curveOf.of(i);
-      if (k >= 0 && !this.arcMid.has(k)) this.arcMid.set(k, arcMidpoint(this.scene, this.curveOf, i));
+      if (k >= 0 && !this.arcMid.has(k)) this.arcMid.set(k, arcMidpoint(this.scene, this.curveOf, i, sg));
       const m = k >= 0 ? this.arcMid.get(k) : null;
       if (m) consider(m[0], m[1], 'midpoint', g);
 
       // 線上の最近点（円・円弧なら曲線そのものの上）
-      const q = onlinePoint(this.scene, this.curveOf, i, x, y);
+      const q = onlinePoint(this.scene, this.curveOf, i, x, y, sg);
       if (q) consider(q[0], q[1], 'online', g);
     }
 
@@ -733,19 +721,19 @@ export class SnapIndex {
     const solved = new Set<number>();
     for (let a = 0; a < cross.length; a++) {
       const i = cross[a];
-      const ax = pos[i * 4], ay = pos[i * 4 + 1];
-      const bx = pos[i * 4 + 2], by = pos[i * 4 + 3];
+      const ax = sg.x1(i), ay = sg.y1(i);
+      const bx = sg.x2(i), by = sg.y2(i);
       for (let b = a + 1; b < cross.length; b++) {
         const j = cross[b];
         hits.length = 0;
         if (!curved[a] && !curved[b]) {
           // 直線どうしがほとんどなので、ここは直に解く
-          if (lineEntity[i] === lineEntity[j]) continue;
-          const p = intersect(ax, ay, bx, by, pos[j * 4], pos[j * 4 + 1], pos[j * 4 + 2], pos[j * 4 + 3]);
+          if (sg.entity(i) === sg.entity(j)) continue;
+          const p = intersect(ax, ay, bx, by, sg.x1(j), sg.y1(j), sg.x2(j), sg.y2(j));
           if (!p) continue;
           hits.push(p[0], p[1]);
         } else {
-          segmentCrossings(this.scene, this.curveOf, i, j, hits, solved);
+          segmentCrossings(this.scene, this.curveOf, i, j, hits, solved, sg);
           if (hits.length === 0) continue;
         }
         // 交わる 2 本のレイヤグループが違うと、どちらの縮尺で測るべきか決まらない。
@@ -756,7 +744,7 @@ export class SnapIndex {
           if (gi === gj) {
             consider(hits[h], hits[h + 1], 'intersection', gi);
           } else {
-            const near = segDist2(pos, i, x, y) <= segDist2(pos, j, x, y) ? gi : gj;
+            const near = sg.dist2(i, x, y) <= sg.dist2(j, x, y) ? gi : gj;
             const sameScale = this.scene.scales[gi] === this.scene.scales[gj];
             consider(hits[h], hits[h + 1], 'intersection', near, !sameScale);
           }
@@ -773,7 +761,7 @@ export class SnapIndex {
    */
   nearestLine(x: number, y: number, radius: number): { index: number; dist: number } {
     const [index = -1] = this.nearbySegments(x, y, radius, 1, true);
-    return { index, dist: index >= 0 ? Math.sqrt(segDist2(this.scene.linePos, index, x, y)) : Infinity };
+    return { index, dist: index >= 0 ? Math.sqrt(this.segs.dist2(index, x, y)) : Infinity };
   }
 
   /**
@@ -782,7 +770,7 @@ export class SnapIndex {
    */
   linesNear(x: number, y: number, radius: number, limit = 200): { index: number; dist: number }[] {
     return this.nearbySegments(x, y, radius, limit, true)
-      .map((index) => ({ index, dist: Math.sqrt(segDist2(this.scene.linePos, index, x, y)) }));
+      .map((index) => ({ index, dist: Math.sqrt(this.segs.dist2(index, x, y)) }));
   }
 
   /**
@@ -856,11 +844,11 @@ export class SnapIndex {
     const px = horizontal ? targetX : originX;
     const py = horizontal ? originY : targetY;
 
-    const pos = this.scene.linePos;
+    const sg = this.segs;
     // 縮尺の判定に使うレイヤグループは、レイヤ番号の上位 4 ビット
     // 実寸に直すときのレイヤグループ（寸法は寸法そのもののグループ）
-    const { lineEntity, entities } = this.scene;
-    const group = (i: number): number => entities.group[lineEntity[i]];
+    const { entities } = this.scene;
+    const group = (i: number): number => entities.group[sg.entity(i)];
 
     let best: SnapResult = { x: px, y: py, kind: 'free', glayer: 0 };
     let bestScore = Infinity;
@@ -881,14 +869,13 @@ export class SnapIndex {
       }
     };
 
-    const snap = this.scene.lineSnap;
     const hits: number[] = [];
     /** 交点を求め終えた曲線（元の式の番号） */
     const solved = new Set<number>();
     for (const i of this.nearbySegments(px, py, radius, 400)) {
-      const ax = pos[i * 4], ay = pos[i * 4 + 1];
-      const bx = pos[i * 4 + 2], by = pos[i * 4 + 3];
-      const f = snap[i];
+      const ax = sg.x1(i), ay = sg.y1(i);
+      const bx = sg.x2(i), by = sg.y2(i);
+      const f = sg.snap(i);
 
       // 円・円弧・楕円は、折れ線ではなく元の曲線と拘束線との交点にする（曲線ごとに一度だけ）
       const k = this.curveOf.of(i);
