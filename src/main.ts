@@ -22,6 +22,7 @@ import { CHECK_SCREEN } from './checkbuild.ts';
 import { kReportText, runKCheck } from './kcheck.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
+import { segsOf } from './render/segs.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
@@ -888,7 +889,7 @@ class App {
       stage('parse', mb(buffer.byteLength));
       const finish = (r: LoadResponse | null): void => {
         if (r === null) stage('parse-stop');
-        else if (r.ok) stage('parse-ok', r.scene.entities.count / 1000, r.scene.linePos.length / 4000);
+        else if (r.ok) stage('parse-ok', r.scene.entities.count / 1000, segsOf(r.scene).count / 1000);
         else stage('parse-fail');
         clearInterval(timer);
         worker.terminate();
@@ -944,7 +945,7 @@ class App {
     stage('release', mb(this.shownSize));
     this.released = {
       key, name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
-      entities: scene.entities.count, lineFloats: scene.linePos.length,
+      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4,
     };
     const index = this.snapIndex;
     this.scene = null;
@@ -1018,7 +1019,7 @@ class App {
     // 吸着の索引は状態を書き換える前に作る（作れなければここで止まる）
     const index = new SnapIndex(scene);
     // 同じ中身でなければ当て直さない（図形の番号が合わなくなるため）
-    if (scene.entities.count !== r.entities || scene.linePos.length !== r.lineFloats || scene.scales.length !== r.scales.length) {
+    if (scene.entities.count !== r.entities || segsOf(scene).count * 4 !== r.lineFloats || scene.scales.length !== r.scales.length) {
       throw new Error('前の図面と中身が違います');
     }
     this.released = null;
@@ -1399,7 +1400,7 @@ class App {
     const kept = this.kept;
     this.kept = null;
     const reuse = kept !== null && key !== null && kept.key === key
-      && scene.entities.count === kept.entities && scene.linePos.length === kept.lineFloats && scene.scales.length === kept.scales.length;
+      && scene.entities.count === kept.entities && segsOf(scene).count * 4 === kept.lineFloats && scene.scales.length === kept.scales.length;
     if (kept && !reuse) droppedRecords += kept.records.length;
     this.records = [];
     this.nextRecordNo = 1;
@@ -1440,9 +1441,10 @@ class App {
 
     // 見えている線が最も多いレイヤグループの縮尺を既定にする
     const tally = new Map<number, number>();
-    for (let i = 0; i < scene.lineLayer.length; i++) {
+    const segs = segsOf(scene);
+    for (let i = 0; i < segs.count; i++) {
       if (!index.lineVisible(i)) continue;
-      const g = scene.entities.group[scene.lineEntity[i]];
+      const g = scene.entities.group[segs.entity(i)];
       tally.set(g, (tally.get(g) ?? 0) + 1);
     }
     let bestGroup = info.writeGroup;
@@ -5120,8 +5122,8 @@ class App {
     const m = scene.missing;
     const open = m ? '<span class="sub">（上限で打ち切ったため、総数は確定していません）</span>' : '';
     const placed = scene.placements ?? 0;
-    const segs = scene.linePos.length / 4;
-    const atCap = scene.linePos.length >= MAX_LINE_FLOATS;
+    const segs = segsOf(scene).count;
+    const atCap = segs * 4 >= MAX_LINE_FLOATS;
     let missing = 'なし';
     if (m) {
       const sum = (r: Partial<Record<MissingKind, number>>): number => Object.values(r).reduce((x, n) => x + (n ?? 0), 0);

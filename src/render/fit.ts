@@ -1,4 +1,5 @@
 import { KIND, type Bounds, type Scene } from './builder.ts';
+import { segsOf } from './segs.ts';
 
 /** 「全体」の範囲を求めるための図形の点と線 */
 export interface FitSource {
@@ -23,7 +24,7 @@ export interface FitSource {
  */
 export function fitScene(scene: Scene, visible: (color: number, layer: number) => boolean): Bounds {
   const e = scene.entities;
-  const lp = scene.linePos;
+  const g = segsOf(scene);
   const tp = scene.triPos;
   const show = new Uint8Array(e.count);
 
@@ -32,17 +33,17 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
   // 線分・塗りの範囲。詰めた表では範囲の欄が無いので、線分・三角形ごとの図形の番号（図形の順に並ぶ）を
   // 図形の順に読み進めて求める（二分探索をくり返さない。隠した図形でも読み進める）
   const LS = e.lineStart, LC = e.lineCount, TS = e.triStart, TC = e.triCount;
-  const le = scene.lineEntity, te = scene.triEntity;
-  const nl = le.length, nt = te.length;
+  const te = scene.triEntity;
+  const nl = g.count, nt = te.length;
   // 文字の番号も、詰めた表では文字のある図形だけの表（図形の順）を読み進める
   const TX = e.text, tk = e.textKey ?? new Uint32Array(0), tv = e.textVal ?? new Int32Array(0);
   const nk = tk.length;
   let pl = 0, pt_ = 0, pk = 0, ls = 0, lc = 0, ts = 0, tc = 0, tx = -1;
   const range = (i: number): void => {
     if (LS && LC) { ls = LS[i]; lc = LC[i]; } else {
-      while (pl < nl && le[pl] < i) pl++;
+      while (pl < nl && g.entity(pl) < i) pl++;
       ls = pl;
-      while (pl < nl && le[pl] === i) pl++;
+      while (pl < nl && g.entity(pl) === i) pl++;
       lc = pl - ls;
     }
     if (TS && TC) { ts = TS[i]; tc = TC[i]; } else {
@@ -98,10 +99,10 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
     const ti = kind === KIND.text || kind === KIND.dimText ? tx : -1;
     for (let j = ls; j < ls + lc; j++) {
       segEnt[is / 4] = i;
-      segs[is++] = lp[j * 4];
-      segs[is++] = lp[j * 4 + 1];
-      segs[is++] = lp[j * 4 + 2];
-      segs[is++] = lp[j * 4 + 3];
+      segs[is++] = g.x1(j);
+      segs[is++] = g.y1(j);
+      segs[is++] = g.x2(j);
+      segs[is++] = g.y2(j);
     }
     if (ti >= 0) {
       const t = scene.texts[ti];
@@ -128,12 +129,12 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
       mark(x1, y1, i);
       mark(x0, y1, i);
     } else if (lc === 1) {
-      pt(lp[ls * 4], lp[ls * 4 + 1]);
-      pt(lp[ls * 4 + 2], lp[ls * 4 + 3]);
+      pt(g.x1(ls), g.y1(ls));
+      pt(g.x2(ls), g.y2(ls));
     } else if (lc > 1) {
       // 円・円弧は、分けた線分のうち 4 か所の始点と最後の終点
-      for (const q of [0, lc >> 2, lc >> 1, (lc * 3) >> 2]) pt(lp[(ls + q) * 4], lp[(ls + q) * 4 + 1]);
-      pt(lp[(ls + lc - 1) * 4 + 2], lp[(ls + lc - 1) * 4 + 3]);
+      for (const q of [0, lc >> 2, lc >> 1, (lc * 3) >> 2]) pt(g.x1(ls + q), g.y1(ls + q));
+      pt(g.x2(ls + lc - 1), g.y2(ls + lc - 1));
     }
   }
   for (let i = 0; i < sp.length / 2; i++) {

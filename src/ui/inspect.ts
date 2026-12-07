@@ -4,6 +4,7 @@ import type { SnapIndex } from '../measure/snap.ts';
 import type { Highlight } from '../render/overlay.ts';
 import { plainText } from '../render/textlayer.ts';
 import { entBlock, entLength, entLines, entRgb, entSize2, entText, entTris } from '../render/entities.ts';
+import { segsOf } from '../render/segs.ts';
 import type { LoadedInfo } from '../jww/worker.ts';
 import { hex1, layerStateName, lineTypeName } from '../jww/names.ts';
 import { formatLength } from '../measure/measure.ts';
@@ -78,7 +79,7 @@ export function pickEntity(
   textShown?: (text: number) => boolean,
 ): number {
   const near = index.nearestLine(x, y, radius);
-  if (near.index >= 0 && near.dist <= radius * 0.35) return scene.lineEntity[near.index];
+  if (near.index >= 0 && near.dist <= radius * 0.35) return segsOf(scene).entity(near.index);
 
   // 文字は小さいものを優先する（大きな表題が手前の細かい文字を覆い隠さないように）
   let textHit = -1;
@@ -97,7 +98,7 @@ export function pickEntity(
   }
   if (textHit >= 0) return scene.texts[textHit].entity;
 
-  if (near.index >= 0) return scene.lineEntity[near.index];
+  if (near.index >= 0) return segsOf(scene).entity(near.index);
 
   const pt = index.nearestPoint(x, y, radius * 0.6);
   if (pt >= 0) return scene.snapPointEntity[pt];
@@ -128,8 +129,9 @@ export function pickCandidates(
 ): number[] {
   const layerOf = scene.entities.layer;
   const found: { entity: number; tier: number; key: number }[] = [];
+  const segs = segsOf(scene);
   for (const near of index.linesNear(x, y, radius)) {
-    found.push({ entity: scene.lineEntity[near.index], tier: near.dist <= radius * 0.35 ? 0 : 2, key: near.dist });
+    found.push({ entity: segs.entity(near.index), tier: near.dist <= radius * 0.35 ? 0 : 2, key: near.dist });
   }
   const pad = radius * 0.15;
   for (let i = 0; i < scene.texts.length; i++) {
@@ -179,7 +181,7 @@ export function entityShape(scene: Scene, i: number): Highlight {
     }
   }
   return {
-    lines: scene.linePos.subarray(ls * 4, (ls + lc) * 4),
+    lines: segsOf(scene).slicePos(ls, lc),
     tris: scene.triPos.subarray(ts * 6, (ts + tc) * 6),
     box: ti >= 0 && scene.texts[ti] ? textCorners(scene.texts[ti]) : null,
     point,

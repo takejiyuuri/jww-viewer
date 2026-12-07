@@ -5,6 +5,7 @@
 import { KIND, type Scene, type SceneText } from '../render/geometry.ts';
 import { plainText } from '../render/textlayer.ts';
 import { RangeWalker, entLines, entText } from '../render/entities.ts';
+import { segsOf } from '../render/segs.ts';
 import { buildChains, markBroken, parseDimValue, type Chain, type DimInput } from './ordinate.ts';
 
 /** 文字の中ほど（始点は左下なので、進む向きに幅の半分、上に高さの半分） */
@@ -19,7 +20,8 @@ const PARALLEL_TOL = 0.002;
 
 /** 寸法図形を拾う */
 function dimEntities(scene: Scene): DimInput[] {
-  const { entities: e, linePos: pos, texts } = scene;
+  const { entities: e, texts } = scene;
+  const g = segsOf(scene);
   const out: DimInput[] = [];
   const w = new RangeWalker(scene);
   for (let i = 0; i < e.count; i++) {
@@ -30,7 +32,7 @@ function dimEntities(scene: Scene): DimInput[] {
     const c = t ? textCenter(t) : undefined;
     out.push({
       tx: c?.[0], ty: c?.[1],
-      x1: pos[s * 4], y1: pos[s * 4 + 1], x2: pos[s * 4 + 2], y2: pos[s * 4 + 3],
+      x1: g.x1(s), y1: g.y1(s), x2: g.x2(s), y2: g.y2(s),
       text: t ? plainText(t.text) : '',
       textHeight: t?.height ?? 0,
       scale: scene.scales[e.group[i]] || 1,
@@ -53,7 +55,8 @@ function textDirection(deg: number): number {
 
 /** 寸法図形にしていない寸法（線と、その上の数字）を拾う */
 function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[] {
-  const { entities: e, linePos: pos, texts } = scene;
+  const { entities: e, texts } = scene;
+  const g = segsOf(scene);
 
   // 数字の文字
   const nums: Array<{ ti: number; value: number; th: number; cx: number; cy: number; h: number }> = [];
@@ -79,7 +82,7 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
     if (e.kind[i] !== KIND.line || w.at(i).count !== 1) continue;
     if (vis.entity && !vis.entity(i)) continue;
     const s = w.start;
-    const x1 = pos[s * 4], y1 = pos[s * 4 + 1], x2 = pos[s * 4 + 2], y2 = pos[s * 4 + 3];
+    const x1 = g.x1(s), y1 = g.y1(s), x2 = g.x2(s), y2 = g.y2(s);
     let th = Math.atan2(y2 - y1, x2 - x1);
     if (th < 0) th += Math.PI;
     if (th >= Math.PI - PARALLEL_TOL) th -= Math.PI;
@@ -104,7 +107,7 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
         if (!list) continue;
         for (let q = 0; q < list.length; q += 2) {
           const i = list[q], s = list[q + 1];
-          const x1 = pos[s * 4], y1 = pos[s * 4 + 1], x2 = pos[s * 4 + 2], y2 = pos[s * 4 + 3];
+          const x1 = g.x1(s), y1 = g.y1(s), x2 = g.x2(s), y2 = g.y2(s);
           const lo = x1 * nx + y1 * ny;
           const gap = Math.abs(off - lo);
           if (gap > reach) continue;
@@ -139,7 +142,7 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
     const [tx, ty] = textCenter(t);
     out.push({
       tx, ty,
-      x1: pos[s * 4], y1: pos[s * 4 + 1], x2: pos[s * 4 + 2], y2: pos[s * 4 + 3],
+      x1: g.x1(s), y1: g.y1(s), x2: g.x2(s), y2: g.y2(s),
       text: plainText(t.text),
       textHeight: t.height,
       scale: scene.scales[e.group[i]] || 1,

@@ -10,6 +10,7 @@
  * - 部品の名前は「ここからここまでは同じ部品」の区切りだけを持つ
  */
 import { size2Default, type Scene, type SceneEntities } from './builder.ts';
+import { segsOf, type SegReader } from './segs.ts';
 
 export { size2Default };
 
@@ -69,8 +70,9 @@ export function entBlock(e: SceneEntities, i: number): number {
 export function entLines(scene: Scene, i: number): [number, number] {
   const e = scene.entities;
   if (e.lineStart && e.lineCount) return [e.lineStart[i], e.lineCount[i]];
-  const s = lowerBound(scene.lineEntity, i);
-  return [s, lowerBound(scene.lineEntity, i + 1, s) - s];
+  const g = segsOf(scene);
+  const s = g.firstOfEntity(i);
+  return [s, g.firstOfEntity(i + 1, s) - s];
 }
 
 /** 図形 i の塗りの範囲 [最初の三角形, 個数] */
@@ -99,14 +101,14 @@ export class RangeWalker {
   private last = -1;
   private lineEnd = 0;
   private triEnd = 0;
-  private readonly lineEntity: Uint32Array;
+  private readonly segs: SegReader;
   private readonly triEntity: Uint32Array;
   private readonly lines: [Uint32Array, Uint32Array] | null;
   private readonly tris: [Uint32Array, Uint32Array] | null;
 
   constructor(scene: Scene) {
     const e = scene.entities;
-    this.lineEntity = scene.lineEntity;
+    this.segs = segsOf(scene);
     this.triEntity = scene.triEntity;
     this.lines = e.lineStart && e.lineCount ? [e.lineStart, e.lineCount] : null;
     this.tris = e.triStart && e.triCount ? [e.triStart, e.triCount] : null;
@@ -118,10 +120,10 @@ export class RangeWalker {
       this.start = this.lines[0][i];
       this.count = this.lines[1][i];
     } else {
-      const le = this.lineEntity;
-      const s = next ? seek(le, i, this.lineEnd) : lowerBound(le, i);
+      const g = this.segs;
+      const s = next ? g.seekEntity(i, this.lineEnd) : g.firstOfEntity(i);
       let end = s;
-      while (end < le.length && le[end] === i) end++;
+      while (end < g.count && g.entity(end) === i) end++;
       this.start = s;
       this.count = end - s;
       this.lineEnd = end;
