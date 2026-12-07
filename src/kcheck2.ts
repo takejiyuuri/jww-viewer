@@ -383,6 +383,10 @@ export function kDrawReportText(r: KDrawReport, lastEndedInCheck: boolean): stri
   lines.push(`拡大縮小を続けて 1 枚：今 ${fr(r.now.zoom)} ／ 表 ${fr(r.pull.zoom)}`);
   lines.push('画素の違い（はっきり違う画素の数）：表と今 ／ 見本と今 ／ 見本と表（光っている画素）');
   for (const v of r.views) lines.push(`- ${v.label}：${v.pullVsNow} ／ ${v.nowVsRef} ／ ${v.pullVsRef}（${v.lit}）`);
+  if (!r.released && r.glMade === 0) {
+    lines.push(`後片付け：比べる検査はしていません（検査用のデータは作っていません）・閉じていない検査の描画面 ${r.liveAfter}・全体 ${r.totalMs} ms`);
+    return lines.join('\n');
+  }
   lines.push(`後片付け：${r.released ? '済み（検査用の描画面を閉じた）' : '要確認'}・GPU の部品 作った ${r.glMade}／消した ${r.glFreed}（残りは描画面を閉じて解放）・閉じていない検査の描画面 ${r.liveAfter}・全体 ${r.totalMs} ms`);
   return lines.join('\n');
 }

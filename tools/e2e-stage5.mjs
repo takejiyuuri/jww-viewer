@@ -721,7 +721,7 @@ await setDev(null);
     const run = async (shift) => {
       const b = sc.bounds;
       const r = await m.runKDrawCheck({ scene: { ...sc, bounds: { ...b, minX: b.minX + shift, maxX: b.maxX + shift } }, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000 }, new m.K2Control());
-      return { method: r.method, fallback: r.fallback ?? '', views: r.views.length, made: r.glMade, text: m.kDrawReportText(r, false).split('\n')[1] };
+      return { method: r.method, fallback: r.fallback ?? '', views: r.views.length, made: r.glMade, text: m.kDrawReportText(r, false).split('\n')[1], all: m.kDrawReportText(r, false) };
     };
     return {
       x999: at({ maxX: 999000 }), x1000: at({ maxX: 1000000 }), x1001: at({ maxX: 1001000 }), xJust: at({ maxX: 1000000.5 }),
@@ -734,7 +734,7 @@ await setDev(null);
   check('K2 1km の判定：999m・ちょうど1km は使う、1001m・1km を少しでも超える・マイナス側・遠くの小さな図面は使わない',
     !far.x999 && !far.x1000 && far.x1001 && far.xJust && far.negX && far.negY && !far.neg999 && far.smallFar, { far });
   check('K2 1km を超える図面の検査は「今の描き方」と理由を出し、比べず、検査用のデータも作らない',
-    far.runFar.method === '今' && /1km を超える/.test(far.runFar.fallback) && far.runFar.views === 0 && far.runFar.made === 0 && /使った描き方：今の描き方/.test(far.runFar.text), { runFar: far.runFar });
+    far.runFar.method === '今' && /1km を超える/.test(far.runFar.fallback) && far.runFar.views === 0 && far.runFar.made === 0 && /使った描き方：今の描き方/.test(far.runFar.text) && /比べる検査はしていません/.test(far.runFar.all) && !/要確認/.test(far.runFar.all), { runFar: far.runFar });
   check('K2 1km 以内の図面の検査は「順番の表」を使ったと出る', far.runNear.method === '表' && far.runNear.views > 0 && /使った描き方：順番の表/.test(far.runNear.text), { runNear: far.runNear });
   // 途中で切れた円（線分の上限で途中までしか入らなかった円）は線分のまま描き、その数を数える
   const part = await page.evaluate(async () => {
