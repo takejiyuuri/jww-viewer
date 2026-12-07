@@ -3539,8 +3539,9 @@ class App {
       }, ctl, (text) => k2Say(`比べています：${text}`)).then((r) => {
         this.k2Text = [kDrawReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
         const worse = r.views.filter((v) => v.pullVsRef > v.nowVsRef).length;
-        const tidy = `後片付け ${r.released ? '済み' : '要確認'}`;
+        const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
         k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
+          : r.method === '今' ? `今の描き方にしました：${r.fallback ?? ''}（${tidy}）。「比べた結果をコピー」を押してください`
           : r.stopped ? `止めました：${r.stopped}（${tidy}）`
             : `比べ終わりました（見本に今より遠い所 ${worse} か所・${tidy}）。「比べた結果をコピー」を押してください`);
       }).finally(() => {

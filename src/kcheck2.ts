@@ -10,7 +10,7 @@
  */
 import { Renderer, type View } from './render/renderer.ts';
 import type { Scene } from './render/builder.ts';
-import { KPull2Drawer } from './proto/kpull2.ts';
+import { KPull2Drawer, K_FAR_LIMIT, kFarCheck } from './proto/kpull2.ts';
 import { mb, stage } from './stagelog.ts';
 
 export interface KDrawInput {
@@ -61,8 +61,16 @@ export interface KDrawReport {
   stopped?: string;
   width: number;
   height: number;
+  /** 使った描き方：'表'＝順番の表（K）、'今'＝今の描き方のまま（K を使わない） */
+  method: '表' | '今';
+  /** 今の描き方にした理由（method が '今' のとき） */
+  fallback?: string;
+  /** 図面のデータ上の座標の大きさの最大（横・縦、mm。縮尺をかける前） */
+  maxAbsMm: number;
   segments: number;
   dashed: number;
+  /** 途中までしか入らなかったので線分のまま描いた曲線の数 */
+  partialCurves: number;
   curves: number;
   runs: number;
   anchors: number;
@@ -113,9 +121,10 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
   const W = Math.max(64, Math.min(input.width, 1290)), H = Math.max(64, Math.min(input.height, 2796));
   const zf = (): Frames => ({ avg: 0, max: 0, batch: 0 });
   let dashed = 0;
+  const far = kFarCheck(scene);
   for (let i = 0; i < input.style.length; i++) if (input.style[i] > 1) dashed++;
   const rep: KDrawReport = {
-    run, width: W, height: H, segments: scene.lineColor.length, dashed, curves: 0, runs: 0, anchors: 0, gpuNowMB: 0, gpuPullMB: 0,
+    run, width: W, height: H, method: '表', maxAbsMm: Math.round(far.maxAbs), segments: scene.lineColor.length, dashed, partialCurves: 0, curves: 0, runs: 0, anchors: 0, gpuNowMB: 0, gpuPullMB: 0,
     tempMB: { pixels: 0, build: 0, gpu: 0 },
     now: { sendMs: 0, firstMs: 0, pan: zf(), zoom: zf() },
     pull: { buildMs: 0, collectMs: 0, packMs: 0, texMs: 0, shaderMs: 0, gpuWaitMs: 0, sendMs: 0, firstMs: 0, pan: zf(), zoom: zf() },
@@ -123,6 +132,12 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
   };
   if (input.fileBytes >= K2_MAX_FILE_BYTES) {
     rep.stopped = `大きい図面（${Math.round(mb(input.fileBytes))} MB）なので調べませんでした（200MB 近い図面では当面行いません）`;
+    return rep;
+  }
+  if (far.far) {
+    // 暫定の安全対策：原点から 1km を超える図面は K を使わない（ふだんの描き方に組み込むときも同じ決まりにする）
+    rep.method = '今';
+    rep.fallback = `原点から ${Math.round(K_FAR_LIMIT / 1e6)}km を超える図面（座標の大きさ ${(far.maxAbs / 1e6).toFixed(3)} km）。暫定の安全対策で、順番の表は使わず比べませんでした`;
     return rep;
   }
   stage('k2', run, mb(input.fileBytes));
@@ -179,6 +194,7 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
     rep.pull.buildMs = r1(p.times.collect + p.times.pack);
     rep.pull.gpuWaitMs = r1(rep.pull.sendMs - tCall);
     rPull.lineHook = (view, w, h, d, ws, x, y) => p.draw(view, d, ws, [x, y, w, h]);
+    rep.partialCurves = p.stats.partialKept;
     rep.curves = p.stats.curves; rep.runs = p.stats.runs; rep.anchors = p.stats.anchors;
     const gb = p.stats.gpuBytes;
     rep.gpuNowMB = Math.round(p.stats.nowBytes / 1e5) / 10;
@@ -351,10 +367,11 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
 
 export function kDrawReportText(r: KDrawReport, lastEndedInCheck: boolean): string {
   const lines = [`■ K 描き方の比べ（今 ／ 順番の表）・この起動で ${r.run} 回目`];
+  lines.push(`使った描き方：${r.method === '表' ? '順番の表（K）' : `今の描き方（${r.fallback ?? ''}）`}・座標の大きさの最大 ${r.maxAbsMm} mm（縮尺をかける前）`);
   if (r.stopped) lines.push(`途中で止めました：${r.stopped}`);
   if (r.error) lines.push(`調べられませんでした：${r.error}`);
   lines.push(`前回の起動は K の検査中に終わった：${lastEndedInCheck ? 'はい' : 'いいえ'}`);
-  lines.push(`画面 ${r.width}×${r.height}・線分 ${r.segments}（破線 ${r.dashed}）・曲線 ${r.curves}・区切り ${r.runs}・目印 ${r.anchors}`);
+  lines.push(`画面 ${r.width}×${r.height}・線分 ${r.segments}（破線 ${r.dashed}）・曲線 ${r.curves}（途中で切れて線分のまま ${r.partialCurves}）・区切り ${r.runs}・目印 ${r.anchors}`);
   lines.push(`GPU の線のデータ：今 ${r.gpuNowMB} MB ／ 順番の表 ${r.gpuPullMB} MB`);
   lines.push(`検査が一時に使った量：画素を読む場所 ${r.tempMB.pixels} MB・表を作る一時の配列 ${r.tempMB.build} MB・GPU（今の写し＋順番の表）${r.tempMB.gpu} MB`);
   const fps = (x: number): string => (x > 0 ? `${Math.min(999, Math.round(1000 / x))}コマ/秒` : '-');

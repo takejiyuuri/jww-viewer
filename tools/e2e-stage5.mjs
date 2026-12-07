@@ -614,7 +614,11 @@ await setDev(null);
   const counts = await page.evaluate(() => ({ ents: window.__jww.scene.entities.count, segs: window.__jww.scene.linePos.length / 4 }));
   check('I1 展開後の図形数・描画用線分数は、読み込んだデータの数と同じ',
     kv['展開後の図形数'] === `${counts.ents.toLocaleString()} 個` && kv['描画用線分数'].startsWith(`${counts.segs.toLocaleString()} 本`), { kv, counts });
-  check('I1 確かめ用の欄は、ふだんの版では出ない', !(await page.$('#btn-check-k')));
+  // 期待値は版で分ける：ふだんの版（CHECK_BUILD = false）では出ない、確かめ用ビルド（true）では ?check なしでも出る
+  const checkBuildOn = /export const CHECK_BUILD = true;/.test(fs.readFileSync(path.join(root, 'src', 'checkbuild.ts'), 'utf8'));
+  const shownNoParam = !!(await page.$('#btn-check-k2'));
+  check(checkBuildOn ? 'I1 確かめ用ビルドでは、?check なしでも確かめ用の欄が出る' : 'I1 確かめ用の欄は、ふだんの版では出ない',
+    shownNoParam === checkBuildOn, { checkBuildOn, shownNoParam });
   await page.click('#btn-info-close');
 
   // 確かめ用の欄（?check）：段階の記録のコピーと、K の GPU 精度検査
@@ -708,6 +712,43 @@ await setDev(null);
     return { stopped: r.stopped, segs: r.views.length };
   });
   check('K2 200MB 近い図面（150MB 以上）では調べない', /当面行いません/.test(big.stopped ?? '') && big.segs === 0, { big });
+  // 暫定の安全対策：原点から 1km（図面のデータ上の座標 1,000,000）を超える図面は順番の表を使わない。ちょうど 1km までは使う。マイナスも同じ
+  const far = await page.evaluate(async () => {
+    const kp = await import('/src/proto/kpull2.ts');
+    const at = (v) => kp.kFarCheck({ bounds: { minX: 0, minY: 0, maxX: 10, maxY: 10, ...v } }).far;
+    const m = await import('/src/kcheck2.ts');
+    const sc = window.__jww.scene;
+    const run = async (shift) => {
+      const b = sc.bounds;
+      const r = await m.runKDrawCheck({ scene: { ...sc, bounds: { ...b, minX: b.minX + shift, maxX: b.maxX + shift } }, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000 }, new m.K2Control());
+      return { method: r.method, fallback: r.fallback ?? '', views: r.views.length, made: r.glMade, text: m.kDrawReportText(r, false).split('\n')[1] };
+    };
+    return {
+      x999: at({ maxX: 999000 }), x1000: at({ maxX: 1000000 }), x1001: at({ maxX: 1001000 }), xJust: at({ maxX: 1000000.5 }),
+      negX: at({ minX: -1001000 }), negY: at({ minY: -1001000 }), neg999: at({ minX: -999000, minY: -999000 }),
+      // 原点から遠い所にある小さな図面（幅 10mm、x = 5km）
+      smallFar: at({ minX: 5000000, maxX: 5000010 }),
+      runFar: await run(2000000), runNear: await run(0),
+    };
+  });
+  check('K2 1km の判定：999m・ちょうど1km は使う、1001m・1km を少しでも超える・マイナス側・遠くの小さな図面は使わない',
+    !far.x999 && !far.x1000 && far.x1001 && far.xJust && far.negX && far.negY && !far.neg999 && far.smallFar, { far });
+  check('K2 1km を超える図面の検査は「今の描き方」と理由を出し、比べず、検査用のデータも作らない',
+    far.runFar.method === '今' && /1km を超える/.test(far.runFar.fallback) && far.runFar.views === 0 && far.runFar.made === 0 && /使った描き方：今の描き方/.test(far.runFar.text), { runFar: far.runFar });
+  check('K2 1km 以内の図面の検査は「順番の表」を使ったと出る', far.runNear.method === '表' && far.runNear.views > 0 && /使った描き方：順番の表/.test(far.runNear.text), { runNear: far.runNear });
+  // 途中で切れた円（線分の上限で途中までしか入らなかった円）は線分のまま描き、その数を数える
+  const part = await page.evaluate(async () => {
+    const kp = await import('/src/proto/kpull2.ts');
+    const sc = window.__jww.scene;
+    const full = kp.packPull(sc, { bigRadius: 1e9, minSegs: 4, anchorL: 100, smallR: 0 });
+    const cl = Uint32Array.from(sc.curveLines);
+    let k = -1;
+    for (let j = 0; j < cl.length / 2; j++) if (cl[j * 2 + 1] >= 8) { k = j; break; }
+    cl[k * 2 + 1] -= 3;
+    const cut = kp.packPull({ ...sc, curveLines: cl }, { bigRadius: 1e9, minSegs: 4, anchorL: 100, smallR: 0 });
+    return { k, full: [full.n, full.partialKept], cut: [cut.n, cut.partialKept] };
+  });
+  check('K2 途中で切れた円は順番の表に入れず線分のまま描き、その数を結果に出す', part.k >= 0 && part.full[1] === 0 && part.cut[1] === 1 && part.cut[0] === part.full[0] - 1, { part });
   // 検査の記録：始め・途中・終わり・中断・後片付けが段階の記録に入る
   const k2seq = await page.evaluate(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').map((e) => e.s).filter((x) => x.startsWith('k2')));
   check('K2 段階の記録に、検査の始め・途中・終わり・中断・後片付けが入る',

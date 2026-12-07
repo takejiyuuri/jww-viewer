@@ -12,6 +12,24 @@ import { CONIC_GLSL_C, collectArcs, splitAngle, subsetArcs, type ArcSet } from '
 /** 半径がこれを超える曲線は、目印の点を使わないときは線分のまま描く（GPU の単精度で中心から計算すると誤差が大きい） */
 export const K_BIG_RADIUS = 4000;
 
+/**
+ * 暫定の安全対策（2026-12-07 承認。恒久の仕様ではない）：原点から遠い図面では K を使わず、今の描き方（線分）で描く。
+ * - 判定に使う値：図面のデータ上の座標（Scene の座標。JWW・SXF は用紙の上の mm＝縮尺をかける前、DXF は図面の単位のまま）。
+ *   部品（ブロック）は展開したあとの座標。文字・点・塗りも含めた全部の図形の範囲（Scene.bounds）で調べる。
+ * - 横（x）か縦（y）の座標の大きさ（プラスでもマイナスでも）が 1,000,000（1km）を「超える」図面は今の描き方。ちょうど 1km は K を使う。
+ * - 理由：単精度（GPU の計算）の刻みは座標の大きさに比例し、1km で約 0.06mm、10km で約 1mm。10km の試しで K のほうが少し悪い見え方があった。
+ * - 今の描き方に戻しても、その図面の描画・計測の精度が保証されたわけではない（今の描き方も同じ単精度の刻みを持つ）。
+ * - 将来の課題：図形を近くの基準点からの差（相対座標）で持てば、遠い図面でも精度を上げられる見込み（今回は作らない）。
+ */
+export const K_FAR_LIMIT = 1_000_000;
+
+/** 原点から遠いかどうか（K を使わない理由になるか）。maxAbs は横・縦の座標の大きさの最大 */
+export function kFarCheck(scene: Pick<Scene, 'bounds'>): { far: boolean; maxAbs: number } {
+  const b = scene.bounds;
+  const maxAbs = Math.max(Math.abs(b.minX), Math.abs(b.maxX), Math.abs(b.minY), Math.abs(b.maxY));
+  return { far: !(maxAbs <= K_FAR_LIMIT), maxAbs };
+}
+
 const TEX_W = 4096;
 const BLOCK_SHIFT = 6;
 const TEX_NAMES = ['uLinePos', 'uLineAttr', 'uLineDist', 'uRuns', 'uBlock', 'uArcA', 'uArcB', 'uArcC', 'uArcD', 'uArcE'];
@@ -135,6 +153,8 @@ interface PullData {
   /** 曲線を集めるのにかかった時間（ms） */
   collectMs: number;
   nSeg: number; n: number; lines: number; arcSegs: number; nRuns: number; nBlocks: number; nAnchors: number; bigKept: number;
+  /** 線分の上限などで途中までしか入らなかった曲線（式から作った点が線分の端と合わない）。線分のまま描く */
+  partialKept: number;
   lp: Float32Array; la: Uint32Array; ld: Float32Array; runTex: Uint32Array; block: Uint32Array;
   A: Float32Array; B: Float32Array; C: Float32Array; D: Uint32Array; E: Float32Array;
   buildBytes: number;
@@ -146,7 +166,7 @@ interface PullData {
  * - 曲線の分割の 1 区間の長さは、真円ならその場の式で（楕円・楕円弧は今までどおり足していく）
  * - 一時の配列は数を先に数えて、型付きの配列に直接書く
  */
-function packPull(scene: Scene, o: { bigRadius: number; minSegs: number; anchorL: number; smallR: number }): PullData {
+export function packPull(scene: Scene, o: { bigRadius: number; minSegs: number; anchorL: number; smallR: number }): PullData {
   const t0 = performance.now();
   const curves = scene.curves;
   const ranges = scene.curveLines ?? new Uint32Array(0);
@@ -158,7 +178,7 @@ function packPull(scene: Scene, o: { bigRadius: number; minSegs: number; anchorL
   // 1. 曲線を選ぶ：従来と同じ決まり（線分の範囲が正しい・ほかの曲線と重ならない・中の色・レイヤ・線種が同じ）。そのうえで分割数と半径で絞る
   const moved = new Uint8Array(nSeg);
   const pick = new Int32Array(total);
-  let all = 0, n = 0;
+  let all = 0, n = 0, partial = 0;
   for (let k = 0; k < total; k++) {
     const from = ranges[k * 2], cnt = ranges[k * 2 + 1];
     if (!(cnt >= 1 && cnt <= 65535) || from + cnt > nSeg) continue;
@@ -170,6 +190,19 @@ function packPull(scene: Scene, o: { bigRadius: number; minSegs: number; anchorL
       if (col[i] !== c0 || lay[i] !== l0 || (sty && sty[i] !== s0)) { ok = false; break; }
     }
     if (!ok) continue;
+    // 式から作った点が、今の線分の端と同じか（始め・真ん中・終わり）。上限で途中まで切れた円などは、分割数が違うので線分のまま
+    {
+      const q = k * CURVE_STRIDE;
+      const cx = curves[q + 1], cy = curves[q + 2], ux = curves[q + 3], uy = curves[q + 4], vx = curves[q + 5], vy = curves[q + 6];
+      const st = curves[q + 7], sw = curves[q + 8];
+      for (const m of [0, cnt >> 1, cnt]) {
+        const th = st + (sw * m) / cnt, c = Math.cos(th), sn = Math.sin(th);
+        const x = Math.fround(cx + ux * c + vx * sn), y = Math.fround(cy + uy * c + vy * sn);
+        const at = m < cnt ? (from + m) * 4 : (from + cnt - 1) * 4 + 2;
+        if (x !== pos[at] || y !== pos[at + 1]) { ok = false; break; }
+      }
+    }
+    if (!ok) { partial++; continue; }
     for (let i = from; i < from + cnt; i++) moved[i] = 1;
     all++;
     const q = k * CURVE_STRIDE;
@@ -290,7 +323,7 @@ function packPull(scene: Scene, o: { bigRadius: number; minSegs: number; anchorL
   }
   const runTex = runs.subarray(0, Math.ceil(Math.max(nRuns, 1) / TEX_W) * TEX_W * 2);
   return {
-    set, collectMs: t1 - t0, nSeg, n, lines, arcSegs, nRuns, nBlocks, nAnchors, bigKept: all - n,
+    set, collectMs: t1 - t0, nSeg, n, lines, arcSegs, nRuns, nBlocks, nAnchors, bigKept: all - n, partialKept: partial,
     lp, la, ld, runTex, block, A, B, C, D, E,
     buildBytes: moved.byteLength + pick.byteLength + lp.byteLength + la.byteLength + ld.byteLength + runs.byteLength + block.byteLength + A.byteLength * 4 + E.byteLength,
   };
@@ -300,6 +333,8 @@ export interface Pull2Stats {
   curves: number;
   movedSegs: number;
   bigKept: number;
+  /** 途中までしか入らなかったので線分のまま描いた曲線の数 */
+  partialKept: number;
   runs: number;
   anchors: number;
   /** GPU に置くバイト数：区切りの表（1 件 8）＋目次（64 本ごと 4）・線分の表（1 本 28）・円の表（1 件 64） */
@@ -421,7 +456,7 @@ export class KPull2Drawer {
         const nAnchors = anchors.length / 4;
         const E = new Float32Array(Math.ceil(Math.max(nAnchors, 1) / TEX_W) * TEX_W * 4);
         E.set(anchors);
-        return { set, collectMs: T1 - T0, nSeg, n, lines, arcSegs, nRuns, nBlocks, lp, la, ld, runTex, block, A, B, C, D, E, nAnchors, bigKept: all.count - n,
+        return { set, collectMs: T1 - T0, nSeg, n, lines, arcSegs, nRuns, nBlocks, lp, la, ld, runTex, block, A, B, C, D, E, nAnchors, bigKept: all.count - n, partialKept: 0,
           buildBytes: joins.byteLength + lp.byteLength + la.byteLength + ld.byteLength + runs.length * 8 + A.byteLength * 4 + E.byteLength };
       })();
       T1 = T0 + d.collectMs;
@@ -485,7 +520,7 @@ export class KPull2Drawer {
     void this.dotScene;
     // 実際に GPU に置く量（テクスチャの余白は除く）
     this.stats = {
-      curves: n, movedSegs: arcSegs, bigKept: d.bigKept, runs: nRuns, anchors: nAnchors,
+      curves: n, movedSegs: arcSegs, bigKept: d.bigKept, partialKept: d.partialKept, runs: nRuns, anchors: nAnchors,
       gpuBytes: { order: nRuns * 8 + nBlocks * 4, lines: lines * 28, curves: n * 64 + nAnchors * 16 },
       nowBytes: nSeg * 28,
       buildBytes: d.buildBytes,
