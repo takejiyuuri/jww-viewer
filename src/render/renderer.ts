@@ -6,7 +6,7 @@ import { stage5 } from '../stage5.ts';
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
  * A が 0 の色は隠している色として扱う。
  */
-const PALETTE_LOOKUP = `
+export const PALETTE_LOOKUP = `
 uniform highp sampler2D uPalette;
 vec4 paletteColor(uint index) {
   return texelFetch(uPalette, ivec2(int(index & 255u), int(index >> 8u)), 0);
@@ -22,11 +22,11 @@ bool layerVisible(uint layer) {
  * つながった線分どうしを、継ぎ目の二等分線（マイター）で突き合わせる曲がりの上限。
  * 円弧を折った継ぎ目（最大 90°）はすべて入り、鋭く折り返す所は今までどおり端を張り出す
  */
-const JOIN_MAX_TURN = (100 * Math.PI) / 180;
+export const JOIN_MAX_TURN = (100 * Math.PI) / 180;
 /** 突き合わせる曲がりの、角度の半分の tan の上限 */
-const JOIN_TAN = Math.tan(JOIN_MAX_TURN / 2);
+export const JOIN_TAN = Math.tan(JOIN_MAX_TURN / 2);
 /** 前後の線分とつながっていない端の印 */
-const NOT_JOINED = -32768;
+export const NOT_JOINED = -32768;
 /** 線種の代わりに付ける、実点の丸の印 */
 const DOT_STYLE = 255;
 
@@ -34,11 +34,11 @@ const DOT_STYLE = 255;
  * 破線の 1 ドットの長さ（CSS ピクセル）。Jw_cad は線種の模様を画面のドットで描くので、拡大・縮小しても変わらない。
  * パソコンの画面のドットと、手元で見る iPhone の CSS ピクセルが目にほぼ同じ大きさに見えるくらいにしている
  */
-const DASH_DOT = 1.25;
+export const DASH_DOT = 1.25;
 /** 実点の丸の最小の半径（CSS ピクセル）。縮小しても線より太い点として見えるように */
-const POINT_MIN = 1.1;
+export const POINT_MIN = 1.1;
 
-const LINE_VS = `#version 300 es
+export const LINE_VS = `#version 300 es
 layout(location = 0) in vec2 aCorner;
 layout(location = 1) in vec4 aSeg;
 layout(location = 2) in uint aColorIndex;
@@ -188,7 +188,7 @@ void main() {
  * 実点は中心からの距離で丸く切り抜く。
  * 画面の座標とビット列を扱うので、精度は highp にする（mediump では大きな画面で位置がずれる）
  */
-const LINE_FS = `#version 300 es
+export const LINE_FS = `#version 300 es
 precision highp float;
 precision highp int;
 in vec3 vColor;
@@ -248,7 +248,7 @@ export function lineWidthAt(zoom: number, dpr: number): number {
  * 端点が一致し、色とレイヤも同じ（表示・非表示がそろう）で、曲がりが JOIN_MAX_TURN 以下のものだけをつながりとみなし、
  * 継ぎ目で曲がる角度の半分の tan（左へ曲がるとき正）を、JOIN_TAN を 32767 とした整数で返す
  */
-function joinAt(pos: Float32Array, color: Uint16Array, layer: Uint8Array, i: number, minCos: number): number {
+export function joinAt(pos: Float32Array, color: Uint16Array, layer: Uint8Array, i: number, minCos: number): number {
   const a = (i - 1) * 4;
   const b = i * 4;
   if (pos[a + 2] !== pos[b] || pos[a + 3] !== pos[b + 1]) return NOT_JOINED;
@@ -370,7 +370,7 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLSh
   return sh;
 }
 
-function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
+export function link(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
   const p = gl.createProgram()!;
   gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs));
   gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
@@ -451,11 +451,15 @@ export class Renderer {
   private lost = false;
   /** エ：GPU へ送ったあとに詰めて持っている線種と破線の位置（scene の側は空にしてある） */
   private compact: { scene: Scene; style: CompactStyle } | null = null;
+  /** 確かめ用（K の検査）の描画面か。そのときは線種を詰めない（検査に渡した図面の配列を書き換えない） */
+  private checkMode = false;
   /** コンテキストが戻ったときに呼ばれる。再描画のきっかけに使う */
   onRestored: (() => void) | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  /** check が true なら確かめ用（K の検査）の描画面：処理の段階の記録に残さず、取り上げられても組み直さない */
+  constructor(canvas: HTMLCanvasElement, opts: { check?: boolean } = {}) {
     this.canvas = canvas;
+    this.checkMode = !!opts.check;
     const gl = canvas.getContext('webgl2', {
       antialias: true,
       alpha: false,
@@ -472,6 +476,7 @@ export class Renderer {
     // iOS ではタブを裏に回したり、他のアプリで GPU を使ったりすると
     // コンテキストが取り上げられる。既定では二度と戻らないので、自前で組み直す。
     canvas.addEventListener('webglcontextlost', (e) => {
+      if (opts.check) { this.lost = true; return; }
       e.preventDefault();
       stage('gl-lost');
       this.lost = true;
@@ -485,6 +490,7 @@ export class Renderer {
       this.dotCount = 0;
     });
     canvas.addEventListener('webglcontextrestored', () => {
+      if (opts.check) return;
       stage('gl-restored');
       this.rebuild();
     });
@@ -642,6 +648,17 @@ export class Renderer {
    * 図面を手放す。GPU のバッファを消し、図面のデータへの参照も持たない（次の図面を解析するあいだ、メモリを空けておくため）。
    * パレットとレイヤの表示はそのまま残す（同じ図面を出し直したとき、そのまま使えるように）
    */
+  /**
+   * 確かめ用（K の検査）：図面の線分ごとの線種と破線の位置。送ったあとに詰めて持っている（エ）なら、広げた写しを作って返す。
+   * 図面の配列は書き換えない
+   */
+  styleFor(scene: Scene): { style: Uint8Array; dist: Float32Array } {
+    const n = scene.lineColor.length;
+    if (scene.lineStyle.length === n && scene.lineDist.length === n) return { style: scene.lineStyle, dist: scene.lineDist };
+    if (this.compact && this.compact.scene === scene) return expandStyle(this.compact.style, this.dashes);
+    return { style: new Uint8Array(n), dist: new Float32Array(n) };
+  }
+
   clearScene(): void {
     this.scene = null;
     this.compact = null;
@@ -678,7 +695,7 @@ export class Renderer {
     );
     // エ：送り終えたら、線種と破線の位置は詰めた形だけを持つ（コンテキストを作り直すときに広げて送り直す）
     // 線種がこまかく入れ替わる図面などで、詰めても小さくならなければ、そのまま持つ
-    if (!this.compact && n > 0 && style.length === n && dist.length === n && stage5().compactStyle) {
+    if (!this.checkMode && !this.compact && n > 0 && style.length === n && dist.length === n && stage5().compactStyle) {
       const c = compactStyle(style, dist, this.dashes);
       if (c.runStart.byteLength + c.runStyle.byteLength + c.dist.byteLength < style.byteLength + dist.byteLength) {
         this.compact = { scene, style: c };
@@ -780,6 +797,9 @@ export class Renderer {
     this.gl.viewport(0, 0, w, h);
   }
 
+  /** 確かめ用（K の検査）だけで使う：線分を別の描き方で描く。普段は null */
+  lineHook: ((view: View, w: number, h: number, dpr: number, widthScale: number, x: number, y: number) => void) | null = null;
+
   draw(view: View, dpr: number): void {
     if (this.isLost) return;
     const gl = this.gl;
@@ -830,7 +850,7 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, 0, this.triCount);
     }
 
-    if (this.lineCount > 0 || this.dotCount > 0) {
+    if (this.lineCount > 0 || this.dotCount > 0 || this.lineHook) {
       gl.useProgram(this.lineProg);
       gl.uniform1i(this.uLine.palette, 0);
       gl.uniform1uiv(this.uLine.layers, this.layerMask);
@@ -844,7 +864,11 @@ export class Renderer {
       gl.uniform1f(this.uLine.dot, DASH_DOT * dpr * widthScale);
       gl.uniform1f(this.uLine.pointMin, POINT_MIN * dpr * widthScale);
       gl.uniform4uiv(this.uLine.dash, this.dashes);
-      if (this.lineCount > 0) {
+      if (this.lineHook) {
+        // 確かめ用（K の検査）：線分だけを別の描き方で描く。塗りの後・実点の前で、今と同じ順
+        this.lineHook(view, w, h, dpr, widthScale, x, y);
+        gl.useProgram(this.lineProg);
+      } else if (this.lineCount > 0) {
         gl.bindVertexArray(this.lineVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lineCount);
       }

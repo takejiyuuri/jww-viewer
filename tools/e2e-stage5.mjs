@@ -634,6 +634,111 @@ await setDev(null);
   const drawn = await page.evaluate(() => !!window.__jww.scene && !window.__jww.renderer.isLost);
   check('K1 検査のあとも、図面の表示はそのまま（別の描画の場で計算する）', drawn);
   await page.click('#btn-info-close');
+
+  // 円の描き方の比べ（K2）：円のある図面で。調べたあと別の描画面は閉じ、図面の表示と普段の描画はそのまま
+  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await opened('b-synth.jww');
+  const k2Before = await page.evaluate(() => ({ style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const heap = async () => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    await page.waitForTimeout(200);
+    await cdp.send('HeapProfiler.collectGarbage');
+    const m = (await cdp.send('Performance.getMetrics')).metrics;
+    return Math.round(m.find((x) => x.name === 'JSHeapUsedSize').value / 1e5) / 10;
+  };
+  const k2Run = async () => {
+    await page.click('#btn-check-k2');
+    await page.waitForFunction(() => !document.querySelector('#btn-check-k2')?.disabled && /終わりました|止めました|調べられません/.test(document.querySelector('#check-result')?.textContent ?? ''), null, { timeout: 300000 });
+    const n = await page.evaluate(() => window.__copied.length);
+    await page.click('#btn-check-k2-copy');
+    await page.waitForFunction((m) => window.__copied.length > m, n, { timeout: 10000 }).catch(() => {});
+    return { text: await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? ''), result: await page.textContent('#check-result') };
+  };
+  await page.click('#btn-info');
+  const heap0 = await heap();
+  const runs = [];
+  const heaps = [];
+  for (let k = 0; k < 4; k++) { runs.push(await k2Run()); heaps.push(await heap()); }
+  const k2 = runs[0].text;
+  check('K2 円の描き方の比べを押すと調べ、結果をまとめてコピーできる（時間・画素・後片付け）',
+    /K 描き方の比べ/.test(k2) && /最初の 1 枚/.test(k2) && /移動を続けて/.test(k2) && /拡大縮小を続けて/.test(k2) && /後片付け：済み/.test(k2) && /比べ終わりました/.test(runs[0].result ?? ''), { r: runs[0].result, head: k2.slice(0, 900) });
+  check('K2 送る時間は、作る計算・GPU へ渡す・GPU の終わり待ちに分けて出る。続けて描く時間は平均・最大・続けて出したときを出す',
+    /表の内訳：作る計算 [\d.]+ ms（曲線を集める [\d.]+・表を作る [\d.]+）・GPU へ渡す [\d.]+ ms・シェーダ [\d.]+ ms・GPU の終わり待ち -?[\d.]+ ms/.test(k2) && /平均 [\d.]+ ms（\d+コマ\/秒）・最大 [\d.]+ ms・続けて出すと [\d.]+ ms/.test(k2), { head: k2.slice(0, 900) });
+  check('K2 結果に図面の名前は入らない', !/b-synth|\.jww/.test(k2));
+  check('K2 続けて 4 回調べても、閉じていない検査の描画面は残らず、回数が増える',
+    runs.every((r, k) => new RegExp(`この起動で ${k + 1} 回目`).test(r.text) && /閉じていない検査の描画面 0/.test(r.text) && /後片付け：済み/.test(r.text)), { tails: runs.map((r) => r.text.split('\n').find((l) => /後片付け/.test(l))) });
+  check('K2 続けて 4 回調べても、JS のメモリが増え続けない（1 回目のあとから 4 回目のあとまで +8MB 未満）', heaps[3] - heaps[0] < 8, { heap0, heaps });
+  // 途中で中止：すぐに止まり、後片付けまでする
+  await page.click('#btn-check-k2');
+  await page.click('#btn-check-k2-stop');
+  await page.waitForFunction(() => !document.querySelector('#btn-check-k2')?.disabled, null, { timeout: 60000 });
+  const stopText = await page.textContent('#check-result');
+  check('K2 「比べるのを中止」を押すと止まり、検査用のデータを消して描画面を閉じる', /止めました：中止を押した（後片付け 済み）/.test(stopText ?? ''), { stopText });
+  // 裏へ回った：止まり、後片付けまでする
+  await page.click('#btn-check-k2');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForFunction(() => !document.querySelector('#btn-check-k2')?.disabled, null, { timeout: 60000 });
+  const hidText = await page.textContent('#check-result');
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  check('K2 検査中にアプリが裏へ回ると止まり、検査用のデータを消す', /止めました：アプリが裏へ回った（後片付け 済み）/.test(hidText ?? ''), { hidText });
+  // 失敗：GPU の部品が作れないときも後片付けする（検査の描画面の作成を失敗させる）
+  const failRep = await page.evaluate(async () => {
+    const m = await import('/src/kcheck2.ts');
+    const orig = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function () { return null; };
+    try {
+      const sc = window.__jww.scene;
+      const r = await m.runKDrawCheck({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000 }, new m.K2Control());
+      return { error: r.error, live: r.liveAfter };
+    } finally { HTMLCanvasElement.prototype.getContext = orig; }
+  });
+  check('K2 途中で失敗しても、結果に失敗と出て、閉じていない検査の描画面は残らない', !!failRep.error && failRep.live === 0, { failRep });
+  const big = await page.evaluate(async () => {
+    const m = await import('/src/kcheck2.ts');
+    const sc = window.__jww.scene;
+    const r = await m.runKDrawCheck({ scene: sc, style: new Uint8Array(0), dist: new Float32Array(0), palette: new Uint8Array(0), layers: new Uint8Array(0), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 195 * 1024 * 1024 }, new m.K2Control());
+    return { stopped: r.stopped, segs: r.views.length };
+  });
+  check('K2 200MB 近い図面（150MB 以上）では調べない', /当面行いません/.test(big.stopped ?? '') && big.segs === 0, { big });
+  // 検査の記録：始め・途中・終わり・中断・後片付けが段階の記録に入る
+  const k2seq = await page.evaluate(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').map((e) => e.s).filter((x) => x.startsWith('k2')));
+  check('K2 段階の記録に、検査の始め・途中・終わり・中断・後片付けが入る',
+    ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'k2-free'].every((x) => k2seq.includes(x)), { k2seq: k2seq.slice(-12).join(' ') });
+  await page.click('#btn-info-close');
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => ({ lost: window.__jww.renderer.isLost, scene: !!window.__jww.scene, hook: window.__jww.renderer.lineHook, style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
+  check('K2 検査のあとも、普段の描画はそのまま（描画面は別・線の描き方の差し替えなし・図面の線種の配列も書き換えない）',
+    !after.lost && after.hook === null && after.scene && after.style === k2Before.style && after.dist === k2Before.dist, { after, k2Before });
+  // 破線のある図面（a-ruishin：破線 11 本）。普段の描画が線種を詰めて持っていても、広げた線種で比べる
+  await page.setInputFiles('#file', path.join(root, 'samples', 'a-ruishin.jww'));
+  await opened('a-ruishin.jww');
+  const packed = await page.evaluate(() => window.__jww.scene.lineStyle.length);
+  await page.click('#btn-info');
+  const kd = await k2Run();
+  await page.click('#btn-info-close');
+  check('K2 普段の描画が線種を詰めていても、広げた線種で比べる（破線 11 本が入る）', /線分 90（破線 11）/.test(kd.text), { packed, line: kd.text.split('\n').find((l) => /破線 /.test(l)) });
+  // 検査の途中で強制終了したとき（ここでは読み込み直しで代わりにする）：次の起動で「検査中に終わった」と分かり、普段の読み込み中の印は付かない
+  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await opened('b-synth.jww');
+  await page.click('#btn-info');
+  await page.click('#btn-check-k2');
+  await page.waitForFunction(() => /画素を比べています（2\//.test(document.querySelector('#check-result')?.textContent ?? ''), null, { timeout: 120000 });
+  await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1500);
+  const crash = await page.evaluate(() => {
+    const list = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]');
+    const lastLaunch = list.filter((e) => e.s === 'launch').pop();
+    return { k2: list.some((e) => e.s === 'launch-k2' && e.l === lastLaunch.l), launchA: lastLaunch.a, tail: list.slice(-8).map((e) => `${e.l}:${e.s}`).join(' ') };
+  });
+  check('K2 検査の途中で終わると、次の起動で「検査中に終わった」と記録し、普段の読み込み中の印（a=1）は付けない', crash.k2 && crash.launchA === 0, { crash });
 }
 
 // ---------- 最後：設定は消えていない ----------
