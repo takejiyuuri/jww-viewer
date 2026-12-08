@@ -33,6 +33,20 @@ const WEIGHT: Record<SnapKind, number> = {
 const BIG_SPAN = 24;
 /** 索引を作るとき、線分をまとめて読む本数（一時の置き場は 4096 × 16 バイト） */
 const BUILD_CHUNK = 4096;
+/**
+ * 段階5-6 第3段階 3-1：吸着の索引を「何段かの升目」にする開発用の切り替え（既定は切ってあり、今の 1 段の升目のまま）。
+ * - 1 段目は今と同じ升目。2 段目から上は升の一辺を 8 倍ずつ大きくし、いちばん上の段は図面全体が 1 升になるまで作る
+ * - 線分は、またぐ升が 4 個以下になるいちばん細かい段に入れる。いちばん上の段は 1 升なので、どの線分もどこかの段に必ず入る
+ *   （今の作りの「24 升を超える長い線は升に入れず、毎回ぜんぶ調べる」をなくす）
+ * - 指の近くを調べるときは、2 段目から上は指の周りの升だけを見てから、1 段目を今と同じ順で見る。
+ *   集めた線分は今と同じ式で距離を測り、今と同じ順（距離、同じなら番号の小さい順）で選ぶので、答えは今と同じ
+ */
+export const snapTable = { levels: false };
+/** 段ごとに升の一辺を何倍にするか */
+const LEVEL_SCALE = 8;
+/** 線分を入れる段を決める：またぐ升がこの数以下になるいちばん細かい段 */
+const LEVEL_SPAN = 4;
+
 /** 調べ済みの印（2 バイト）に使う回の番号の上限。ここに届いたら印を全部消して 1 から数え直す */
 export const VISIT_LIMIT = 0xffff;
 
@@ -410,6 +424,10 @@ export class SnapIndex {
   private offsets: Int32Array;
   private items: Int32Array;
   private big: Int32Array;
+  /** 何段かの升目のとき、2 段目から上（[0] が 2 段目）。1 段目は offsets・items。今の作りのときは空 */
+  private upper: { cell: number; gw: number; gh: number; offsets: Int32Array; items: Int32Array }[] = [];
+  /** 段ごとに入れた線分の数（[0] が 1 段目。今の作りでは [升に入れた数, 毎回ぜんぶ調べる長い線の数]。確かめ・記録用） */
+  readonly levelCounts: number[] = [];
 
   private pOffsets: Int32Array;
   private pItems: Int32Array;
@@ -455,6 +473,26 @@ export class SnapIndex {
     this.minY = bounds.minY;
 
     const cells = this.gw * this.gh;
+    if (snapTable.levels) {
+      this.offsets = new Int32Array(0);
+      this.items = new Int32Array(0);
+      this.big = new Int32Array(0);
+      this.buildLevels(segCount);
+    } else {
+      this.offsets = new Int32Array(0);
+      this.items = new Int32Array(0);
+      this.big = new Int32Array(0);
+      this.buildFlat(segCount);
+    }
+    this.pOffsets = new Int32Array(0);
+    this.pItems = new Int32Array(0);
+    this.buildPoints(cells);
+  }
+
+  /** 今の作り：1 段の升目。24 升を超える長い線は升に入れず、毎回ぜんぶ調べる */
+  private buildFlat(segCount: number): void {
+    const segs = this.segs;
+    const cells = this.gw * this.gh;
     const counts = new Int32Array(cells);
     const bigList: number[] = [];
 
@@ -497,9 +535,96 @@ export class SnapIndex {
       }
     }
     this.big = Int32Array.from(bigList);
+    this.levelCounts.push(segCount - bigList.length, bigList.length);
+  }
 
+  /**
+   * 何段かの升目（3-1）。2 回なめる（1 回目で升ごとの数を数え、2 回目で詰める）。どちらも線分をまとめて読み、
+   * 線分ごとに入れる段は同じ計算で 2 回求める（段の番号を線分ごとに持たないため）
+   */
+  private buildLevels(segCount: number): void {
+    const segs = this.segs;
+    // 段の升目を決める：1 段目は今と同じ。上へ 8 倍ずつ、図面全体が 1 升になるまで
+    const geo: { cell: number; gw: number; gh: number }[] = [{ cell: this.cell, gw: this.gw, gh: this.gh }];
+    while (geo[geo.length - 1].gw > 1 || geo[geo.length - 1].gh > 1) {
+      const c = geo[geo.length - 1].cell * LEVEL_SCALE;
+      geo.push({
+        cell: c,
+        gw: Math.max(1, Math.ceil((this.gw * this.cell) / c)),
+        gh: Math.max(1, Math.ceil((this.gh * this.cell) / c)),
+      });
+    }
+    const nl = geo.length;
+    const minX = this.minX, minY = this.minY;
+    // 線分の箱から、入れる段とその段での升の範囲を求める（out に [段, x0, x1, y0, y1]）
+    const out = new Int32Array(5);
+    const cl = (v: number, m: number): number => (v < 0 ? 0 : v >= m ? m - 1 : v);
+    const place = (ax: number, ay: number, bx: number, by: number): void => {
+      const lx = (ax < bx ? ax : bx) - minX, hx = (ax < bx ? bx : ax) - minX;
+      const ly = (ay < by ? ay : by) - minY, hy = (ay < by ? by : ay) - minY;
+      for (let L = 0; L < nl; L++) {
+        // 調べるときと同じ式（割り算）で升を求める（掛け算にすると、升の境目ちょうどで調べる側とずれることがあるため）
+        const g = geo[L], c = g.cell;
+        const x0 = cl(Math.floor(lx / c), g.gw), x1 = cl(Math.floor(hx / c), g.gw);
+        const y0 = cl(Math.floor(ly / c), g.gh), y1 = cl(Math.floor(hy / c), g.gh);
+        // いちばん上の段は 1 升なので必ずここで入る（座標が数でない線分は、今の作りと同じくどの升にも入らない）
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) <= LEVEL_SPAN || L === nl - 1) {
+          out[0] = L; out[1] = x0; out[2] = x1; out[3] = y0; out[4] = y1;
+          return;
+        }
+      }
+    };
+    const counts = geo.map((g) => new Int32Array(g.gw * g.gh));
+    const perLevel = new Array<number>(nl).fill(0);
+    for (let from = 0; from < segCount; from += BUILD_CHUNK) {
+      const n = Math.min(BUILD_CHUNK, segCount - from);
+      const p = segs.posRange(from, n);
+      for (let j = 0; j < n; j++) {
+        place(p[j * 4], p[j * 4 + 1], p[j * 4 + 2], p[j * 4 + 3]);
+        const L = out[0], gw = geo[L].gw, cnt = counts[L];
+        perLevel[L]++;
+        for (let gy = out[3]; gy <= out[4]; gy++) for (let gx = out[1]; gx <= out[2]; gx++) cnt[gy * gw + gx]++;
+      }
+    }
+    const offsets = counts.map((cnt) => {
+      const o = new Int32Array(cnt.length + 1);
+      for (let i = 0; i < cnt.length; i++) o[i + 1] = o[i] + cnt[i];
+      return o;
+    });
+    const items = offsets.map((o) => new Int32Array(o[o.length - 1]));
+    const cursor = offsets.map((o) => o.slice(0, o.length - 1));
+    for (let from = 0; from < segCount; from += BUILD_CHUNK) {
+      const n = Math.min(BUILD_CHUNK, segCount - from);
+      const p = segs.posRange(from, n);
+      for (let j = 0; j < n; j++) {
+        place(p[j * 4], p[j * 4 + 1], p[j * 4 + 2], p[j * 4 + 3]);
+        const L = out[0], gw = geo[L].gw, cur = cursor[L], it = items[L];
+        for (let gy = out[3]; gy <= out[4]; gy++) for (let gx = out[1]; gx <= out[2]; gx++) it[cur[gy * gw + gx]++] = from + j;
+      }
+    }
+    this.offsets = offsets[0];
+    this.items = items[0];
+    this.upper = geo.slice(1).map((g, k) => ({ cell: g.cell, gw: g.gw, gh: g.gh, offsets: offsets[k + 1], items: items[k + 1] }));
+    this.levelCounts.push(...perLevel);
+  }
+
+  /** 索引が持つ配列のバイト数（確かめ・記録用。調べ済みの印を含む） */
+  get bytes(): number {
+    let b = this.offsets.byteLength + this.items.byteLength + this.big.byteLength + this.visited.byteLength
+      + this.pOffsets.byteLength + this.pItems.byteLength;
+    for (const u of this.upper) b += u.offsets.byteLength + u.items.byteLength;
+    return b;
+  }
+
+  /** 段の数（今の作りなら 1） */
+  get levels(): number {
+    return this.upper.length + 1;
+  }
+
+  /** 単独点（円の中心・実点）を 1 段目と同じ升目に載せる */
+  private buildPoints(cells: number): void {
     // 単独点も同じグリッドに載せる
-    const pts = scene.snapPoint;
+    const pts = this.scene.snapPoint;
     const pCount = pts.length / 2;
     const pCounts = new Int32Array(cells);
     for (let i = 0; i < pCount; i++) {
@@ -631,8 +756,22 @@ export class SnapIndex {
       }
     };
 
-    // 長い線分（通り芯や外形線）はセルに載せていないので必ず合流させる
+    // 長い線分（通り芯や外形線）はセルに載せていないので必ず合流させる（今の作り）
     for (let k = 0; k < this.big.length; k++) add(this.big[k]);
+    // 何段かの升目：2 段目から上は、指の周り（半径 r の四角）にかかる升の線分を先に全部入れる。
+    // 1 段目を途中でやめてよいかの判断は「まだ見ていない線分」についてだけ成り立つので、上の段を先に済ませておく
+    for (const u of this.upper) {
+      const c = u.cell;
+      const cl = (v: number, m: number): number => (v < 0 ? 0 : v >= m ? m - 1 : v);
+      const ux0 = cl(Math.floor((x - r - this.minX) / c), u.gw), ux1 = cl(Math.floor((x + r - this.minX) / c), u.gw);
+      const uy0 = cl(Math.floor((y - r - this.minY) / c), u.gh), uy1 = cl(Math.floor((y + r - this.minY) / c), u.gh);
+      for (let gy = uy0; gy <= uy1; gy++) {
+        for (let gx = ux0; gx <= ux1; gx++) {
+          const c = gy * u.gw + gx;
+          for (let q = u.offsets[c]; q < u.offsets[c + 1]; q++) add(u.items[q]);
+        }
+      }
+    }
     const gc = this.clampGy(Math.floor((y - this.minY) / this.cell));
     let lo = gc;
     let up = gc;

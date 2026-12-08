@@ -42,6 +42,7 @@
     "verify:table": "node tools/verify-table.ts",
     "verify:segs": "node tools/verify-segs.ts",
     "verify:lazy": "node tools/verify-lazy.ts",
+    "verify:levels": "node tools/verify-levels.ts",
     "e2e:ruishin": "node tools/e2e-ruishin.mjs",
     "e2e:upgrade": "node tools/e2e-upgrade.mjs",
     "e2e:usability": "node tools/e2e-usability.mjs",

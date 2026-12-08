@@ -3,7 +3,7 @@ import { TextLayer } from './render/textlayer.ts';
 import { Overlay, type Highlight, type MagnifierBox, type OverlayState, type RecordBadge } from './render/overlay.ts';
 import type { Scene } from './render/geometry.ts';
 import type { LoadRequest, LoadResponse, LoadedInfo } from './jww/worker.ts';
-import { SnapIndex, type Axis, type SnapResult } from './measure/snap.ts';
+import { SnapIndex, snapTable, type Axis, type SnapResult } from './measure/snap.ts';
 import {
   MEASURE_MODES, SNAP_LABEL, formatAngle, formatArea, formatLength, formatVolume, inclination, measureAngles, measureArea,
   measureLengths, parseLength, polygonCenter, type MeasureMode, type MeasurePoint,
@@ -1017,6 +1017,7 @@ class App {
   /** 出し直した前の図面のデータを、手放す前の状態（拡大位置・レイヤ・計測・累進など）のまま使い始める */
   private reattach(scene: Scene, r: Released): void {
     // 吸着の索引は状態を書き換える前に作る（作れなければここで止まる）
+    snapTable.levels = stage5().snapLevels;
     const index = new SnapIndex(scene);
     // 同じ中身でなければ当て直さない（図形の番号が合わなくなるため）
     if (scene.entities.count !== r.entities || segsOf(scene).count * 4 !== r.lineFloats || scene.scales.length !== r.scales.length) {
@@ -1359,6 +1360,8 @@ class App {
 
   private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null): void {
     // 吸着の索引は、いまの図面の状態を書き換える前に作る。壊れた座標などで作れなければここで止まり、前の図面がそのまま残る
+    // 何段かの升目（3-1）は開発用の切り替えで入れたときだけ（既定は今の 1 段の升目）
+    snapTable.levels = stage5().snapLevels;
     const index = new SnapIndex(scene);
     this.scene = scene;
     this.info = info;
