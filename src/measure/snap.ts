@@ -847,6 +847,45 @@ export class SnapIndex {
     return b;
   }
 
+  /**
+   * 描画の試作（詰めた写し）だけで使う：範囲にかかる升の項目の線分すべてに印を付ける（升の単位なので、範囲の外の線分も少し入る）。
+   * 吸着先にしない線・隠した色やレイヤの線も含める（描くものを選ぶため）。円を 1 件にした項目（3-2）は、その円の線分すべてに印を付ける。
+   * 印を付けた数（重なりを含む）を返す。何段かの升目のときだけ使える
+   */
+  markRect(x0: number, y0: number, x1: number, y1: number, bits: Uint32Array): number {
+    let marks = 0;
+    const cl = (v: number, m: number): number => (v < 0 ? 0 : v >= m ? m - 1 : v);
+    const lines = this.scene.curveLines;
+    const range = (lo: number, hi: number): void => {
+      // [lo, hi) の印をまとめて付ける
+      let i = lo;
+      while (i < hi && (i & 31)) { bits[i >>> 5] |= 1 << (i & 31); i++; }
+      while (i + 32 <= hi) { bits[i >>> 5] = 0xffffffff; i += 32; }
+      while (i < hi) { bits[i >>> 5] |= 1 << (i & 31); i++; }
+    };
+    const lv = [{ cell: this.cell, gw: this.gw, gh: this.gh, offsets: this.offsets, items: this.items }, ...this.upper];
+    for (const u of lv) {
+      const c = u.cell;
+      const ax = cl(Math.floor((x0 - this.minX) / c), u.gw), bx = cl(Math.floor((x1 - this.minX) / c), u.gw);
+      const ay = cl(Math.floor((y0 - this.minY) / c), u.gh), by = cl(Math.floor((y1 - this.minY) / c), u.gh);
+      for (let gy = ay; gy <= by; gy++) {
+        const row = gy * u.gw;
+        for (let q = u.offsets[row + ax], e = u.offsets[row + bx + 1]; q < e; q++) {
+          const v = u.items[q];
+          if (v >= 0) {
+            const i = v & ITEM_MASK;
+            bits[i >>> 5] |= 1 << (i & 31);
+          } else {
+            const k = ~v & ITEM_MASK, lo = lines![k * 2];
+            range(lo, lo + lines![k * 2 + 1]);
+          }
+          marks++;
+        }
+      }
+    }
+    return marks;
+  }
+
   /** 段の数（今の作りなら 1） */
   get levels(): number {
     return this.upper.length + 1;

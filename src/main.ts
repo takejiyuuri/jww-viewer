@@ -23,6 +23,8 @@ import { kReportText, runKCheck } from './kcheck.ts';
 import { K2Control, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
 import { runShaderCheck, shaderReportText } from './kshader.ts';
 import { a3ReportText, runA3Check } from './acheck.ts';
+import { drawReportText, runDrawCheck } from './dcheck.ts';
+import { runSnapCheck, snapReportText } from './scheck.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
 import { segsOf } from './render/segs.ts';
@@ -205,6 +207,15 @@ function sceneBytes(scene: Scene): number {
   let n = 0;
   for (const v of Object.values(scene)) if (ArrayBuffer.isView(v)) n += v.byteLength;
   return n;
+}
+
+/** 確かめ用の記録：端末の保存の使用量と上限の目安（MB、分かる範囲。WebKit が教える値で、端末の空きそのものではない） */
+function logStorage(): void {
+  try {
+    void navigator.storage?.estimate?.().then((e) => stage('storage', mb(e.usage ?? 0), mb(e.quota ?? 0))).catch(() => {});
+  } catch {
+    // 分からなければ記録しない
+  }
 }
 
 /** アプリの版とビルド番号（確かめ用のコピーに添える。iOS アプリで分かったときに入れる） */
@@ -410,6 +421,8 @@ class App {
   private shownKey: string | null = null;
   /** 表示している図面の大きさ（バイト）と、アプリに入れた見本か。次の図面を開くとき、前の図面を手放すかを決めるのに使う */
   private shownSize = 0;
+  /** 確かめ用の記録：いまの図面を開き終えた時刻（0 ならまだ） */
+  private shownAt = 0;
   private shownSample = false;
   /**
    * 次の図面を解析するあいだ手放している、前の図面の控え（G改）。図面のデータ以外（拡大位置・レイヤ・計測・累進など）は
@@ -700,6 +713,7 @@ class App {
     const interrupted = openingMark();
     // 処理の段階の記録：起動の区切りと、裏へ回った・前へ戻ったとき（強制終了の調べに使う。名前は記録しない）
     stageLaunch(interrupted !== null);
+    if (CHECK_SCREEN) logStorage();
     document.addEventListener('visibilitychange', () => {
       stage(document.visibilityState === 'hidden' ? 'hidden' : 'visible');
       // 確かめ用の K の検査中に裏へ回ったら、検査を止めて検査用のデータを消す
@@ -809,6 +823,11 @@ class App {
     const key = recentKey(name, buffer);
     const size = buffer.byteLength;
     stage('open', mb(size), formatCode(format));
+    // 確かめ用の記録：直前に開いていた図面の大きさと、開き終えてからの秒数（強制終了の順番を後から追えるように）。端末の保存の空き（分かる範囲）
+    if (CHECK_SCREEN) {
+      stage('open-prev', mb(this.shownSize), this.shownAt ? (Date.now() - this.shownAt) / 1000 : undefined);
+      logStorage();
+    }
     // 確かめ用の K の検査中なら止める（別の図面を開くので、検査用のデータを消す）
     this.k2Ctl?.stop('other');
 
@@ -885,6 +904,9 @@ class App {
     // 最初に描き終えたら（文字は少し遅れて描くので、それも待ってから）、開いている途中の印を消す
     requestAnimationFrame(() => window.setTimeout(() => {
       stage('shown');
+      this.shownAt = Date.now();
+      // 確かめ用の記録：開き終えたときに持っている図面のデータと吸着の索引の量（数えた量。端末の実測ではない）
+      if (CHECK_SCREEN && this.scene) stage('held', mb(sceneBytes(this.scene)), mb(this.snapIndex?.bytes ?? 0));
       unmark();
     }, 400));
   }
@@ -3502,6 +3524,10 @@ class App {
       '<button type="button" class="chip small" id="btn-check-a3">描き方を速くする試作（A3）を比べる</button>',
       '<button type="button" class="chip small" id="btn-check-a3-copy" hidden>A3 の結果をコピー</button>',
       '<button type="button" class="chip small" id="btn-check-shader-copy" hidden>シェーダの結果をコピー</button>',
+      '<button type="button" class="chip small" id="btn-check-snap">吸着の索引を比べる（第2段階・3-1・3-2）</button>',
+      '<button type="button" class="chip small" id="btn-check-snap-copy" hidden>吸着の比べの結果をコピー</button>',
+      '<button type="button" class="chip small" id="btn-check-draw">描き方の使い分けと作り置きを比べる</button>',
+      '<button type="button" class="chip small" id="btn-check-draw-copy" hidden>描き方の比べの結果をコピー</button>',
       '</div>',
       '<p class="sub check-result" id="check-result"></p>',
     ].join('');
@@ -3532,6 +3558,14 @@ class App {
       if (a3) a3.disabled = running;
       const a3copy = document.getElementById('btn-check-a3-copy') as HTMLButtonElement | null;
       if (a3copy) a3copy.hidden = running || !a3Text;
+      for (const id of ['btn-check-snap', 'btn-check-draw']) {
+        const b = document.getElementById(id) as HTMLButtonElement | null;
+        if (b) b.disabled = running;
+      }
+      const sc = document.getElementById('btn-check-snap-copy') as HTMLButtonElement | null;
+      if (sc) sc.hidden = running || !snapText;
+      const dc = document.getElementById('btn-check-draw-copy') as HTMLButtonElement | null;
+      if (dc) dc.hidden = running || !drawText;
       const stop = document.getElementById('btn-check-k2-stop') as HTMLButtonElement | null;
       const copy = document.getElementById('btn-check-k2-copy') as HTMLButtonElement | null;
       if (start) start.disabled = running;
@@ -3539,6 +3573,8 @@ class App {
       if (copy) copy.hidden = running || !this.k2Text;
     };
     let a3Text = '';
+    let snapText = '';
+    let drawText = '';
     const k2Say = (text: string): void => { const r = document.getElementById('check-result'); if (r) r.textContent = text; };
     k2Buttons();
     const k2Start = (study: boolean): void => {
@@ -3620,6 +3656,63 @@ class App {
       });
     });
     box.querySelector('#btn-check-a3-copy')!.addEventListener('click', () => this.copyText(a3Text, 'A3 の比べの結果をコピーしました'));
+    // 吸着の索引の比べ（第2段階・3-1・3-2）：検査の中だけで索引を 1 つずつ作って今の索引と比べ、終わったら捨てる。
+    // ふだんの吸着の索引と設定には触らない（切り替えは作る間だけ入れて戻し、どこにも書かない）
+    box.querySelector('#btn-check-snap')!.addEventListener('click', () => {
+      const scene = this.scene;
+      if (!scene) { k2Say('先に図面を開いてください'); return; }
+      if (this.k2Ctl) return;
+      const ctl = new K2Control();
+      this.k2Ctl = ctl;
+      k2Buttons();
+      k2Say('吸着の索引を比べています…（数十秒〜数分。終わるまで画面に触らずにお待ちください）');
+      const key = this.shownKey, sample = this.shownSample;
+      void runSnapCheck({
+        scene, fileBytes: this.info?.fileBytes ?? this.shownSize,
+        readFile: async () => (sample ? fetchSample() : key ? loadRecent(key) : null),
+      }, ctl, (text) => k2Say(`吸着の索引を比べています：${text}`)).then((r) => {
+        snapText = [snapReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
+        const diff = r.indexes.reduce((a, x) => a + x.diff, 0);
+        k2Say(r.error ? `調べられませんでした：${r.error}`
+          : r.stopped ? `止めました：${r.stopped}（検査の索引は捨てました）`
+            : `比べ終わりました（今の索引と違った答え ${diff}・円の作り直しで違った値 ${r.regen ? r.regen.unstable + r.regen.vsStored + r.regen.viaPoint : '調べず'}）。「吸着の比べの結果をコピー」を押してください`);
+      }).finally(() => {
+        this.k2Ctl = null;
+        k2Buttons();
+      });
+    });
+    box.querySelector('#btn-check-snap-copy')!.addEventListener('click', () => this.copyText(snapText, '吸着の索引の比べの結果をコピーしました'));
+    // 描き方の使い分け（A3・詰めた写し）と全体表示の作り置き：ふだんとは別の描画面で今の描き方と比べ、終わったら閉じる
+    box.querySelector('#btn-check-draw')!.addEventListener('click', () => {
+      const scene = this.scene;
+      if (!scene) { k2Say('先に図面を開いてください'); return; }
+      if (this.k2Ctl) return;
+      const ctl = new K2Control();
+      this.k2Ctl = ctl;
+      k2Buttons();
+      k2Say('描き方を比べています…（数十秒〜数分。終わるまで画面に触らずにお待ちください）');
+      const { style, dist } = this.renderer.styleFor(scene);
+      void runDrawCheck({
+        scene, style, dist,
+        palette: buildPalette(scene.colors, scene.colorGroup, this.hiddenGroups, this.display),
+        layers: this.layers.mask(),
+        background: BACKGROUND_RGB[this.display.background],
+        width: Math.round(this.cssW * this.dpr), height: Math.round(this.cssH * this.dpr), dpr: this.dpr,
+        fileBytes: this.info?.fileBytes ?? this.shownSize,
+      }, ctl, (text) => k2Say(`描き方を比べています：${text}`)).then((r) => {
+        drawText = [drawReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
+        const diff = r.gestures.reduce((a, g) => a + g.a3.diff + g.copy.diff + g.select.diff, 0) + r.magnifier.diff + (r.full ? r.full.diff + r.full.changes.reduce((a, c) => a + c.diff, 0) : 0);
+        const reuse = r.full ? r.full.changes.filter((c) => !c.refused).length + (r.full.releasedRefused ? 0 : 1) : 0;
+        const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
+        k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
+          : r.stopped ? `止めました：${r.stopped}（${tidy}）`
+            : `比べ終わりました（今と違う画素 ${diff}・古い絵を使ってしまった所 ${reuse}・${tidy}）。「描き方の比べの結果をコピー」を押してください`);
+      }).finally(() => {
+        this.k2Ctl = null;
+        k2Buttons();
+      });
+    });
+    box.querySelector('#btn-check-draw-copy')!.addEventListener('click', () => this.copyText(drawText, '描き方の比べの結果をコピーしました'));
     box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => this.copyText(this.k2Text, '円の描き方の比べの結果をコピーしました'));
   }
 

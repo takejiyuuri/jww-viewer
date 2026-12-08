@@ -13,6 +13,8 @@ const KEY = 'jww-viewer:stage-log';
 const FILE = 'jww-stage-log.json';
 /** 残す件数（1 回の読み込みで 15 件ほど） */
 export const STAGE_LOG_MAX = 160;
+/** 続けて来たら上書きする段階（確かめ用の比べの途中） */
+const REPLACE_STEPS = new Set(['sc-step', 'dc-step']);
 
 /** 1 件。n は通し番号、l は起動の番号、t は時刻（ミリ秒）、s は段階、a・b は段階ごとの数 */
 export interface StageEntry {
@@ -63,7 +65,7 @@ export const STAGE_NAMES: Record<string, string> = {
   'restore-read': '前の図面を端末から読んだ（a=MB）',
   'restore-ok': '前の図面へ戻した',
   'restore-fail': '前の図面へ戻せず（最初の画面へ）',
-  'launch-k2': '前回は確かめ用の検査（K・A3）の途中で終わっていた（普段の読み込みではない）',
+  'launch-k2': '前回は確かめ用の検査（K・A3・吸着の索引・描き方）の途中で終わっていた（普段の読み込みではない）',
   k2: 'K 検査 始め（a=この起動で何回目、b=ファイル MB）',
   'k2-step': 'K 検査 途中（a=区切りの番号）',
   'k2-ok': 'K 検査 終わり',
@@ -74,6 +76,19 @@ export const STAGE_NAMES: Record<string, string> = {
   'a3-ok': 'A3 検査 終わり',
   'a3-stop': 'A3 検査 中断（a=1:中止 2:裏へ 3:別の図面 4:GPU を取り上げられた 5:失敗、b=区切りの番号）',
   'a3-free': 'A3 検査 後片付け（a=1：描画面を閉じた）',
+  'open-prev': '直前の図面（a=直前に開いていた図面 MB、b=それを開き終えてからの秒数）',
+  storage: '保存の使用量と上限の目安（a=使用 MB、b=上限 MB。WebKit が教える値で、端末の空きそのものではない）',
+  held: '開き終えたときに持っているデータ（a=図面のデータ MB、b=吸着の索引 MB。数えた量で、端末の実測ではない）',
+  sc: '吸着の索引の比べ 始め（a=この起動で何回目、b=ファイル MB）',
+  'sc-step': '吸着の索引の比べ 途中（a=区切りの番号）',
+  'sc-ok': '吸着の索引の比べ 終わり',
+  'sc-stop': '吸着の索引の比べ 中断（a=1:中止 2:裏へ 3:別の図面 5:失敗、b=区切りの番号）',
+  'sc-free': '吸着の索引の比べ 後片付け（a=1：切り替えは元のまま）',
+  dc: '描き方の使い分けと作り置きの比べ 始め（a=この起動で何回目、b=ファイル MB）',
+  'dc-step': '描き方の比べ 途中（a=区切りの番号）',
+  'dc-ok': '描き方の比べ 終わり',
+  'dc-stop': '描き方の比べ 中断（a=1:中止 2:裏へ 3:別の図面 4:GPU を取り上げられた 5:失敗、b=区切りの番号）',
+  'dc-free': '描き方の比べ 後片付け（a=1：描画面を閉じた）',
 };
 
 let entries: StageEntry[] | null = null;
@@ -112,6 +127,9 @@ export function stage(s: string, a?: number, b?: number): void {
     const e: StageEntry = { n: ++seq, l: launchNo, t: Date.now(), s };
     if (a !== undefined && Number.isFinite(a)) e.a = Math.round(a * 10) / 10;
     if (b !== undefined && Number.isFinite(b)) e.b = Math.round(b * 10) / 10;
+    // 確かめ用の比べの「途中」は何百回も来るので、続けて来たら最後の 1 件だけ残す（ほかの記録を押し出さない）
+    const prev = list[list.length - 1];
+    if (REPLACE_STEPS.has(s) && prev && prev.s === s && prev.l === launchNo) list.pop();
     list.push(e);
     if (list.length > STAGE_LOG_MAX) list.splice(0, list.length - STAGE_LOG_MAX);
     const text = JSON.stringify(list);
@@ -136,7 +154,7 @@ export function stageLaunch(interrupted: boolean): void {
   let q = list.length - 1;
   while (q >= 0 && ['hidden', 'visible', 'pagehide', 'gl-lost', 'gl-restored'].includes(list[q].s)) q--;
   const last = q >= 0 ? list[q] : undefined;
-  endedInCheck = !!last && ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'a3', 'a3-step', 'a3-ok', 'a3-stop'].includes(last.s);
+  endedInCheck = !!last && ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'a3', 'a3-step', 'a3-ok', 'a3-stop', 'sc', 'sc-step', 'sc-ok', 'sc-stop', 'dc', 'dc-step', 'dc-ok', 'dc-stop'].includes(last.s);
   launchNo++;
   stage('launch', interrupted ? 1 : 0);
   if (endedInCheck) stage('launch-k2');

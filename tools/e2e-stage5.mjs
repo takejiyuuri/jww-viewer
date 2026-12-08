@@ -763,6 +763,65 @@ await setDev(null);
   check('A3 比べ：中止すると途中で止めて後片付けする。150MB 以上の図面では調べない（検査用のデータを作らない）',
     a3.stop.stopped === '中止を押した' && a3.stop.released && a3.stop.liveAfter === 0 && /150MB 以上/.test(a3.big.stopped ?? '') && a3.big.glMade === 0 && a3.log.includes('a3-stop'),
     { stop: a3.stop.stopped, big: a3.big.stopped });
+  // 吸着の索引の比べ（確かめ用）：今の索引と答えが同じ、切り替えを元に戻す、設定に書かない、止められる、150MB 以上では調べない、100MB 以上ではもう一度読まない
+  const sc = await page.evaluate(async () => {
+    const m = await import('/src/scheck.ts');
+    const k = await import('/src/kcheck2.ts');
+    const st = await import('/src/storage.ts');
+    const sn = await import('/src/measure/snap.ts');
+    const sc = window.__jww.scene;
+    const recents = await st.listRecent();
+    const readFile = async () => st.loadRecent(recents[0].key);
+    const devBefore = localStorage.getItem('jww-viewer:dev-stage5');
+    const ok = await m.runSnapCheck({ scene: sc, fileBytes: 1000, readFile, points: 12, repeats: 20 }, new k.K2Control());
+    const c2 = new k.K2Control(); c2.stop('user');
+    const stop = await m.runSnapCheck({ scene: sc, fileBytes: 1000, readFile, points: 12, repeats: 20 }, c2);
+    const mid = await m.runSnapCheck({ scene: sc, fileBytes: 120 * 1024 * 1024, readFile, points: 12, repeats: 20 }, new k.K2Control());
+    const big = await m.runSnapCheck({ scene: sc, fileBytes: 200 * 1024 * 1024, readFile, points: 12, repeats: 20 }, new k.K2Control());
+    const log = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').slice(-60).map((e) => e.s);
+    return { ok, stop, mid, big, table: { ...sn.snapTable }, devBefore, devAfter: localStorage.getItem('jww-viewer:dev-stage5'), text: m.snapReportText(ok, false), log,
+      kept: window.__jww.scene === sc && !!window.__jww.snapIndex };
+  });
+  check('S1 吸着の索引の比べ：5 つの索引（今・3-1・第2段階・第2段階＋3-1・第2段階＋3-1＋3-2）で今の索引と答えが同じ（違った答え 0）、円を 1 件にした索引がある',
+    !sc.ok.error && !sc.ok.stopped && sc.ok.indexes.length === 5 && sc.ok.indexes.slice(1).every((x) => x.diff === 0 && x.compared > 0) && sc.ok.indexes[4].curveItems > 0 && sc.ok.lazyCurves > 0 && /■ 吸着の索引の比べ/.test(sc.text),
+    { indexes: sc.ok.indexes.map((x) => [x.label, x.diff, x.compared, x.curveItems]), skipped: sc.ok.skippedLazy, error: sc.ok.error });
+  check('S1 吸着の索引の比べ：円を何度作り直しても同じ値で、今の形の線分とも同じ',
+    sc.ok.regen && sc.ok.regen.curves > 0 && sc.ok.regen.unstable === 0 && sc.ok.regen.vsStored === 0 && sc.ok.regen.viaPoint === 0, { regen: sc.ok.regen });
+  check('S1 吸着の索引の比べのあと、ふだんの吸着の切り替えは元のまま・開発用の設定に何も書かない・図面と索引はそのまま',
+    sc.ok.restored && sc.stop.restored && sc.mid.restored && !sc.table.levels && !sc.table.curves && sc.devBefore === null && sc.devAfter === null && sc.kept, { table: sc.table, dev: [sc.devBefore, sc.devAfter] });
+  check('S1 中止すると止める。100MB 以上はもう一度読む比べをしない。150MB 以上の図面では調べない',
+    sc.stop.stopped === '中止を押した' && sc.mid.indexes.length === 2 && /100MB 未満だけ/.test(sc.mid.skippedLazy ?? '') && /150MB 以上/.test(sc.big.stopped ?? '') && sc.big.indexes.length === 0,
+    { stop: sc.stop.stopped, mid: [sc.mid.indexes.length, sc.mid.skippedLazy], big: sc.big.stopped });
+  check('S1 段階の記録に、吸着の比べの始め・途中・終わり・中断・後片付けが入る（途中は続けて来たら最後の 1 件だけ）',
+    ['sc', 'sc-step', 'sc-ok', 'sc-stop', 'sc-free'].every((x) => sc.log.includes(x)) && sc.log.filter((x) => x === 'sc-step').length <= 4, { log: sc.log.filter((x) => x.startsWith('sc')).join(' ') });
+  // 描き方の使い分けと全体表示の作り置き（確かめ用）：今と画素が同じ、状態が変わったら古い絵を使わない、後片付け、止められる、150MB 以上では調べない
+  const dc = await page.evaluate(async () => {
+    const m = await import('/src/dcheck.ts');
+    const k = await import('/src/kcheck2.ts');
+    const sc = window.__jww.scene;
+    const inp = (bytes) => ({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4).fill(255), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 240, height: 320, dpr: 2, fileBytes: bytes, frames: 4 });
+    const ok = await m.runDrawCheck(inp(1000), new k.K2Control());
+    const c2 = new k.K2Control(); c2.stop('user');
+    const stop = await m.runDrawCheck(inp(1000), c2);
+    const big = await m.runDrawCheck(inp(200 * 1024 * 1024), new k.K2Control());
+    const log = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').slice(-60).map((e) => e.s);
+    return { ok, stop, big, text: m.drawReportText(ok, false), log, drawn: !!window.__jww.scene && !window.__jww.renderer.isLost && window.__jww.renderer.lineHook === null,
+      dev: localStorage.getItem('jww-viewer:dev-stage5') };
+  });
+  check('D1 描き方の比べ：9 つの操作で A3・詰めた写し・使い分けが今の描き方と画素が同じ、拡大鏡も同じ',
+    !dc.ok.error && !dc.ok.stopped && dc.ok.gestures.length === 9 && dc.ok.gestures.every((g) => [g.a3, g.copy, g.select].every((x) => x.diff === 0 && x.compared > 0)) && dc.ok.magnifier.diff === 0 && dc.ok.magnifier.compared === 4,
+    { gestures: dc.ok.gestures.map((g) => [g.label, g.a3.diff, g.copy.diff, g.select.diff]), error: dc.ok.error });
+  check('D1 全体表示の作り置き：同じ表示なら今と同じ絵。位置・倍率・レイヤ・線色・画面の大きさ・背景・図面が変わったら古い絵を使わない、手放したあとも使わない',
+    dc.ok.full && dc.ok.full.diff === 0 && dc.ok.full.blitError === 0 && dc.ok.full.changes.length === 7 && dc.ok.full.changes.every((c) => c.refused && c.diff === 0) && dc.ok.full.releasedRefused,
+    { full: dc.ok.full && { diff: dc.ok.full.diff, changes: dc.ok.full.changes, rel: dc.ok.full.releasedRefused } });
+  check('D1 描き方の比べのあと：後片付けして描画面が残らず、普段の描画・設定はそのまま',
+    dc.ok.released && dc.ok.liveAfter === 0 && dc.ok.glMade > 0 && dc.ok.glMade === dc.ok.glFreed && dc.drawn && dc.dev === null && /■ 描き方の使い分けと全体表示の作り置き/.test(dc.text),
+    { released: dc.ok.released, made: dc.ok.glMade, freed: dc.ok.glFreed, live: dc.ok.liveAfter });
+  check('D1 中止すると止めて後片付けする。150MB 以上の図面では調べない（検査用のデータを作らない）',
+    dc.stop.stopped === '中止を押した' && dc.stop.released && dc.stop.liveAfter === 0 && /150MB 以上/.test(dc.big.stopped ?? '') && dc.big.glMade === 0,
+    { stop: dc.stop.stopped, big: dc.big.stopped });
+  check('D1 段階の記録に、描き方の比べの始め・途中・終わり・中断・後片付けが入る（途中は続けて来たら最後の 1 件だけ）',
+    ['dc', 'dc-step', 'dc-ok', 'dc-stop', 'dc-free'].every((x) => dc.log.includes(x)) && dc.log.filter((x) => x === 'dc-step').length <= 3, { log: dc.log.filter((x) => x.startsWith('dc')).join(' ') });
   check('K2 1km の判定：999m・ちょうど1km は使う、1001m・1km を少しでも超える・マイナス側・遠くの小さな図面は使わない',
     !far.x999 && !far.x1000 && far.x1001 && far.xJust && far.negX && far.negY && !far.neg999 && far.smallFar, { far });
   check('K2 1km を超える図面の検査は「今の描き方」と理由を出し、比べず、検査用のデータも作らない',
@@ -806,6 +865,19 @@ await setDev(null);
   const a3copied = await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
   check('A3 比べ：ボタンで比べ、今と違う画素 0、後片付け済み、結果をコピーできる（破線のある図面）',
     /今と違う画素 0・後片付け 済み/.test(a3say) && /■ A3 描き方の比べ/.test(a3copied) && /版: /.test(a3copied), { a3say, head: a3copied.slice(0, 300) });
+  // 吸着の比べと描き方の比べもボタンから：終わったら結果をコピーできる
+  for (const [id, head] of [['snap', '■ 吸着の索引の比べ'], ['draw', '■ 描き方の使い分けと全体表示の作り置き']]) {
+    await page.click(`#btn-check-${id}`);
+    await page.waitForFunction((i) => !document.querySelector(`#btn-check-${i}`)?.disabled && /比べ終わりました|止めました|調べられません/.test(document.querySelector('#check-result')?.textContent ?? ''), id, { timeout: 900000 });
+    const say = await page.evaluate(() => document.querySelector('#check-result')?.textContent ?? '');
+    const n0 = await page.evaluate(() => window.__copied.length);
+    await page.click(`#btn-check-${id}-copy`);
+    await page.waitForFunction((m) => window.__copied.length > m, n0, { timeout: 10000 }).catch(() => {});
+    const copied = await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
+    check(id === 'snap' ? 'S2 吸着の比べ：ボタンで比べ、違った答え 0、結果をコピーでき、図面の名前は入らない' : 'D2 描き方の比べ：ボタンで比べ、今と違う画素 0・古い絵を使ってしまった所 0・後片付け済み、結果をコピーでき、図面の名前は入らない',
+      (id === 'snap' ? /比べ終わりました（今の索引と違った答え 0・/.test(say) : /今と違う画素 0・古い絵を使ってしまった所 0・後片付け 済み/.test(say)) && copied.includes(head) && /版: /.test(copied) && !/ruishin|synth|\.jww/.test(copied),
+      { say, head: copied.slice(0, 300) });
+  }
   await page.click('#btn-info-close');
   check('K2 普段の描画が線種を詰めていても、広げた線種で比べる（破線 11 本が入る）', /線分 90（破線 11）/.test(kd.text), { packed, line: kd.text.split('\n').find((l) => /破線 /.test(l)) });
   // 検査の途中で強制終了したとき（ここでは読み込み直しで代わりにする）：次の起動で「検査中に終わった」と分かり、普段の読み込み中の印は付かない
@@ -822,6 +894,20 @@ await setDev(null);
     return { k2: list.some((e) => e.s === 'launch-k2' && e.l === lastLaunch.l), launchA: lastLaunch.a, tail: list.slice(-8).map((e) => `${e.l}:${e.s}`).join(' ') };
   });
   check('K2 検査の途中で終わると、次の起動で「検査中に終わった」と記録し、普段の読み込み中の印（a=1）は付けない', crash.k2 && crash.launchA === 0, { crash });
+  // 吸着の比べの途中で終わったときも、次の起動で「検査中に終わった」と分かる
+  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await opened('b-synth.jww');
+  await page.click('#btn-info');
+  await page.click('#btn-check-snap');
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').slice(-1)[0]?.s === 'sc-step', null, { timeout: 120000 });
+  await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1500);
+  const crash2 = await page.evaluate(() => {
+    const list = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]');
+    const lastLaunch = list.filter((e) => e.s === 'launch').pop();
+    return { k2: list.some((e) => e.s === 'launch-k2' && e.l === lastLaunch.l), launchA: lastLaunch.a, dev: localStorage.getItem('jww-viewer:dev-stage5'), tail: list.slice(-8).map((e) => `${e.l}:${e.s}`).join(' ') };
+  });
+  check('S3 吸着の比べの途中で終わると、次の起動で「検査中に終わった」と記録し、開発用の設定は空のまま（次の起動はふだんどおり）', crash2.k2 && crash2.launchA === 0 && crash2.dev === null, { crash2 });
 }
 
 // ---------- 最後：設定は消えていない ----------
