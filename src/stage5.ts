@@ -8,6 +8,7 @@
  * - compactTable（ウ）：図形ごとの属性の表を詰めて持つ（線分の範囲は持たずに求め、まばらな欄は別の小さな表に）
  * - lazyCurves（段階5-6 第2段階）：円・円弧の線分を持たず、要る所で元の式から作る。確かめてから入れるので、既定は切っておく
  * - snapLevels（段階5-6 第3段階 3-1）：吸着の索引を何段かの升目にする（長い線を毎回ぜんぶ調べない）。確かめてから入れるので、既定は切っておく
+ * - snapCurves（段階5-6 第3段階 3-2）：snapLevels と lazyCurves の両方が入っているとき、持たない円・円弧を吸着の索引に 1 件で入れる。既定は切っておく
  */
 export interface Stage5 {
   pending: boolean;
@@ -16,6 +17,7 @@ export interface Stage5 {
   compactTable: boolean;
   lazyCurves: boolean;
   snapLevels: boolean;
+  snapCurves: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
@@ -31,6 +33,7 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   compactTable: true,
   lazyCurves: false,
   snapLevels: false,
+  snapCurves: false,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -41,7 +44,7 @@ export function stage5(): Stage5 {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return s;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {
