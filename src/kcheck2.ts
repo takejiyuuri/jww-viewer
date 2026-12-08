@@ -31,6 +31,11 @@ export interface KDrawInput {
   fileBytes: number;
   /** 目印の点の間隔（mm、既定 100）。0 なら中心から計算する */
   anchorL?: number;
+  /**
+   * 調べるだけの比べ：原点から 1km を超える図面でも、順番の表と今の描き方を見本と比べる。
+   * 暫定の決まり（1km 超は今の描き方）は変えない。結果の「使った描き方」は「今」のままで、比べた数字だけを出す
+   */
+  study?: boolean;
 }
 
 /** この大きさ以上の図面（200MB 近く）では、当面この検査をしない（検査は今の描き方の写しも作るので、メモリを一時に多く使う） */
@@ -51,7 +56,13 @@ export class K2Control {
 
 class Stopped extends Error {}
 
-interface ViewResult { label: string; lit: number; pullVsNow: number; nowVsRef: number; pullVsRef: number }
+interface ViewResult {
+  label: string; lit: number; pullVsNow: number; nowVsRef: number; pullVsRef: number;
+  /** 判定の候補「座標の大きさ ÷ 画面に見えている幅」（見ている所の中心の座標の大きさ ÷ 画面の幅に見えている図面の長さ） */
+  ratio: number;
+  /** 今の描き方の単精度の刻みが、この見え方で何画素になるかの目安（座標の大きさ × 2^-24 × 1mm あたりの画素数） */
+  stepPx: number;
+}
 interface Frames { avg: number; max: number; batch: number }
 
 export interface KDrawReport {
@@ -67,6 +78,8 @@ export interface KDrawReport {
   fallback?: string;
   /** 図面のデータ上の座標の大きさの最大（横・縦、mm。縮尺をかける前） */
   maxAbsMm: number;
+  /** 1km を超える図面で、調べるためだけに順番の表とも比べた（使った描き方は「今」のまま） */
+  study?: boolean;
   segments: number;
   dashed: number;
   /** 途中までしか入らなかったので線分のまま描いた曲線の数 */
@@ -137,8 +150,13 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
   if (far.far) {
     // 暫定の安全対策：原点から 1km を超える図面は K を使わない（ふだんの描き方に組み込むときも同じ決まりにする）
     rep.method = '今';
-    rep.fallback = `原点から ${Math.round(K_FAR_LIMIT / 1e6)}km を超える図面（座標の大きさ ${(far.maxAbs / 1e6).toFixed(3)} km）。暫定の安全対策で、順番の表は使わず比べませんでした`;
-    return rep;
+    if (!input.study) {
+      rep.fallback = `原点から ${Math.round(K_FAR_LIMIT / 1e6)}km を超える図面（座標の大きさ ${(far.maxAbs / 1e6).toFixed(3)} km）。暫定の安全対策で、順番の表は使わず比べませんでした`;
+      return rep;
+    }
+    // 調べるだけ：決まりは変えず（使った描き方は「今」）、判定の候補を確かめるために順番の表とも比べる
+    rep.study = true;
+    rep.fallback = `原点から ${Math.round(K_FAR_LIMIT / 1e6)}km を超える図面（座標の大きさ ${(far.maxAbs / 1e6).toFixed(3)} km）。暫定の安全対策で今の描き方。調べるためだけに順番の表とも比べました`;
   }
   stage('k2', run, mb(input.fileBytes));
   let step = 0;
@@ -273,8 +291,11 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
       while (lo <= hi) { const mid = (lo + hi) >> 1; if (firsts[mid] <= i) { f = mid; lo = mid + 1; } else hi = mid - 1; }
       return f >= 0 && i < set.first[f] + set.segs[f] ? f : -1;
     };
+    // 線分を選ぶ所は単精度の位置（lp）で判定するので、単精度の丸め（座標の大きさ × 2^-24）の分だけ広く選ぶ。
+    // 広く選んでも描くのは見ている所だけなので見本は変わらず、遠い図面で本当は見えている線分を見本から落とさない（PC の比べで見つけた不具合の直し）
+    const selPad = far.maxAbs * 2 ** -22;
     const refScene = (v: View): Scene => {
-      const hw = (W / v.zoom) * 0.75, hh = (H / v.zoom) * 0.75;
+      const hw = (W / v.zoom) * 0.75 + selPad, hh = (H / v.zoom) * 0.75 + selPad;
       const lp = scene.linePos, n = scene.lineColor.length;
       const keep: number[] = [];
       for (let i = 0; i < n; i++) {
@@ -332,7 +353,11 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
       paint(rRef, { ...v, cx: 0, cy: 0 }); read(C);
       rRef.clearScene();
       const [lit, pn] = diff(A, B);
-      rep.views.push({ label: v.label, lit, pullVsNow: pn, nowVsRef: diff(C, A)[1], pullVsRef: diff(C, B)[1] });
+      const at = Math.max(Math.abs(v.cx), Math.abs(v.cy));
+      rep.views.push({
+        label: v.label, lit, pullVsNow: pn, nowVsRef: diff(C, A)[1], pullVsRef: diff(C, B)[1],
+        ratio: at / (W / v.zoom), stepPx: at * 2 ** -24 * v.zoom,
+      });
     }
     stage('k2-ok', run);
   } catch (e) {
@@ -368,6 +393,7 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
 export function kDrawReportText(r: KDrawReport, lastEndedInCheck: boolean): string {
   const lines = [`■ K 描き方の比べ（今 ／ 順番の表）・この起動で ${r.run} 回目`];
   lines.push(`使った描き方：${r.method === '表' ? '順番の表（K）' : `今の描き方（${r.fallback ?? ''}）`}・座標の大きさの最大 ${r.maxAbsMm} mm（縮尺をかける前）`);
+  if (r.study) lines.push('調べるだけの比べ：1km を超える図面ですが、判定の候補（座標の大きさ ÷ 見えている幅）を確かめるために順番の表とも比べました。決まり（1km 超は今の描き方）は変えていません');
   if (r.stopped) lines.push(`途中で止めました：${r.stopped}`);
   if (r.error) lines.push(`調べられませんでした：${r.error}`);
   lines.push(`前回の起動は K の検査中に終わった：${lastEndedInCheck ? 'はい' : 'いいえ'}`);
@@ -381,8 +407,9 @@ export function kDrawReportText(r: KDrawReport, lastEndedInCheck: boolean): stri
   const fr = (f: Frames): string => `平均 ${f.avg} ms（${fps(f.avg)}）・最大 ${f.max} ms・続けて出すと ${f.batch} ms（${fps(f.batch)}）`;
   lines.push(`移動を続けて 1 枚：今 ${fr(r.now.pan)} ／ 表 ${fr(r.pull.pan)}`);
   lines.push(`拡大縮小を続けて 1 枚：今 ${fr(r.now.zoom)} ／ 表 ${fr(r.pull.zoom)}`);
-  lines.push('画素の違い（はっきり違う画素の数）：表と今 ／ 見本と今 ／ 見本と表（光っている画素）');
-  for (const v of r.views) lines.push(`- ${v.label}：${v.pullVsNow} ／ ${v.nowVsRef} ／ ${v.pullVsRef}（${v.lit}）`);
+  lines.push('画素の違い（はっきり違う画素の数）：表と今 ／ 見本と今 ／ 見本と表（光っている画素）・座標の大きさ÷見えている幅・今の刻みの目安');
+  const e = (x: number): string => (x >= 1e3 ? x.toExponential(1) : x < 0.01 ? x.toExponential(0) : String(Math.round(x * 100) / 100));
+  for (const v of r.views) lines.push(`- ${v.label}：${v.pullVsNow} ／ ${v.nowVsRef} ／ ${v.pullVsRef}（${v.lit}）・比 ${e(v.ratio)}・刻み ${e(v.stepPx)} 画素`);
   if (!r.released && r.glMade === 0) {
     lines.push(`後片付け：比べる検査はしていません（検査用のデータは作っていません）・閉じていない検査の描画面 ${r.liveAfter}・全体 ${r.totalMs} ms`);
     return lines.join('\n');

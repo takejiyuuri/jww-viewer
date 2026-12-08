@@ -573,3 +573,6 @@ export class KPull2Drawer {
     this.gl.deleteProgram(this.prog);
   }
 }
+
+/** 順番の表の頂点シェーダの元（確かめ用の「シェーダの作り置き」の検査で、同じものを作って時間を測るため） */
+export const kPullVertexSource = (): string => vs();

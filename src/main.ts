@@ -21,6 +21,7 @@ import { lastLaunchEndedInCheck, mb, stage, stageEntries, stageLaunch, stageLogT
 import { CHECK_SCREEN } from './checkbuild.ts';
 import { kReportText, runKCheck } from './kcheck.ts';
 import { K2Control, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
+import { runShaderCheck, shaderReportText } from './kshader.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
@@ -3488,6 +3489,9 @@ class App {
       '<button type="button" class="chip small" id="btn-check-k2">円の描き方を比べる</button>',
       '<button type="button" class="chip small" id="btn-check-k2-stop" hidden>比べるのを中止</button>',
       '<button type="button" class="chip small" id="btn-check-k2-copy" hidden>比べた結果をコピー</button>',
+      '<button type="button" class="chip small" id="btn-check-k2-far">遠い図面でも比べる（調べるだけ）</button>',
+      '<button type="button" class="chip small" id="btn-check-shader">シェーダの作り置きを調べる</button>',
+      '<button type="button" class="chip small" id="btn-check-shader-copy" hidden>シェーダの結果をコピー</button>',
       '</div>',
       '<p class="sub check-result" id="check-result"></p>',
     ].join('');
@@ -3512,6 +3516,8 @@ class App {
     const k2Buttons = (): void => {
       const running = !!this.k2Ctl;
       const start = document.getElementById('btn-check-k2') as HTMLButtonElement | null;
+      const far = document.getElementById('btn-check-k2-far') as HTMLButtonElement | null;
+      if (far) far.disabled = running;
       const stop = document.getElementById('btn-check-k2-stop') as HTMLButtonElement | null;
       const copy = document.getElementById('btn-check-k2-copy') as HTMLButtonElement | null;
       if (start) start.disabled = running;
@@ -3520,7 +3526,7 @@ class App {
     };
     const k2Say = (text: string): void => { const r = document.getElementById('check-result'); if (r) r.textContent = text; };
     k2Buttons();
-    box.querySelector('#btn-check-k2')!.addEventListener('click', () => {
+    const k2Start = (study: boolean): void => {
       const scene = this.scene;
       if (!scene) { k2Say('先に図面を開いてください'); return; }
       if (this.k2Ctl) return;
@@ -3536,19 +3542,37 @@ class App {
         background: BACKGROUND_RGB[this.display.background],
         width: Math.round(this.cssW * this.dpr), height: Math.round(this.cssH * this.dpr), dpr: this.dpr,
         fileBytes: this.info?.fileBytes ?? this.shownSize,
+        study,
       }, ctl, (text) => k2Say(`比べています：${text}`)).then((r) => {
         this.k2Text = [kDrawReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
         const worse = r.views.filter((v) => v.pullVsRef > v.nowVsRef).length;
         const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
         k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
-          : r.method === '今' ? `今の描き方にしました：${r.fallback ?? ''}（${tidy}）。「比べた結果をコピー」を押してください`
+          : r.method === '今' && !r.study ? `今の描き方にしました：${r.fallback ?? ''}（${tidy}）。「比べた結果をコピー」を押してください`
           : r.stopped ? `止めました：${r.stopped}（${tidy}）`
             : `比べ終わりました（見本に今より遠い所 ${worse} か所・${tidy}）。「比べた結果をコピー」を押してください`);
       }).finally(() => {
         this.k2Ctl = null;
         k2Buttons();
       });
+    };
+    box.querySelector('#btn-check-k2')!.addEventListener('click', () => k2Start(false));
+    // 調べるだけ：1km を超える図面でも順番の表と比べる（決まりは変えない。1km 以内の図面ではふつうの比べと同じ）
+    box.querySelector('#btn-check-k2-far')!.addEventListener('click', () => k2Start(true));
+    // シェーダの作り置き：図面は使わず、別の描画面でシェーダを作る時間を測る。アプリを開いた直後に押すと「冷えた」時間が測れる
+    let shaderText = '';
+    box.querySelector('#btn-check-shader')!.addEventListener('click', () => {
+      const b = document.getElementById('btn-check-shader') as HTMLButtonElement;
+      const copy = document.getElementById('btn-check-shader-copy') as HTMLButtonElement;
+      b.disabled = true;
+      k2Say('シェーダを作る時間を測っています…');
+      void runShaderCheck().then((r) => {
+        shaderText = [shaderReportText(r), this.checkHeader()].join('\n');
+        k2Say(r.error ? `調べられませんでした：${r.error}` : `測り終わりました（順番の表 初めて ${r.table.first} ms・もう一度 ${r.table.again} ms）。「シェーダの結果をコピー」を押してください`);
+        copy.hidden = false;
+      }).finally(() => { b.disabled = false; });
     });
+    box.querySelector('#btn-check-shader-copy')!.addEventListener('click', () => this.copyText(shaderText, 'シェーダの検査の結果をコピーしました'));
     box.querySelector('#btn-check-k2-stop')!.addEventListener('click', () => this.k2Ctl?.stop('user'));
     box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => this.copyText(this.k2Text, '円の描き方の比べの結果をコピーしました'));
   }

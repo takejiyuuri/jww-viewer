@@ -718,19 +718,31 @@ await setDev(null);
     const at = (v) => kp.kFarCheck({ bounds: { minX: 0, minY: 0, maxX: 10, maxY: 10, ...v } }).far;
     const m = await import('/src/kcheck2.ts');
     const sc = window.__jww.scene;
-    const run = async (shift) => {
+    const run = async (shift, study = false) => {
       const b = sc.bounds;
-      const r = await m.runKDrawCheck({ scene: { ...sc, bounds: { ...b, minX: b.minX + shift, maxX: b.maxX + shift } }, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000 }, new m.K2Control());
-      return { method: r.method, fallback: r.fallback ?? '', views: r.views.length, made: r.glMade, text: m.kDrawReportText(r, false).split('\n')[1], all: m.kDrawReportText(r, false) };
+      const r = await m.runKDrawCheck({ scene: { ...sc, bounds: { ...b, minX: b.minX + shift, maxX: b.maxX + shift } }, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000, study }, new m.K2Control());
+      return { method: r.method, study: !!r.study, fallback: r.fallback ?? '', views: r.views.length, made: r.glMade, released: r.released, ratios: r.views.every((v) => Number.isFinite(v.ratio) && Number.isFinite(v.stepPx)), text: m.kDrawReportText(r, false).split('\n')[1], all: m.kDrawReportText(r, false) };
     };
     return {
       x999: at({ maxX: 999000 }), x1000: at({ maxX: 1000000 }), x1001: at({ maxX: 1001000 }), xJust: at({ maxX: 1000000.5 }),
       negX: at({ minX: -1001000 }), negY: at({ minY: -1001000 }), neg999: at({ minX: -999000, minY: -999000 }),
       // 原点から遠い所にある小さな図面（幅 10mm、x = 5km）
       smallFar: at({ minX: 5000000, maxX: 5000010 }),
-      runFar: await run(2000000), runNear: await run(0),
+      runFar: await run(2000000), runNear: await run(0), runStudy: await run(2000000, true),
     };
   });
+  check('K2 調べるだけの比べ：1km を超える図面でも比べるが、使った描き方は「今」のまま（決まりは変えない）。見え方ごとに「座標÷見えている幅」と刻みの目安が出て、後片付けもする',
+    far.runStudy.method === '今' && far.runStudy.study && far.runStudy.views > 0 && far.runStudy.ratios && far.runStudy.released
+      && /使った描き方：今の描き方/.test(far.runStudy.text) && /調べるだけの比べ/.test(far.runStudy.all) && /・比 [\d.e+]+・刻み/.test(far.runStudy.all), { runStudy: { ...far.runStudy, all: far.runStudy.all.slice(0, 600) } });
+  check('K2 1km 以内の比べにも「座標÷見えている幅」と刻みの目安が出る', far.runNear.ratios && !/調べるだけの比べ/.test(far.runNear.all), {});
+  // シェーダの作り置き：別の描画面で作る時間を測り、終わったら閉じる。図面の表示はそのまま
+  const sh = await page.evaluate(async () => {
+    const m = await import('/src/kshader.ts');
+    const r = await m.runShaderCheck();
+    return { r, text: m.shaderReportText(r), drawn: !!window.__jww.scene && !window.__jww.renderer.isLost };
+  });
+  check('K3 シェーダの作り置きの検査：順番の表と今の描き方で、初めて・もう一度・描画面を作り直して・並行して作るを測り、後片付けし、図面の表示はそのまま',
+    !sh.r.error && sh.r.table.first > 0 && sh.r.now.first > 0 && sh.r.released && sh.r.made >= 6 && sh.drawn && /シェーダの作り置きの検査/.test(sh.text), { r: sh.r });
   check('K2 1km の判定：999m・ちょうど1km は使う、1001m・1km を少しでも超える・マイナス側・遠くの小さな図面は使わない',
     !far.x999 && !far.x1000 && far.x1001 && far.xJust && far.negX && far.negY && !far.neg999 && far.smallFar, { far });
   check('K2 1km を超える図面の検査は「今の描き方」と理由を出し、比べず、検査用のデータも作らない',
