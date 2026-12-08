@@ -1,4 +1,5 @@
 // 大きい図面 段階5-6 第3段階 3-1：吸着の索引を「何段かの升目」（snapTable.levels）にしても、吸着・図形を拾う答えが今と同じかを確かめる。
+// 3-2：円の線分を持たない形では、持たない円を 1 件で入れた索引（snapTable.curves）も同じく比べる。
 // 図面ごとに、円の線分を持つ形・持たない形（第2段階の切り替え）の両方で読み、次を比べる。
 // 1. 今の索引と何段かの索引で、指の近くの線分（近い順・最大 400 本、吸着先にしない線を含む／含まない）、吸着の答え、
 //    いちばん近い線、近くの線の一覧が同じか
@@ -18,6 +19,7 @@ import { basicDxf } from './dxf-synth.mjs';
 import { basicSfc } from './sxf-synth.mjs';
 
 let failures = 0;
+let total = 0, totalBrute = 0;
 const check = (msg: string, ok: boolean, info?: unknown): void => {
   if (ok) console.log(`OK  ${msg}`);
   else { failures++; console.log(`NG  ${msg}`, info === undefined ? '' : JSON.stringify(info).slice(0, 600)); }
@@ -34,12 +36,14 @@ async function load(buf: ArrayBuffer, name: string, lazy: boolean): Promise<Scen
   }
 }
 
-function build(scene: Scene, levels: boolean): SnapIndex {
+function build(scene: Scene, levels: boolean, curves = false): SnapIndex {
   snapTable.levels = levels;
+  snapTable.curves = curves;
   try {
     return new SnapIndex(scene);
   } finally {
     snapTable.levels = false;
+    snapTable.curves = false;
   }
 }
 
@@ -82,12 +86,27 @@ interface Stat { 比べた回数: number; 全部調べた回数: number; 段ご�
 async function verify(name: string, buf: ArrayBuffer): Promise<void> {
   for (const lazy of [false, true]) {
     const scene = await load(buf, name, lazy);
+    const flat = build(scene, false);
+    const kinds: [string, SnapIndex][] = [['何段かの升目', build(scene, true)]];
+    if (lazy) kinds.push(['何段かの升目＋円を 1 件', build(scene, true, true)]);
+    for (const [kind, lv] of kinds) await verifyOne(name, scene, lazy, flat, lv, kind);
+  }
+}
+
+async function verifyOne(name: string, scene: Scene, lazy: boolean, flat: SnapIndex, lv: SnapIndex, kind: string): Promise<void> {
+  {
     const g = segsOf(scene);
     const n = g.count;
-    const flat = build(scene, false), lv = build(scene, true);
-    const tag = `${name}（${lazy ? '円の線分を持たない形' : '今の形'}）`;
-    const sum = lv.levelCounts.reduce((a, b) => a + b, 0);
-    check(`${tag}：どの線分もどこかの段に入った（${sum} / ${n}、段 ${lv.levels}）`, sum === n, lv.levelCounts);
+    const tag = `${name}（${lazy ? '円の線分を持たない形' : '今の形'}・${kind}）`;
+    const sum = lv.levelCounts.reduce((a, b) => a + b, 0) - lv.curveCount + lv.curveSegs;
+    check(`${tag}：どの線分もどこかの段に入った（${sum} / ${n}、段 ${lv.levels}、1 件にした円 ${lv.curveCount}（線分 ${lv.curveSegs}））`, sum === n, lv.levelCounts);
+    if (kind.includes('円')) {
+      // 持たない円（区切りの表で円になっていて、円の線分の範囲と合うもの）の数と、1 件にした数が同じか
+      let lazyCurves = 0;
+      const cl = scene.curveLines;
+      g.eachRun(0, n, (lo, hi, k) => { if (k >= 0 && cl && cl[k * 2] === lo && cl[k * 2 + 1] === hi - lo) lazyCurves++; });
+      check(`${tag}：持たない円がすべて 1 件になった（${lv.curveCount} / ${lazyCurves}）`, (lv.curveItems || !g.lazy) && lv.curveCount === lazyCurves, { c: lv.curveCount, lazyCurves });
+    }
     const P = priv(flat);
     const b = scene.bounds;
     const span = Math.max(b.maxX - b.minX, b.maxY - b.minY, 1e-6);
@@ -146,6 +165,7 @@ async function verify(name: string, buf: ArrayBuffer): Promise<void> {
       }
     }
     const st: Stat = { 比べた回数: compared, 全部調べた回数: bruted, 段ごと: lv.levelCounts, いちばん上の段: lv.levelCounts[lv.levelCounts.length - 1], 今の毎回調べる長い線: flat.levelCounts[1] };
+    total += compared; totalBrute += bruted;
     check(`${tag}：今の索引と答えが同じ（指の近くの線分・吸着の答え・いちばん近い線・近くの線）`, diff === 0, { diff, firstDiff });
     check(`${tag}：全部の線分を調べる別の求め方と同じ`, bdiff === 0, { bdiff, firstDiff });
     check(`${tag}：重複なし・同じ距離は番号の順`, dup === 0 && order === 0, { dup, order });
@@ -196,5 +216,6 @@ for (const f of process.argv.slice(2)) {
   await verify(f.split('/').pop()!, toAb(b));
 }
 
+console.log(`比べた回数の合計 ${total}（全部調べる比べ ${totalBrute}）`);
 console.log(failures ? `\n${failures} 件 NG` : '\nすべて OK');
 process.exit(failures ? 1 : 0);

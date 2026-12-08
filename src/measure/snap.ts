@@ -38,14 +38,171 @@ const BUILD_CHUNK = 4096;
  * - 1 段目は今と同じ升目。2 段目から上は升の一辺を 8 倍ずつ大きくし、いちばん上の段は図面全体が 1 升になるまで作る
  * - 線分は、またぐ升が 4 個以下になるいちばん細かい段に入れる。いちばん上の段は 1 升なので、どの線分もどこかの段に必ず入る
  *   （今の作りの「24 升を超える長い線は升に入れず、毎回ぜんぶ調べる」をなくす）
- * - 指の近くを調べるときは、2 段目から上は指の周りの升だけを見てから、1 段目を今と同じ順で見る。
+ * - 指の近くを調べるときは、段ごとに、指のいる行から外へ向かって行を見ていき、まだ見ていない行がどれも
+ *   いま選んでいる limit 本目より遠いと分かった所でやめる（1 段目から順に）。
  *   集めた線分は今と同じ式で距離を測り、今と同じ順（距離、同じなら番号の小さい順）で選ぶので、答えは今と同じ
+ * - 線分を入れる段と升は 1 回だけ求めて一時の表（1 件 4 バイト）に書き、詰めるときはそれを読む（線分を 2 回読まない）
+ * - 調べ済みの印（線分 1 本 2 バイト）は持たない。2 升以上にまたがる項目だけ、1 回の吸着の中で重ねて見ないよう覚える
+ *
+ * 3-2（curves）：円の線分を持たない形（第2段階）のとき、持たない円・円弧を「1 件」として索引に入れる（既定は切ってある）。
+ * - 円の箱は点を作らずに元の式から求め、単精度の丸めの分だけ広げる（線分＝弦は弧の内側にあるので、箱は線分をすべて含む）
+ * - 指の近くを調べるとき、円は「指から半径以内に来うる角度の窓」にかかる線分（と前後 1 本）だけを作って、今と同じ式で距離を測る。
+ *   窓の外の線分は、どれも半径より遠いことが式で言えるので、選ばれる線分と順番は今と同じ
+ * - 線分のまま持つ円（上限で切れた・作り直せない・範囲が重なる）は、今と同じく線分 1 本ずつ入れる
  */
-export const snapTable = { levels: false };
+export const snapTable = { levels: false, curves: false };
 /** 段ごとに升の一辺を何倍にするか */
 const LEVEL_SCALE = 8;
 /** 線分を入れる段を決める：またぐ升がこの数以下になるいちばん細かい段 */
 const LEVEL_SPAN = 4;
+/** 何段かの升目の項目：2 升以上にまたがる印。線分は番号そのまま、円は ~(円の番号) で負の数にする */
+const ITEM_MULTI = 1 << 30;
+const ITEM_MASK = ITEM_MULTI - 1;
+/** 入れる段と升の一時の表で「どの升にも入れない」（座標が数でない線分） */
+const CODE_NONE = 0xffffffff;
+
+/**
+ * 1 回の吸着の中で見た項目の覚え（番号の集まり）。回ごとに中身を空にするのは回の番号を進めるだけで済ませる
+ * （JavaScript の Set より速く、ごみも出さない）。入り切らなくなったら大きくする
+ */
+class SeenSet {
+  private keys = new Int32Array(1024);
+  private gens = new Uint32Array(1024);
+  private gen = 1;
+  private size = 0;
+  clear(): void {
+    this.size = 0;
+    if (++this.gen === 0xffffffff) { this.gens.fill(0); this.gen = 1; }
+  }
+  /** v を入れる。もう入っていれば false */
+  add(v: number): boolean {
+    if (this.size * 2 >= this.keys.length) this.grow();
+    const mask = this.keys.length - 1, keys = this.keys, gens = this.gens, gen = this.gen;
+    let h = Math.imul(v ^ (v >>> 15), 0x2c1b3c6d);
+    h = (h ^ (h >>> 12)) & mask;
+    for (;;) {
+      if (gens[h] !== gen) { gens[h] = gen; keys[h] = v; this.size++; return true; }
+      if (keys[h] === v) return false;
+      h = (h + 1) & mask;
+    }
+  }
+  private grow(): void {
+    const oldK = this.keys, oldG = this.gens, gen = this.gen;
+    this.keys = new Int32Array(oldK.length * 2);
+    this.gens = new Uint32Array(oldK.length * 2);
+    this.size = 0;
+    for (let q = 0; q < oldK.length; q++) if (oldG[q] === gen) this.add(oldK[q]);
+  }
+}
+
+/**
+ * 円 k（持たない円）の線分のうち、点 (x, y) から r 以内に来うるものの範囲 [s0, s1] を out に積む（重ならないよう並べてまとめる）。
+ * 線分 s は θ = start + sweep·s/n から start + sweep·(s+1)/n までの弦。点を単位円の世界へ戻すと（楕円も同じ）、
+ * 弦の上の点 w は、角度が弦の両端の角度のあいだにあり、原点から cos(刻み/2) 以上・1 以下の所にある。
+ * 指から r 以内の点は、単位円の世界では q（指を戻した点）から ρ = (r + 丸め分) ÷ (いちばん縮む向きの倍率) 以内にあるので、
+ * 角度は q の向き ± asin(ρ / |q|) の中にしかない。その窓にかかる線分と前後 1 本を返す。
+ * 返り値：積んだ範囲の数（0 なら、この円の線分はどれも r より遠い）
+ */
+export function curveWindow(cv: Float64Array, k: number, n: number, x: number, y: number, r: number, out: number[]): number {
+  out.length = 0;
+  if (n <= 0) return 0;
+  const o = k * CURVE_STRIDE;
+  const cx = cv[o + 1], cy = cv[o + 2], ux = cv[o + 3], uy = cv[o + 4], vx = cv[o + 5], vy = cv[o + 6];
+  const st = cv[o + 7], sw = cv[o + 8];
+  const det = ux * vy - uy * vx;
+  const a = ux * ux + uy * uy + vx * vx + vy * vy;
+  const smax = Math.sqrt((a + Math.sqrt(Math.max(0, a * a - 4 * det * det))) / 2);
+  const smin = Math.abs(det) / smax;
+  const span = Math.abs(sw), step = span / n;
+  const all = (): number => { out.push(0, n - 1); return 1; };
+  if (!(smin > 0) || !Number.isFinite(smin) || !(step < Math.PI)) return all();
+  // 線分の端は単精度に丸めた点なので、その分（座標の大きさ × 2^-22。丸めは 2^-24 以下）だけ半径を広げる
+  const eps = (Math.max(Math.abs(cx), Math.abs(cy)) + smax) * 2 ** -22;
+  const rho = (r + eps) / smin;
+  const px = x - cx, py = y - cy;
+  const qx = (vy * px - vx * py) / det, qy = (ux * py - uy * px) / det;
+  const Q = Math.hypot(qx, qy);
+  if (!Number.isFinite(Q) || !Number.isFinite(rho)) return all();
+  // 弦の上の点は原点から cos(刻み/2) 以上 1 以下
+  if (Q - rho > 1) return 0;
+  if (Q + rho < Math.cos(step / 2)) return 0;
+  if (rho >= Q) return all();
+  const alpha = Math.asin(rho / Q);
+  const dir = sw >= 0 ? 1 : -1;
+  let d = (dir * (Math.atan2(qy, qx) - st)) % TAU;
+  if (d < 0) d += TAU;
+  const full = span >= TAU - 1e-12;
+  const ranges: number[] = [];
+  for (const shift of [-TAU, 0, TAU]) {
+    const lo = d + shift - alpha, hi = d + shift + alpha;
+    if (hi < 0 || lo > span) continue;
+    let s0 = Math.floor(lo / step) - 1, s1 = Math.floor(hi / step) + 1;
+    if (full) {
+      // 一周の円は、窓が始まりをまたいでも同じ線分を指すよう番号を回す（窓が一周を超えたら全部）
+      if (s1 - s0 + 1 >= n) return all();
+      ranges.push(s0, s1);
+    } else {
+      s0 = Math.max(0, s0); s1 = Math.min(n - 1, s1);
+      if (s0 <= s1) ranges.push(s0, s1);
+    }
+  }
+  if (full) {
+    // 番号を 0〜n-1 に回してから並べ直す
+    const flat: number[] = [];
+    for (let q = 0; q < ranges.length; q += 2) {
+      const s0 = ranges[q], s1 = ranges[q + 1];
+      const a0 = ((s0 % n) + n) % n;
+      const a1 = a0 + (s1 - s0);
+      if (a1 < n) flat.push(a0, a1);
+      else flat.push(a0, n - 1, 0, a1 - n);
+    }
+    ranges.length = 0;
+    ranges.push(...flat);
+  }
+  // 並べて、重なり・隣り合う範囲をまとめる
+  const pairs: [number, number][] = [];
+  for (let q = 0; q < ranges.length; q += 2) pairs.push([ranges[q], ranges[q + 1]]);
+  pairs.sort((p, q) => p[0] - q[0]);
+  for (const [s0, s1] of pairs) {
+    const m = out.length;
+    if (m && s0 <= out[m - 1] + 1) out[m - 1] = Math.max(out[m - 1], s1);
+    else out.push(s0, s1);
+  }
+  return out.length / 2;
+}
+
+/**
+ * 円 k の箱（線分をすべて含む）を out に [lx, hx, ly, hy] で入れる。点は作らずに元の式から求め、
+ * 単精度の丸めの分だけ外へ広げる
+ */
+export function curveBox(cv: Float64Array, k: number, out: Float64Array): void {
+  const o = k * CURVE_STRIDE;
+  const cx = cv[o + 1], cy = cv[o + 2], ux = cv[o + 3], uy = cv[o + 4], vx = cv[o + 5], vy = cv[o + 6];
+  const st = cv[o + 7], sw = cv[o + 8];
+  const ax = Math.hypot(ux, vx), ay = Math.hypot(uy, vy);
+  let lx: number, hx: number, ly: number, hy: number;
+  if (Math.abs(sw) >= TAU - 1e-12) {
+    lx = cx - ax; hx = cx + ax; ly = cy - ay; hy = cy + ay;
+  } else {
+    const p = (t: number): [number, number] => [cx + ux * Math.cos(t) + vx * Math.sin(t), cy + uy * Math.cos(t) + vy * Math.sin(t)];
+    const [x0, y0] = p(st), [x1, y1] = p(st + sw);
+    lx = Math.min(x0, x1); hx = Math.max(x0, x1); ly = Math.min(y0, y1); hy = Math.max(y0, y1);
+    // x・y がいちばん大きく・小さくなる角度が弧の中（端から少しの余裕を含む）にあれば、そこまで広げる
+    const dir = sw >= 0 ? 1 : -1, span = Math.abs(sw);
+    const inside = (t: number): boolean => {
+      let d = (dir * (t - st)) % TAU;
+      if (d < 0) d += TAU;
+      return d <= span + 1e-9 || d >= TAU - 1e-9;
+    };
+    const tx = Math.atan2(vx, ux), ty = Math.atan2(vy, uy);
+    if (inside(tx)) hx = Math.max(hx, cx + ax);
+    if (inside(tx + Math.PI)) lx = Math.min(lx, cx - ax);
+    if (inside(ty)) hy = Math.max(hy, cy + ay);
+    if (inside(ty + Math.PI)) ly = Math.min(ly, cy - ay);
+  }
+  const eps = (Math.max(Math.abs(cx), Math.abs(cy)) + Math.max(ax, ay)) * 2 ** -22;
+  out[0] = lx - eps; out[1] = hx + eps; out[2] = ly - eps; out[3] = hy + eps;
+}
 
 /** 調べ済みの印（2 バイト）に使う回の番号の上限。ここに届いたら印を全部消して 1 から数え直す */
 export const VISIT_LIMIT = 0xffff;
@@ -451,6 +608,19 @@ export class SnapIndex {
    */
   private visited: Uint16Array;
   private visit = 0;
+  /** 何段かの升目の形か（3-1） */
+  private levelMode = false;
+  /** 何段かの升目で、2 升以上にまたがる項目を 1 回の吸着の中で重ねて見ないための覚え */
+  private readonly seen = new SeenSet();
+  /** 3-2：持たない円を 1 件として入れたか */
+  curveItems = false;
+  /** 3-2：1 件として入れた円の数と、その円の線分の数の合計（確かめ・記録用） */
+  curveCount = 0;
+  curveSegs = 0;
+  /** 索引を作るときの一時の表のバイト数（確かめ・記録用） */
+  buildTempBytes = 0;
+  /** 円の窓を求める一時の置き場 */
+  private readonly win: number[] = [];
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -461,7 +631,8 @@ export class SnapIndex {
     const w = Math.max(bounds.maxX - bounds.minX, 1e-6);
     const h = Math.max(bounds.maxY - bounds.minY, 1e-6);
     const segCount = segs.count;
-    this.visited = new Uint16Array(segCount);
+    // 調べ済みの印は今の作り（1 段の升目）だけで使う
+    this.visited = new Uint16Array(snapTable.levels ? 0 : segCount);
 
     // 1 セルあたり数本になるようにセル数を決める
     const targetCells = Math.max(64, Math.min(1 << 18, segCount));
@@ -473,6 +644,7 @@ export class SnapIndex {
     this.minY = bounds.minY;
 
     const cells = this.gw * this.gh;
+    this.levelMode = snapTable.levels;
     if (snapTable.levels) {
       this.offsets = new Int32Array(0);
       this.items = new Int32Array(0);
@@ -539,8 +711,9 @@ export class SnapIndex {
   }
 
   /**
-   * 何段かの升目（3-1）。2 回なめる（1 回目で升ごとの数を数え、2 回目で詰める）。どちらも線分をまとめて読み、
-   * 線分ごとに入れる段は同じ計算で 2 回求める（段の番号を線分ごとに持たないため）
+   * 何段かの升目（3-1、3-2）。1 回目で項目ごとに入れる段と升を求めて一時の表（1 件 4 バイト）に書き、升ごとの数を数える。
+   * 2 回目は一時の表を読んで詰める（線分を 2 回読まない）。
+   * 項目の並び：線分は番号の順。3-2 では、持たない円はその円の線分の所で 1 件になる
    */
   private buildLevels(segCount: number): void {
     const segs = this.segs;
@@ -555,57 +728,115 @@ export class SnapIndex {
       });
     }
     const nl = geo.length;
+    if (this.gw * this.gh >= 1 << 24 || nl > 15) throw new Error('吸着の索引の升目が大きすぎます');
     const minX = this.minX, minY = this.minY;
-    // 線分の箱から、入れる段とその段での升の範囲を求める（out に [段, x0, x1, y0, y1]）
-    const out = new Int32Array(5);
-    const cl = (v: number, m: number): number => (v < 0 ? 0 : v >= m ? m - 1 : v);
-    const place = (ax: number, ay: number, bx: number, by: number): void => {
-      const lx = (ax < bx ? ax : bx) - minX, hx = (ax < bx ? bx : ax) - minX;
-      const ly = (ay < by ? ay : by) - minY, hy = (ay < by ? by : ay) - minY;
+    const cellL = Float64Array.from(geo, (g) => g.cell);
+    const gwL = Int32Array.from(geo, (g) => g.gw);
+    const ghL = Int32Array.from(geo, (g) => g.gh);
+    // 箱から、入れる段と升を 1 つの数にする（段 4 ビット・横にまたぐ升の数-1 が 2 ビット・縦が 2 ビット・左下の升の番号 24 ビット）。
+    // 調べるときと同じ式（割り算）で升を求める（掛け算にすると、升の境目ちょうどで調べる側とずれることがあるため）
+    const encode = (lx: number, hx: number, ly: number, hy: number): number => {
+      lx -= minX; hx -= minX; ly -= minY; hy -= minY;
       for (let L = 0; L < nl; L++) {
-        // 調べるときと同じ式（割り算）で升を求める（掛け算にすると、升の境目ちょうどで調べる側とずれることがあるため）
-        const g = geo[L], c = g.cell;
-        const x0 = cl(Math.floor(lx / c), g.gw), x1 = cl(Math.floor(hx / c), g.gw);
-        const y0 = cl(Math.floor(ly / c), g.gh), y1 = cl(Math.floor(hy / c), g.gh);
-        // いちばん上の段は 1 升なので必ずここで入る（座標が数でない線分は、今の作りと同じくどの升にも入らない）
+        const c = cellL[L], gw = gwL[L], gh = ghL[L];
+        let x0 = Math.floor(lx / c), x1 = Math.floor(hx / c), y0 = Math.floor(ly / c), y1 = Math.floor(hy / c);
+        x0 = x0 < 0 ? 0 : x0 >= gw ? gw - 1 : x0;
+        x1 = x1 < 0 ? 0 : x1 >= gw ? gw - 1 : x1;
+        y0 = y0 < 0 ? 0 : y0 >= gh ? gh - 1 : y0;
+        y1 = y1 < 0 ? 0 : y1 >= gh ? gh - 1 : y1;
+        // 座標が数でない線分は、今の作りと同じくどの升にも入れない
+        if (!(x0 <= x1 && y0 <= y1)) return CODE_NONE;
+        // いちばん上の段は 1 升なので必ずここで入る
         if ((x1 - x0 + 1) * (y1 - y0 + 1) <= LEVEL_SPAN || L === nl - 1) {
-          out[0] = L; out[1] = x0; out[2] = x1; out[3] = y0; out[4] = y1;
-          return;
+          return ((L << 28) | ((x1 - x0) << 26) | ((y1 - y0) << 24) | (y0 * gw + x0)) >>> 0;
         }
       }
+      return CODE_NONE;
     };
+
+    // 3-2：持たない円を 1 件にする（区切りの表と円の線分の範囲が合っている円だけ。合わなければ線分 1 本ずつ）
+    const cv = this.scene.curves, cl = this.scene.curveLines;
+    const curves = snapTable.curves && segs.lazy && !!cl;
+    this.curveItems = curves;
+    const asCurve = (lo: number, hi: number, k: number): boolean =>
+      k >= 0 && cl![k * 2] === lo && cl![k * 2 + 1] === hi - lo && hi > lo;
+    // 項目を順に渡す：線分は (番号, -1)、円は (-1, 円の番号)
+    const walk = (onSegs: (from: number, n: number) => void, onCurve: (k: number, lo: number, hi: number) => void): void => {
+      const chunks = (lo: number, hi: number): void => {
+        for (let from = lo; from < hi; from += BUILD_CHUNK) onSegs(from, Math.min(BUILD_CHUNK, hi - from));
+      };
+      if (!curves) { chunks(0, segCount); return; }
+      segs.eachRun(0, segCount, (lo, hi, k) => {
+        if (asCurve(lo, hi, k)) onCurve(k, lo, hi);
+        else chunks(lo, hi);
+      });
+    };
+    let nItems = segCount;
+    if (curves) {
+      nItems = 0;
+      segs.eachRun(0, segCount, (lo, hi, k) => { nItems += asCurve(lo, hi, k) ? 1 : hi - lo; });
+    }
+
+    const codes = new Uint32Array(nItems);
     const counts = geo.map((g) => new Int32Array(g.gw * g.gh));
     const perLevel = new Array<number>(nl).fill(0);
-    for (let from = 0; from < segCount; from += BUILD_CHUNK) {
-      const n = Math.min(BUILD_CHUNK, segCount - from);
-      const p = segs.posRange(from, n);
-      for (let j = 0; j < n; j++) {
-        place(p[j * 4], p[j * 4 + 1], p[j * 4 + 2], p[j * 4 + 3]);
-        const L = out[0], gw = geo[L].gw, cnt = counts[L];
-        perLevel[L]++;
-        for (let gy = out[3]; gy <= out[4]; gy++) for (let gx = out[1]; gx <= out[2]; gx++) cnt[gy * gw + gx]++;
-      }
-    }
+    const box = new Float64Array(4);
+    let j = 0, curveCount = 0, curveSegs = 0;
+    const count = (code: number): void => {
+      codes[j++] = code;
+      if (code === CODE_NONE) { perLevel[nl - 1]++; return; }
+      const L = code >>> 28, dx = (code >>> 26) & 3, dy = (code >>> 24) & 3, c0 = code & 0xffffff, gw = gwL[L], cnt = counts[L];
+      perLevel[L]++;
+      for (let yy = 0; yy <= dy; yy++) for (let xx = 0; xx <= dx; xx++) cnt[c0 + yy * gw + xx]++;
+    };
+    walk(
+      (from, n) => {
+        const p = segs.posRange(from, n);
+        for (let q = 0; q < n; q++) {
+          const ax = p[q * 4], ay = p[q * 4 + 1], bx = p[q * 4 + 2], by = p[q * 4 + 3];
+          count(encode(ax < bx ? ax : bx, ax < bx ? bx : ax, ay < by ? ay : by, ay < by ? by : ay));
+        }
+      },
+      (k, lo, hi) => {
+        curveBox(cv, k, box);
+        count(encode(box[0], box[1], box[2], box[3]));
+        curveCount++;
+        curveSegs += hi - lo;
+      },
+    );
     const offsets = counts.map((cnt) => {
       const o = new Int32Array(cnt.length + 1);
       for (let i = 0; i < cnt.length; i++) o[i + 1] = o[i] + cnt[i];
       return o;
     });
+    // 升ごとの数の表は、詰める位置（cursor）に使い回す
+    const cursor = counts;
+    for (let L = 0; L < nl; L++) cursor[L].set(offsets[L].subarray(0, cursor[L].length));
     const items = offsets.map((o) => new Int32Array(o[o.length - 1]));
-    const cursor = offsets.map((o) => o.slice(0, o.length - 1));
-    for (let from = 0; from < segCount; from += BUILD_CHUNK) {
-      const n = Math.min(BUILD_CHUNK, segCount - from);
-      const p = segs.posRange(from, n);
-      for (let j = 0; j < n; j++) {
-        place(p[j * 4], p[j * 4 + 1], p[j * 4 + 2], p[j * 4 + 3]);
-        const L = out[0], gw = geo[L].gw, cur = cursor[L], it = items[L];
-        for (let gy = out[3]; gy <= out[4]; gy++) for (let gx = out[1]; gx <= out[2]; gx++) it[cur[gy * gw + gx]++] = from + j;
-      }
+    const fill = (code: number, v: number): void => {
+      if (code === CODE_NONE) return;
+      const L = code >>> 28, dx = (code >>> 26) & 3, dy = (code >>> 24) & 3, c0 = code & 0xffffff, gw = gwL[L];
+      const cur = cursor[L], it = items[L];
+      if (dx === 0 && dy === 0) { it[cur[c0]++] = v; return; }
+      const m = v >= 0 ? v | ITEM_MULTI : ~(~v | ITEM_MULTI);
+      for (let yy = 0; yy <= dy; yy++) for (let xx = 0; xx <= dx; xx++) { const c = c0 + yy * gw + xx; it[cur[c]++] = m; }
+    };
+    j = 0;
+    if (!curves) {
+      for (let i = 0; i < segCount; i++) fill(codes[i], i);
+    } else {
+      walk(
+        (from, n) => { for (let q = 0; q < n; q++) fill(codes[j++], from + q); },
+        (k) => { fill(codes[j++], ~k); },
+      );
     }
     this.offsets = offsets[0];
     this.items = items[0];
     this.upper = geo.slice(1).map((g, k) => ({ cell: g.cell, gw: g.gw, gh: g.gh, offsets: offsets[k + 1], items: items[k + 1] }));
     this.levelCounts.push(...perLevel);
+    this.curveCount = curveCount;
+    this.curveSegs = curveSegs;
+    this.buildTempBytes = codes.byteLength;
   }
 
   /** 索引が持つ配列のバイト数（確かめ・記録用。調べ済みの印を含む） */
@@ -697,6 +928,7 @@ export class SnapIndex {
    * pickable が true なら、吸着先にしない線（寸法の補助線）も含める
    */
   private nearbySegments(x: number, y: number, r: number, limit: number, pickable = false): number[] {
+    if (this.levelMode) return this.nearbyLevels(x, y, r, limit, pickable);
     const segs = this.segs;
     const gx0 = this.clampGx(Math.floor((x - r - this.minX) / this.cell));
     const gx1 = this.clampGx(Math.floor((x + r - this.minX) / this.cell));
@@ -787,6 +1019,116 @@ export class SnapIndex {
       else row(++up);
     }
 
+    const order = hd.map((_, k) => k);
+    order.sort((a, b) => hd[a] - hd[b] || hi[a] - hi[b]);
+    return order.map((k) => hi[k]);
+  }
+
+  /**
+   * nearbySegments の何段かの升目の形（3-1、3-2）。答えは今の作りと同じ（半径 r 以内の線分は必ず候補に入り、
+   * 測り方と並べ方が同じなので）。
+   * 段ごとに、指のいる行から外へ行を見ていき、まだ見ていない行がどれもいま選んでいる limit 本目より遠いと分かった所でやめる
+   * （その段の項目は、見ていない行にしかかからなければ、その行までの縦の隔たりより遠い。limit 本目の距離はこの先短くなるだけなので、
+   * 途中でやめても答えは変わらない）。細かい段から見るので、近い線分で早く limit 本がそろい、粗い段は少し見るだけで済む
+   */
+  private nearbyLevels(x: number, y: number, r: number, limit: number, pickable: boolean): number[] {
+    const segs = this.segs;
+    const r2 = r * r;
+    const seen = this.seen;
+    seen.clear();
+    const hd: number[] = [];
+    const hi: number[] = [];
+    const farther = (d: number, i: number, k: number): boolean => d > hd[k] || (d === hd[k] && i > hi[k]);
+    const swap = (a: number, b: number): void => {
+      const d = hd[a]; hd[a] = hd[b]; hd[b] = d;
+      const i = hi[a]; hi[a] = hi[b]; hi[b] = i;
+    };
+    // 見える・吸着先にするかを確かめずに、距離で選ぶ所だけ（線分 i が対象と分かっているとき）
+    const take = (i: number): void => {
+      const d2 = segs.dist2(i, x, y);
+      if (d2 > r2) return;
+      if (hd.length < limit) {
+        hd.push(d2);
+        hi.push(i);
+        for (let k = hd.length - 1; k > 0;) {
+          const p = (k - 1) >> 1;
+          if (!farther(hd[k], hi[k], p)) break;
+          swap(k, p);
+          k = p;
+        }
+        return;
+      }
+      if (limit === 0 || !(d2 < hd[0] || (d2 === hd[0] && i < hi[0]))) return;
+      hd[0] = d2;
+      hi[0] = i;
+      for (let k = 0; ;) {
+        const l = k * 2 + 1, rr = l + 1;
+        let m = k;
+        if (l < hd.length && farther(hd[l], hi[l], m)) m = l;
+        if (rr < hd.length && farther(hd[rr], hi[rr], m)) m = rr;
+        if (m === k) break;
+        swap(k, m);
+        k = m;
+      }
+    };
+    const addSeg = (i: number): void => {
+      if (!pickable && !segs.snap(i)) return;
+      if (!this.lineVisible(i)) return;
+      take(i);
+    };
+    const cv = this.scene.curves, cl = this.scene.curveLines!;
+    const win = this.win;
+    const addCurve = (k: number): void => {
+      const lo = cl[k * 2], n = cl[k * 2 + 1];
+      // 持たない円は、色・レイヤが円の中で変わらない
+      if (!this.lineVisible(lo)) return;
+      const m = curveWindow(cv, k, n, x, y, r, win);
+      for (let q = 0; q < m; q++) {
+        for (let s = win[q * 2]; s <= win[q * 2 + 1]; s++) {
+          const i = lo + s;
+          if (!pickable && !segs.snap(i)) continue;
+          take(i);
+        }
+      }
+    };
+    const addItem = (v: number): void => {
+      if (v >= 0) {
+        if (v & ITEM_MULTI && !seen.add(v)) return;
+        addSeg(v & ITEM_MASK);
+        return;
+      }
+      const w = ~v;
+      if (w & ITEM_MULTI && !seen.add(v)) return;
+      addCurve(w & ITEM_MASK);
+    };
+    const minX = this.minX, minY = this.minY;
+    const levels = [{ cell: this.cell, gw: this.gw, gh: this.gh, offsets: this.offsets, items: this.items }, ...this.upper];
+    for (const g of levels) {
+      const c = g.cell, gw = g.gw, gh = g.gh, offsets = g.offsets, items = g.items;
+      const cx = (v: number): number => (v < 0 ? 0 : v >= gw ? gw - 1 : v);
+      const cy = (v: number): number => (v < 0 ? 0 : v >= gh ? gh - 1 : v);
+      const gx0 = cx(Math.floor((x - r - minX) / c)), gx1 = cx(Math.floor((x + r - minX) / c));
+      const gy0 = cy(Math.floor((y - r - minY) / c)), gy1 = cy(Math.floor((y + r - minY) / c));
+      const row = (gy: number): void => {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const cc = gy * gw + gx;
+          for (let q = offsets[cc]; q < offsets[cc + 1]; q++) addItem(items[q]);
+        }
+      };
+      const gc = cy(Math.floor((y - minY) / c));
+      let lo = gc;
+      let up = gc;
+      row(gc);
+      for (;;) {
+        const below = lo > gy0 ? y - (minY + lo * c) : Infinity;
+        const above = up < gy1 ? minY + (up + 1) * c - y : Infinity;
+        const gap = Math.min(below, above);
+        if (gap === Infinity) break;
+        if (hd.length >= limit && gap > 0 && gap * gap > hd[0]) break;
+        if (below <= above) row(--lo);
+        else row(++up);
+      }
+    }
     const order = hd.map((_, k) => k);
     order.sort((a, b) => hd[a] - hd[b] || hi[a] - hi[b]);
     return order.map((k) => hi[k]);

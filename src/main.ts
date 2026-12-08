@@ -1018,6 +1018,7 @@ class App {
   private reattach(scene: Scene, r: Released): void {
     // 吸着の索引は状態を書き換える前に作る（作れなければここで止まる）
     snapTable.levels = stage5().snapLevels;
+    snapTable.curves = stage5().snapCurves;
     const index = new SnapIndex(scene);
     // 同じ中身でなければ当て直さない（図形の番号が合わなくなるため）
     if (scene.entities.count !== r.entities || segsOf(scene).count * 4 !== r.lineFloats || scene.scales.length !== r.scales.length) {
@@ -1362,6 +1363,7 @@ class App {
     // 吸着の索引は、いまの図面の状態を書き換える前に作る。壊れた座標などで作れなければここで止まり、前の図面がそのまま残る
     // 何段かの升目（3-1）は開発用の切り替えで入れたときだけ（既定は今の 1 段の升目）
     snapTable.levels = stage5().snapLevels;
+    snapTable.curves = stage5().snapCurves;
     const index = new SnapIndex(scene);
     this.scene = scene;
     this.info = info;
