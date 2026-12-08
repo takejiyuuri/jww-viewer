@@ -22,6 +22,7 @@ import { CHECK_SCREEN } from './checkbuild.ts';
 import { kReportText, runKCheck } from './kcheck.ts';
 import { K2Control, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
 import { runShaderCheck, shaderReportText } from './kshader.ts';
+import { a3ReportText, runA3Check } from './acheck.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
@@ -3491,6 +3492,8 @@ class App {
       '<button type="button" class="chip small" id="btn-check-k2-copy" hidden>比べた結果をコピー</button>',
       '<button type="button" class="chip small" id="btn-check-k2-far">遠い図面でも比べる（調べるだけ）</button>',
       '<button type="button" class="chip small" id="btn-check-shader">シェーダの作り置きを調べる</button>',
+      '<button type="button" class="chip small" id="btn-check-a3">描き方を速くする試作（A3）を比べる</button>',
+      '<button type="button" class="chip small" id="btn-check-a3-copy" hidden>A3 の結果をコピー</button>',
       '<button type="button" class="chip small" id="btn-check-shader-copy" hidden>シェーダの結果をコピー</button>',
       '</div>',
       '<p class="sub check-result" id="check-result"></p>',
@@ -3518,12 +3521,17 @@ class App {
       const start = document.getElementById('btn-check-k2') as HTMLButtonElement | null;
       const far = document.getElementById('btn-check-k2-far') as HTMLButtonElement | null;
       if (far) far.disabled = running;
+      const a3 = document.getElementById('btn-check-a3') as HTMLButtonElement | null;
+      if (a3) a3.disabled = running;
+      const a3copy = document.getElementById('btn-check-a3-copy') as HTMLButtonElement | null;
+      if (a3copy) a3copy.hidden = running || !a3Text;
       const stop = document.getElementById('btn-check-k2-stop') as HTMLButtonElement | null;
       const copy = document.getElementById('btn-check-k2-copy') as HTMLButtonElement | null;
       if (start) start.disabled = running;
       if (stop) stop.hidden = !running;
       if (copy) copy.hidden = running || !this.k2Text;
     };
+    let a3Text = '';
     const k2Say = (text: string): void => { const r = document.getElementById('check-result'); if (r) r.textContent = text; };
     k2Buttons();
     const k2Start = (study: boolean): void => {
@@ -3574,6 +3582,37 @@ class App {
     });
     box.querySelector('#btn-check-shader-copy')!.addEventListener('click', () => this.copyText(shaderText, 'シェーダの検査の結果をコピーしました'));
     box.querySelector('#btn-check-k2-stop')!.addEventListener('click', () => this.k2Ctl?.stop('user'));
+    // 描き方を速くする試作 A3 の比べ：いま開いている図面で、ふだんとは別の描画面を作って今の描き方と比べ、終わったら閉じる。
+    // 円の描き方の比べと同じく「中止」で止められ、裏へ回る・別の図面を開くと止まる（同時には 1 つの検査だけ）
+    box.querySelector('#btn-check-a3')!.addEventListener('click', () => {
+      const scene = this.scene;
+      if (!scene) { k2Say('先に図面を開いてください'); return; }
+      if (this.k2Ctl) return;
+      const ctl = new K2Control();
+      this.k2Ctl = ctl;
+      k2Buttons();
+      k2Say('A3 を比べています…（数十秒〜数分。終わるまで画面に触らずにお待ちください）');
+      const { style, dist } = this.renderer.styleFor(scene);
+      void runA3Check({
+        scene, style, dist,
+        palette: buildPalette(scene.colors, scene.colorGroup, this.hiddenGroups, this.display),
+        layers: this.layers.mask(),
+        background: BACKGROUND_RGB[this.display.background],
+        width: Math.round(this.cssW * this.dpr), height: Math.round(this.cssH * this.dpr), dpr: this.dpr,
+        fileBytes: this.info?.fileBytes ?? this.shownSize,
+      }, ctl, (text) => k2Say(`A3 を比べています：${text}`)).then((r) => {
+        a3Text = [a3ReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
+        const diff = r.gestures.reduce((a, g) => a + g.diff, 0) + r.magnifier.diff;
+        const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
+        k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
+          : r.stopped ? `止めました：${r.stopped}（${tidy}）`
+            : `比べ終わりました（今と違う画素 ${diff}・${tidy}）。「A3 の結果をコピー」を押してください`);
+      }).finally(() => {
+        this.k2Ctl = null;
+        k2Buttons();
+      });
+    });
+    box.querySelector('#btn-check-a3-copy')!.addEventListener('click', () => this.copyText(a3Text, 'A3 の比べの結果をコピーしました'));
     box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => this.copyText(this.k2Text, '円の描き方の比べの結果をコピーしました'));
   }
 
