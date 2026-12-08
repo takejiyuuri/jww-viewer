@@ -63,9 +63,25 @@ export const STAGE_NAMES: Record<string, string> = {
   'restore-read': '前の図面を端末から読んだ（a=MB）',
   'restore-ok': '前の図面へ戻した',
   'restore-fail': '前の図面へ戻せず（最初の画面へ）',
+  'launch-k2': '前回は確かめ用の検査（K・A3）の途中で終わっていた（普段の読み込みではない）',
+  k2: 'K 検査 始め（a=この起動で何回目、b=ファイル MB）',
+  'k2-step': 'K 検査 途中（a=区切りの番号）',
+  'k2-ok': 'K 検査 終わり',
+  'k2-stop': 'K 検査 中断（a=1:中止 2:裏へ 3:別の図面 4:GPU を取り上げられた 5:失敗、b=区切りの番号）',
+  'k2-free': 'K 検査 後片付け（a=1：描画面を閉じた）',
+  a3: 'A3 検査 始め（a=この起動で何回目、b=ファイル MB）',
+  'a3-step': 'A3 検査 途中（a=区切りの番号）',
+  'a3-ok': 'A3 検査 終わり',
+  'a3-stop': 'A3 検査 中断（a=1:中止 2:裏へ 3:別の図面 4:GPU を取り上げられた 5:失敗、b=区切りの番号）',
+  'a3-free': 'A3 検査 後片付け（a=1：描画面を閉じた）',
 };
 
 let entries: StageEntry[] | null = null;
+/** 前回の起動は K の検査の途中で終わったか（起動したときに決める） */
+let endedInCheck = false;
+export function lastLaunchEndedInCheck(): boolean {
+  return endedInCheck;
+}
 let launchNo = 0;
 let seq = 0;
 let fileBusy = false;
@@ -114,9 +130,16 @@ export function stage(s: string, a?: number, b?: number): void {
 
 /** 起動したとき（記録の区切り）。interrupted は、前回は図面を開いている途中で終わっていたか */
 export function stageLaunch(interrupted: boolean): void {
-  load();
+  const list = load();
+  // 前回の最後の記録が K の検査の途中（後片付けの前）なら、検査中に終わった（普段の読み込みの強制終了と分ける）
+  // （裏へ回った・GPU を取り上げられたなどの記録は飛ばして見る）
+  let q = list.length - 1;
+  while (q >= 0 && ['hidden', 'visible', 'pagehide', 'gl-lost', 'gl-restored'].includes(list[q].s)) q--;
+  const last = q >= 0 ? list[q] : undefined;
+  endedInCheck = !!last && ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'a3', 'a3-step', 'a3-ok', 'a3-stop'].includes(last.s);
   launchNo++;
   stage('launch', interrupted ? 1 : 0);
+  if (endedInCheck) stage('launch-k2');
   // 前回の写し（アプリ側のファイル）にしか無い記録を引き継ぐ（WebView の中だけが落ちて書き残せなかったとき）
   if (native) void mergeFile();
 }

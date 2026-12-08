@@ -2716,6 +2716,16 @@ body.ui-hidden .missing-full:not(.hidden) {
   margin-top: 6px;
 }
 
+/* 確かめ用のボタンは数が多く折り返すので、広げた押せる所が上下の段と重ならないよう、ボタンそのものを 44px にする */
+.check-buttons .chip.small {
+  min-height: 44px;
+}
+
+.check-buttons .chip.small::after {
+  top: 0;
+  bottom: 0;
+}
+
 .check-result {
   margin: 8px 0 0;
   white-space: pre-wrap;

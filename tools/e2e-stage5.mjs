@@ -614,7 +614,11 @@ await setDev(null);
   const counts = await page.evaluate(() => ({ ents: window.__jww.scene.entities.count, segs: window.__jww.scene.linePos.length / 4 }));
   check('I1 展開後の図形数・描画用線分数は、読み込んだデータの数と同じ',
     kv['展開後の図形数'] === `${counts.ents.toLocaleString()} 個` && kv['描画用線分数'].startsWith(`${counts.segs.toLocaleString()} 本`), { kv, counts });
-  check('I1 確かめ用の欄は、ふだんの版では出ない', !(await page.$('#btn-check-k')));
+  // 期待値は版で分ける：ふだんの版（CHECK_BUILD = false）では出ない、確かめ用ビルド（true）では ?check なしでも出る
+  const checkBuildOn = /export const CHECK_BUILD = true;/.test(fs.readFileSync(path.join(root, 'src', 'checkbuild.ts'), 'utf8'));
+  const shownNoParam = !!(await page.$('#btn-check-k2'));
+  check(checkBuildOn ? 'I1 確かめ用ビルドでは、?check なしでも確かめ用の欄が出る' : 'I1 確かめ用の欄は、ふだんの版では出ない',
+    shownNoParam === checkBuildOn, { checkBuildOn, shownNoParam });
   await page.click('#btn-info-close');
 
   // 確かめ用の欄（?check）：段階の記録のコピーと、K の GPU 精度検査
@@ -634,6 +638,190 @@ await setDev(null);
   const drawn = await page.evaluate(() => !!window.__jww.scene && !window.__jww.renderer.isLost);
   check('K1 検査のあとも、図面の表示はそのまま（別の描画の場で計算する）', drawn);
   await page.click('#btn-info-close');
+
+  // 円の描き方の比べ（K2）：円のある図面で。調べたあと別の描画面は閉じ、図面の表示と普段の描画はそのまま
+  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await opened('b-synth.jww');
+  const k2Before = await page.evaluate(() => ({ style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const heap = async () => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    await page.waitForTimeout(200);
+    await cdp.send('HeapProfiler.collectGarbage');
+    const m = (await cdp.send('Performance.getMetrics')).metrics;
+    return Math.round(m.find((x) => x.name === 'JSHeapUsedSize').value / 1e5) / 10;
+  };
+  const k2Run = async () => {
+    await page.click('#btn-check-k2');
+    await page.waitForFunction(() => !document.querySelector('#btn-check-k2')?.disabled && /終わりました|止めました|調べられません/.test(document.querySelector('#check-result')?.textContent ?? ''), null, { timeout: 300000 });
+    const n = await page.evaluate(() => window.__copied.length);
+    await page.click('#btn-check-k2-copy');
+    await page.waitForFunction((m) => window.__copied.length > m, n, { timeout: 10000 }).catch(() => {});
+    return { text: await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? ''), result: await page.textContent('#check-result') };
+  };
+  await page.click('#btn-info');
+  const heap0 = await heap();
+  const runs = [];
+  const heaps = [];
+  for (let k = 0; k < 4; k++) { runs.push(await k2Run()); heaps.push(await heap()); }
+  const k2 = runs[0].text;
+  check('K2 円の描き方の比べを押すと調べ、結果をまとめてコピーできる（時間・画素・後片付け）',
+    /K 描き方の比べ/.test(k2) && /最初の 1 枚/.test(k2) && /移動を続けて/.test(k2) && /拡大縮小を続けて/.test(k2) && /後片付け：済み/.test(k2) && /比べ終わりました/.test(runs[0].result ?? ''), { r: runs[0].result, head: k2.slice(0, 900) });
+  check('K2 送る時間は、作る計算・GPU へ渡す・GPU の終わり待ちに分けて出る。続けて描く時間は平均・最大・続けて出したときを出す',
+    /表の内訳：作る計算 [\d.]+ ms（曲線を集める [\d.]+・表を作る [\d.]+）・GPU へ渡す [\d.]+ ms・シェーダ [\d.]+ ms・GPU の終わり待ち -?[\d.]+ ms/.test(k2) && /平均 [\d.]+ ms（\d+コマ\/秒）・最大 [\d.]+ ms・続けて出すと [\d.]+ ms/.test(k2), { head: k2.slice(0, 900) });
+  check('K2 結果に図面の名前は入らない', !/b-synth|\.jww/.test(k2));
+  check('K2 続けて 4 回調べても、閉じていない検査の描画面は残らず、回数が増える',
+    runs.every((r, k) => new RegExp(`この起動で ${k + 1} 回目`).test(r.text) && /閉じていない検査の描画面 0/.test(r.text) && /後片付け：済み/.test(r.text)), { tails: runs.map((r) => r.text.split('\n').find((l) => /後片付け/.test(l))) });
+  check('K2 続けて 4 回調べても、JS のメモリが増え続けない（1 回目のあとから 4 回目のあとまで +8MB 未満）', heaps[3] - heaps[0] < 8, { heap0, heaps });
+  // 途中で中止：すぐに止まり、後片付けまでする
+  await page.click('#btn-check-k2');
+  await page.click('#btn-check-k2-stop');
+  await page.waitForFunction(() => !document.querySelector('#btn-check-k2')?.disabled, null, { timeout: 60000 });
+  const stopText = await page.textContent('#check-result');
+  check('K2 「比べるのを中止」を押すと止まり、検査用のデータを消して描画面を閉じる', /止めました：中止を押した（後片付け 済み）/.test(stopText ?? ''), { stopText });
+  // 裏へ回った：止まり、後片付けまでする
+  await page.click('#btn-check-k2');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForFunction(() => !document.querySelector('#btn-check-k2')?.disabled, null, { timeout: 60000 });
+  const hidText = await page.textContent('#check-result');
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  check('K2 検査中にアプリが裏へ回ると止まり、検査用のデータを消す', /止めました：アプリが裏へ回った（後片付け 済み）/.test(hidText ?? ''), { hidText });
+  // 失敗：GPU の部品が作れないときも後片付けする（検査の描画面の作成を失敗させる）
+  const failRep = await page.evaluate(async () => {
+    const m = await import('/src/kcheck2.ts');
+    const orig = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function () { return null; };
+    try {
+      const sc = window.__jww.scene;
+      const r = await m.runKDrawCheck({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000 }, new m.K2Control());
+      return { error: r.error, live: r.liveAfter };
+    } finally { HTMLCanvasElement.prototype.getContext = orig; }
+  });
+  check('K2 途中で失敗しても、結果に失敗と出て、閉じていない検査の描画面は残らない', !!failRep.error && failRep.live === 0, { failRep });
+  const big = await page.evaluate(async () => {
+    const m = await import('/src/kcheck2.ts');
+    const sc = window.__jww.scene;
+    const r = await m.runKDrawCheck({ scene: sc, style: new Uint8Array(0), dist: new Float32Array(0), palette: new Uint8Array(0), layers: new Uint8Array(0), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 195 * 1024 * 1024 }, new m.K2Control());
+    return { stopped: r.stopped, segs: r.views.length };
+  });
+  check('K2 200MB 近い図面（150MB 以上）では調べない', /当面行いません/.test(big.stopped ?? '') && big.segs === 0, { big });
+  // 暫定の安全対策：原点から 1km（図面のデータ上の座標 1,000,000）を超える図面は順番の表を使わない。ちょうど 1km までは使う。マイナスも同じ
+  const far = await page.evaluate(async () => {
+    const kp = await import('/src/proto/kpull2.ts');
+    const at = (v) => kp.kFarCheck({ bounds: { minX: 0, minY: 0, maxX: 10, maxY: 10, ...v } }).far;
+    const m = await import('/src/kcheck2.ts');
+    const sc = window.__jww.scene;
+    const run = async (shift, study = false) => {
+      const b = sc.bounds;
+      const r = await m.runKDrawCheck({ scene: { ...sc, bounds: { ...b, minX: b.minX + shift, maxX: b.maxX + shift } }, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000, study }, new m.K2Control());
+      return { method: r.method, study: !!r.study, fallback: r.fallback ?? '', views: r.views.length, made: r.glMade, released: r.released, ratios: r.views.every((v) => Number.isFinite(v.ratio) && Number.isFinite(v.stepPx)), text: m.kDrawReportText(r, false).split('\n')[1], all: m.kDrawReportText(r, false) };
+    };
+    return {
+      x999: at({ maxX: 999000 }), x1000: at({ maxX: 1000000 }), x1001: at({ maxX: 1001000 }), xJust: at({ maxX: 1000000.5 }),
+      negX: at({ minX: -1001000 }), negY: at({ minY: -1001000 }), neg999: at({ minX: -999000, minY: -999000 }),
+      // 原点から遠い所にある小さな図面（幅 10mm、x = 5km）
+      smallFar: at({ minX: 5000000, maxX: 5000010 }),
+      runFar: await run(2000000), runNear: await run(0), runStudy: await run(2000000, true),
+    };
+  });
+  check('K2 調べるだけの比べ：1km を超える図面でも比べるが、使った描き方は「今」のまま（決まりは変えない）。見え方ごとに「座標÷見えている幅」と刻みの目安が出て、後片付けもする',
+    far.runStudy.method === '今' && far.runStudy.study && far.runStudy.views > 0 && far.runStudy.ratios && far.runStudy.released
+      && /使った描き方：今の描き方/.test(far.runStudy.text) && /調べるだけの比べ/.test(far.runStudy.all) && /・比 [\d.e+]+・刻み/.test(far.runStudy.all), { runStudy: { ...far.runStudy, all: far.runStudy.all.slice(0, 600) } });
+  check('K2 1km 以内の比べにも「座標÷見えている幅」と刻みの目安が出る', far.runNear.ratios && !/調べるだけの比べ/.test(far.runNear.all), {});
+  // シェーダの作り置き：別の描画面で作る時間を測り、終わったら閉じる。図面の表示はそのまま
+  const sh = await page.evaluate(async () => {
+    const m = await import('/src/kshader.ts');
+    const r = await m.runShaderCheck();
+    return { r, text: m.shaderReportText(r), drawn: !!window.__jww.scene && !window.__jww.renderer.isLost };
+  });
+  check('K3 シェーダの作り置きの検査：順番の表と今の描き方で、初めて・もう一度・描画面を作り直して・並行して作るを測り、後片付けし、図面の表示はそのまま',
+    !sh.r.error && sh.r.table.first > 0 && sh.r.now.first > 0 && sh.r.released && sh.r.made >= 6 && sh.drawn && /シェーダの作り置きの検査/.test(sh.text), { r: sh.r });
+  // 描き方を速くする試作 A3 の比べ：今の描き方と画素が同じ、後片付けをする、止められる、150MB 以上では調べない
+  const a3 = await page.evaluate(async () => {
+    const m = await import('/src/acheck.ts');
+    const k = await import('/src/kcheck2.ts');
+    const sc = window.__jww.scene;
+    const inp = (bytes) => ({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4).fill(255), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 240, height: 320, dpr: 2, fileBytes: bytes, frames: 4 });
+    const ok = await m.runA3Check(inp(1000), new k.K2Control());
+    const c2 = new k.K2Control(); c2.stop('user');
+    const stop = await m.runA3Check(inp(1000), c2);
+    const big = await m.runA3Check(inp(200 * 1024 * 1024), new k.K2Control());
+    const log = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').slice(-40).map((e) => e.s);
+    return { ok, stop, big, text: m.a3ReportText(ok, false), log, drawn: !!window.__jww.scene && !window.__jww.renderer.isLost };
+  });
+  check('A3 比べ：6 つの操作と拡大鏡で今の描き方と画素が同じ（違う画素 0）、後片付けをして描画面が残らず、図面の表示はそのまま',
+    !a3.ok.error && !a3.ok.stopped && a3.ok.gestures.length === 6 && a3.ok.gestures.every((g) => g.diff === 0 && g.compared > 0) && a3.ok.magnifier.diff === 0 && a3.ok.magnifier.compared === 4
+      && a3.ok.released && a3.ok.liveAfter === 0 && a3.ok.glMade > 0 && a3.drawn && /■ A3 描き方の比べ/.test(a3.text) && a3.log.includes('a3-ok') && a3.log.includes('a3-free'),
+    { gestures: a3.ok.gestures, magnifier: a3.ok.magnifier, released: a3.ok.released, cpuKB: a3.ok.cpuKB, error: a3.ok.error });
+  check('A3 比べ：中止すると途中で止めて後片付けする。150MB 以上の図面では調べない（検査用のデータを作らない）',
+    a3.stop.stopped === '中止を押した' && a3.stop.released && a3.stop.liveAfter === 0 && /150MB 以上/.test(a3.big.stopped ?? '') && a3.big.glMade === 0 && a3.log.includes('a3-stop'),
+    { stop: a3.stop.stopped, big: a3.big.stopped });
+  check('K2 1km の判定：999m・ちょうど1km は使う、1001m・1km を少しでも超える・マイナス側・遠くの小さな図面は使わない',
+    !far.x999 && !far.x1000 && far.x1001 && far.xJust && far.negX && far.negY && !far.neg999 && far.smallFar, { far });
+  check('K2 1km を超える図面の検査は「今の描き方」と理由を出し、比べず、検査用のデータも作らない',
+    far.runFar.method === '今' && /1km を超える/.test(far.runFar.fallback) && far.runFar.views === 0 && far.runFar.made === 0 && /使った描き方：今の描き方/.test(far.runFar.text) && /比べる検査はしていません/.test(far.runFar.all) && !/要確認/.test(far.runFar.all), { runFar: far.runFar });
+  check('K2 1km 以内の図面の検査は「順番の表」を使ったと出る', far.runNear.method === '表' && far.runNear.views > 0 && /使った描き方：順番の表/.test(far.runNear.text), { runNear: far.runNear });
+  // 途中で切れた円（線分の上限で途中までしか入らなかった円）は線分のまま描き、その数を数える
+  const part = await page.evaluate(async () => {
+    const kp = await import('/src/proto/kpull2.ts');
+    const sc = window.__jww.scene;
+    const full = kp.packPull(sc, { bigRadius: 1e9, minSegs: 4, anchorL: 100, smallR: 0 });
+    const cl = Uint32Array.from(sc.curveLines);
+    let k = -1;
+    for (let j = 0; j < cl.length / 2; j++) if (cl[j * 2 + 1] >= 8) { k = j; break; }
+    cl[k * 2 + 1] -= 3;
+    const cut = kp.packPull({ ...sc, curveLines: cl }, { bigRadius: 1e9, minSegs: 4, anchorL: 100, smallR: 0 });
+    return { k, full: [full.n, full.partialKept], cut: [cut.n, cut.partialKept] };
+  });
+  check('K2 途中で切れた円は順番の表に入れず線分のまま描き、その数を結果に出す', part.k >= 0 && part.full[1] === 0 && part.cut[1] === 1 && part.cut[0] === part.full[0] - 1, { part });
+  // 検査の記録：始め・途中・終わり・中断・後片付けが段階の記録に入る
+  const k2seq = await page.evaluate(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').map((e) => e.s).filter((x) => x.startsWith('k2')));
+  check('K2 段階の記録に、検査の始め・途中・終わり・中断・後片付けが入る',
+    ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'k2-free'].every((x) => k2seq.includes(x)), { k2seq: k2seq.slice(-12).join(' ') });
+  await page.click('#btn-info-close');
+  await page.waitForTimeout(300);
+  const after = await page.evaluate(() => ({ lost: window.__jww.renderer.isLost, scene: !!window.__jww.scene, hook: window.__jww.renderer.lineHook, style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
+  check('K2 検査のあとも、普段の描画はそのまま（描画面は別・線の描き方の差し替えなし・図面の線種の配列も書き換えない）',
+    !after.lost && after.hook === null && after.scene && after.style === k2Before.style && after.dist === k2Before.dist, { after, k2Before });
+  // 破線のある図面（a-ruishin：破線 11 本）。普段の描画が線種を詰めて持っていても、広げた線種で比べる
+  await page.setInputFiles('#file', path.join(root, 'samples', 'a-ruishin.jww'));
+  await opened('a-ruishin.jww');
+  const packed = await page.evaluate(() => window.__jww.scene.lineStyle.length);
+  await page.click('#btn-info');
+  const kd = await k2Run();
+  // A3 の比べもボタンから：終わったら結果をコピーできる
+  await page.click('#btn-check-a3');
+  await page.waitForFunction(() => !document.querySelector('#btn-check-a3')?.disabled && /比べ終わりました|止めました|調べられません/.test(document.querySelector('#check-result')?.textContent ?? ''), null, { timeout: 600000 });
+  const a3say = await page.evaluate(() => document.querySelector('#check-result')?.textContent ?? '');
+  const a3n = await page.evaluate(() => window.__copied.length);
+  await page.click('#btn-check-a3-copy');
+  await page.waitForFunction((m) => window.__copied.length > m, a3n, { timeout: 10000 }).catch(() => {});
+  const a3copied = await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
+  check('A3 比べ：ボタンで比べ、今と違う画素 0、後片付け済み、結果をコピーできる（破線のある図面）',
+    /今と違う画素 0・後片付け 済み/.test(a3say) && /■ A3 描き方の比べ/.test(a3copied) && /版: /.test(a3copied), { a3say, head: a3copied.slice(0, 300) });
+  await page.click('#btn-info-close');
+  check('K2 普段の描画が線種を詰めていても、広げた線種で比べる（破線 11 本が入る）', /線分 90（破線 11）/.test(kd.text), { packed, line: kd.text.split('\n').find((l) => /破線 /.test(l)) });
+  // 検査の途中で強制終了したとき（ここでは読み込み直しで代わりにする）：次の起動で「検査中に終わった」と分かり、普段の読み込み中の印は付かない
+  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await opened('b-synth.jww');
+  await page.click('#btn-info');
+  await page.click('#btn-check-k2');
+  await page.waitForFunction(() => /画素を比べています（2\//.test(document.querySelector('#check-result')?.textContent ?? ''), null, { timeout: 120000 });
+  await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1500);
+  const crash = await page.evaluate(() => {
+    const list = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]');
+    const lastLaunch = list.filter((e) => e.s === 'launch').pop();
+    return { k2: list.some((e) => e.s === 'launch-k2' && e.l === lastLaunch.l), launchA: lastLaunch.a, tail: list.slice(-8).map((e) => `${e.l}:${e.s}`).join(' ') };
+  });
+  check('K2 検査の途中で終わると、次の起動で「検査中に終わった」と記録し、普段の読み込み中の印（a=1）は付けない', crash.k2 && crash.launchA === 0, { crash });
 }
 
 // ---------- 最後：設定は消えていない ----------
