@@ -15,16 +15,17 @@ import {
   commitPending, discardPending, isStored, stagePending,
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
 } from './storage.ts';
-import { stage5 } from './stage5.ts';
+import { setStage5CheckOverride, stage5, stage5CheckOverride, stage5DevRaw } from './stage5.ts';
 import { freeArrays } from './release.ts';
-import { lastLaunchEndedInCheck, mb, stage, stageEntries, stageLaunch, stageLogText } from './stagelog.ts';
+import { lastLaunchEndedInCheck, mb, setStageListener, stage, stageEntries, stageLaunch, stageLogText } from './stagelog.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
 import { kReportText, runKCheck } from './kcheck.ts';
-import { K2Control, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
+import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
 import { runShaderCheck, shaderReportText } from './kshader.ts';
 import { a3ReportText, runA3Check } from './acheck.ts';
 import { drawReportText, runDrawCheck } from './dcheck.ts';
 import { runSnapCheck, snapReportText } from './scheck.ts';
+import { comparePrints, loadReportText, takePrint, type LoadCheckReport, type LoadRun } from './lcheck.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
 import { segsOf } from './render/segs.ts';
@@ -529,6 +530,19 @@ class App {
   /** 確かめ用の K の検査（円の描き方の比べ）：動いている間の持ち手と、最後の結果の文 */
   private k2Ctl: K2Control | null = null;
   private k2Text = '';
+  /** 確かめ用の「ふだんの開き方で比べる」：動いている間の持ち手、検査が自分で開き直している最中か、最後の結果の文 */
+  private lcCtl: K2Control | null = null;
+  private lcLoading = false;
+  private lcText = '';
+  /** 確かめ用の「まとめて比べる」：動いている間か、最後の結果の文 */
+  private allRunning = false;
+  private allText = '';
+  /** 確かめ用の欄に出している知らせ（図面情報を書き直しても消えないように） */
+  private checkSayText = '';
+  /** 直近の読み込みで吸着の索引を作った時間（ms。確かめ用の比べで使う） */
+  private lastIndexMs = 0;
+  private lcRuns = 0;
+  private allStopped = false;
   /** 次に記録するときの番号 */
   private nextRecordNo = 1;
   /** 押して見せている記録の番号。null なら無し */
@@ -750,7 +764,10 @@ class App {
     document.addEventListener('visibilitychange', () => {
       stage(document.visibilityState === 'hidden' ? 'hidden' : 'visible');
       // 確かめ用の K の検査中に裏へ回ったら、検査を止めて検査用のデータを消す
-      if (document.visibilityState === 'hidden') this.k2Ctl?.stop('hidden');
+      if (document.visibilityState === 'hidden') {
+        this.k2Ctl?.stop('hidden');
+        this.lcCtl?.stop('hidden');
+      }
     });
     window.addEventListener('pagehide', () => stage('pagehide'));
     let launched = false;
@@ -872,6 +889,8 @@ class App {
     }
     // 確かめ用の K の検査中なら止める（別の図面を開くので、検査用のデータを消す）
     this.k2Ctl?.stop('other');
+    // ふだんの開き方で比べる検査が自分で開き直すときのほかは、その検査も止める
+    if (!this.lcLoading) this.lcCtl?.stop('other');
 
     // 前の読み込み（解析中・仮置き中・前の図面の出し直し中）はここで打ち切る
     this.abortParse?.();
@@ -942,7 +961,9 @@ class App {
     }
     let index: SnapIndex;
     try {
+      const ti = performance.now();
       index = buildSnapIndex(res.scene);
+      this.lastIndexMs = performance.now() - ti;
     } catch {
       showFailed();
       return;
@@ -3581,10 +3602,15 @@ class App {
     box.innerHTML = [
       '<div class="sub">確かめ用（試験版だけ）</div>',
       '<div class="check-buttons">',
+      '<button type="button" class="chip small" id="btn-check-k2-stop" hidden>比べるのを中止</button>',
+      '<button type="button" class="chip small" id="btn-check-all">まとめて比べる（吸着・描き方・ふだんの開き方）</button>',
+      '<button type="button" class="chip small" id="btn-check-all-copy" hidden>まとめて比べた結果をコピー</button>',
+      '<button type="button" class="chip small" id="btn-check-load">ふだんの開き方で比べる（今の形・本命）</button>',
+      '<button type="button" class="chip small" id="btn-check-chain">続けて開いて比べる（前の図面→この図面）</button>',
+      '<button type="button" class="chip small" id="btn-check-load-copy" hidden>開き方の比べの結果をコピー</button>',
       '<button type="button" class="chip small" id="btn-check-stage">強制終了の記録をコピー</button>',
       '<button type="button" class="chip small" id="btn-check-k">GPU の精度を調べてコピー</button>',
       '<button type="button" class="chip small" id="btn-check-k2">円の描き方を比べる</button>',
-      '<button type="button" class="chip small" id="btn-check-k2-stop" hidden>比べるのを中止</button>',
       '<button type="button" class="chip small" id="btn-check-k2-copy" hidden>比べた結果をコピー</button>',
       '<button type="button" class="chip small" id="btn-check-k2-far">遠い図面でも比べる（調べるだけ）</button>',
       '<button type="button" class="chip small" id="btn-check-shader">シェーダの作り置きを調べる</button>',
@@ -3617,7 +3643,15 @@ class App {
     // 円の描き方の比べ：いま開いている図面で、普段とは別の描画面を作って比べ、終わったら閉じる。
     // 少しずつ区切って進めるので、そのあいだ「中止」を押せる。裏へ回る・別の図面を開くと止まる。コピーは別のボタンで（iOS は押した直後でないとコピーできない）
     const k2Buttons = (): void => {
-      const running = !!this.k2Ctl;
+      const running = !!this.k2Ctl || !!this.lcCtl || this.allRunning;
+      for (const id of ['btn-check-all', 'btn-check-load', 'btn-check-chain']) {
+        const b = document.getElementById(id) as HTMLButtonElement | null;
+        if (b) b.disabled = running;
+      }
+      const allCopy = document.getElementById('btn-check-all-copy') as HTMLButtonElement | null;
+      if (allCopy) allCopy.hidden = running || !this.allText;
+      const lcCopy = document.getElementById('btn-check-load-copy') as HTMLButtonElement | null;
+      if (lcCopy) lcCopy.hidden = running || !this.lcText;
       const start = document.getElementById('btn-check-k2') as HTMLButtonElement | null;
       const far = document.getElementById('btn-check-k2-far') as HTMLButtonElement | null;
       if (far) far.disabled = running;
@@ -3642,8 +3676,45 @@ class App {
     let a3Text = '';
     let snapText = '';
     let drawText = '';
-    const k2Say = (text: string): void => { const r = document.getElementById('check-result'); if (r) r.textContent = text; };
+    const k2Say = (text: string): void => {
+      this.checkSayText = text;
+      const r = document.getElementById('check-result');
+      if (r) r.textContent = text;
+    };
+    // 図面情報を書き直しても（開き直す検査の途中など）、出していた知らせを残す
+    result.textContent = this.checkSayText;
     k2Buttons();
+    // ふだんの開き方で比べる：いまの図面を端末から読んで、ふだんの道筋で開き直して比べる（計測の記録があれば、消してよいか聞く）
+    const loadStart = (kind: 'one' | 'chain'): void => {
+      if (!this.scene) { k2Say('先に図面を開いてください'); return; }
+      if (this.k2Ctl || this.lcCtl || this.allRunning) return;
+      this.whenDiscardOk(() => {
+        k2Say('開き直して比べています…（1〜数分。終わるまで画面に触らずにお待ちください）');
+        const p = this.runLoadCheck(kind, (text) => k2Say(`開き直して比べています：${text}`));
+        k2Buttons();
+        void p.then((r) => {
+          this.lcText = [loadReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
+          k2Say(this.loadSummary(r));
+        }).finally(() => k2Buttons());
+      });
+    };
+    box.querySelector('#btn-check-load')!.addEventListener('click', () => loadStart('one'));
+    box.querySelector('#btn-check-chain')!.addEventListener('click', () => loadStart('chain'));
+    box.querySelector('#btn-check-load-copy')!.addEventListener('click', () => this.copyText(this.lcText, '開き方の比べの結果をコピーしました'));
+    // まとめて比べる：吸着の索引の比べ → 描き方の比べ → ふだんの開き方で比べる を続けて行い、結果を 1 回でコピーできるようにする
+    box.querySelector('#btn-check-all')!.addEventListener('click', () => {
+      if (!this.scene) { k2Say('先に図面を開いてください'); return; }
+      if (this.k2Ctl || this.lcCtl || this.allRunning) return;
+      this.whenDiscardOk(() => {
+        this.allRunning = true;
+        k2Buttons();
+        void this.runAllChecks(k2Say).finally(() => {
+          this.allRunning = false;
+          k2Buttons();
+        });
+      });
+    });
+    box.querySelector('#btn-check-all-copy')!.addEventListener('click', () => this.copyText(this.allText, 'まとめて比べた結果をコピーしました'));
     const k2Start = (study: boolean): void => {
       const scene = this.scene;
       if (!scene) { k2Say('先に図面を開いてください'); return; }
@@ -3691,7 +3762,11 @@ class App {
       }).finally(() => { b.disabled = false; });
     });
     box.querySelector('#btn-check-shader-copy')!.addEventListener('click', () => this.copyText(shaderText, 'シェーダの検査の結果をコピーしました'));
-    box.querySelector('#btn-check-k2-stop')!.addEventListener('click', () => this.k2Ctl?.stop('user'));
+    box.querySelector('#btn-check-k2-stop')!.addEventListener('click', () => {
+      this.allStopped = this.allRunning;
+      this.k2Ctl?.stop('user');
+      this.lcCtl?.stop('user');
+    });
     // 描き方を速くする試作 A3 の比べ：いま開いている図面で、ふだんとは別の描画面を作って今の描き方と比べ、終わったら閉じる。
     // 円の描き方の比べと同じく「中止」で止められ、裏へ回る・別の図面を開くと止まる（同時には 1 つの検査だけ）
     box.querySelector('#btn-check-a3')!.addEventListener('click', () => {
@@ -3781,6 +3856,293 @@ class App {
     });
     box.querySelector('#btn-check-draw-copy')!.addEventListener('click', () => this.copyText(drawText, '描き方の比べの結果をコピーしました'));
     box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => this.copyText(this.k2Text, '円の描き方の比べの結果をコピーしました'));
+  }
+
+  /**
+   * 確かめ用：「ふだんの開き方で比べる」（D-131）。端末に取ってある図面を、ふだんと同じ道筋で開き直して、
+   * 今の形と本命（第2段階＋3-1＋3-2 を、その 1 回の開き直しの間だけ ON）を比べる。
+   * - kind 'one'：いまの図面を 今の形 → 本命 → 本命 → 今の形 の順に 4 回開き直す（順番の偏りを打ち消すため。最後は今の形）
+   * - kind 'chain'：最近の一覧の 1 つ前の図面 → いまの図面 を、本命・今の形の順に続けて開く（続けて開いたときの量。最後は今の形）
+   * - どれも同じ図面を端末から読むので、保存の状態（仮保存を書くか）がそろう
+   * - 本命の切り替えはその 1 回の開き直しの間だけ（端末には書かない）。開き終えたら、または開けなかったらすぐ外す
+   * - 中止・裏へ回る・別の図面を開いた・失敗のどれでも、切り替えを外し、表示中の図面が本命の形なら今の形で開き直す
+   * - 150MB 以上の図面ではしない
+   */
+  private async runLoadCheck(kind: 'one' | 'chain', progress: (text: string) => void): Promise<LoadCheckReport> {
+    const t00 = performance.now();
+    const run = ++this.lcRuns;
+    const rep: LoadCheckReport = {
+      run, kind, runs: [], diffs: [],
+      after: { override: true, flags: true, devSame: true, sceneNow: true, indexNow: true, reloaded: false }, totalMs: 0,
+    };
+    const devBefore = stage5DevRaw();
+    const targetKey = this.shownKey;
+    const targetSample = this.shownSample;
+    const targetName = this.info?.name ?? '';
+    const ctl = new K2Control();
+    this.lcCtl = ctl;
+    let step = 0;
+    class Stopped extends Error {}
+    const tick = async (text: string): Promise<void> => {
+      progress(text);
+      await new Promise((r) => setTimeout(r, 0));
+      if (document.visibilityState === 'hidden') ctl.stop('hidden');
+      if (ctl.reason) throw new Stopped();
+    };
+    const arrBytes = (sc: Scene | null): number => {
+      if (!sc) return 0;
+      let n = 0;
+      for (const v of Object.values(sc)) if (ArrayBuffer.isView(v)) n += v.byteLength;
+      for (const v of Object.values(sc.entities ?? {})) if (ArrayBuffer.isView(v)) n += v.byteLength;
+      return n;
+    };
+    const isNow = (): { scene: boolean; index: boolean } => {
+      const sc = this.scene;
+      const scene = !sc || sc.linePos.length / 4 === segsOf(sc).count;
+      const ix = this.snapIndex as unknown as { levelMode?: boolean; curveCount?: number } | null;
+      return { scene, index: !ix || (!ix.levelMode && !ix.curveCount) };
+    };
+    // 1 回開き直す（ふだんの道筋）。開き終わり（文字まで描き終えた）か、開けなかったまで待つ
+    const openOnce = async (key: string | null, sample: boolean, name: string, on: boolean, target: boolean): Promise<LoadRun> => {
+      const r: LoadRun = {
+        no: ++step, on, target, fileMB: 0, ok: false, readMs: 0, totalMs: 0, releaseMs: 0, releasedMB: 0, pendingMs: 0, parseMs: 0,
+        indexMs: 0, gpuMs: 0, firstDrawMs: 0, commitMs: 0, sceneMB: 0, indexMB: 0, indexTempMB: 0, gpuMB: 0, prevKeptMB: 0, print: null,
+      };
+      // 前の読み込みの片付け（文字を待つ 400 ms の「開き終わり」）が済むまで少し待ってから始める
+      await new Promise((res) => setTimeout(res, 700));
+      stage('lc-step', r.no, on ? 1 : 0);
+      const tr = performance.now();
+      const buffer = sample ? await fetchSample() : key ? await loadRecent(key) : null;
+      r.readMs = Math.round(performance.now() - tr);
+      if (!buffer) { r.error = '端末に取ってある図面が見つかりません'; return r; }
+      r.fileMB = Math.round(mb(buffer.byteLength) * 10) / 10;
+      const prevBytes = arrBytes(this.scene) + (this.snapIndex?.bytes ?? 0);
+      const ev: { s: string; t: number; a?: number }[] = [];
+      let done: (ok: boolean, why?: string) => void = () => {};
+      const finished = new Promise<{ ok: boolean; why?: string }>((res) => { done = (ok, why) => res({ ok, why }); });
+      // 前の読み込みの「開き終わり」（文字を待つ 400 ms のあと）が遅れて届いても取り違えないよう、この回の解析が終わってからの「開き終わり」だけを見る
+      let parsed = false;
+      setStageListener((s, a) => {
+        ev.push({ s, t: performance.now(), a });
+        if (s === 'parse-ok') parsed = true;
+        if (s === 'shown' && parsed) { setStage5CheckOverride(null); done(true); }
+        if (s === 'parse-fail' || s === 'show-fail' || s === 'parse-stop') { setStage5CheckOverride(null); done(false, s); }
+      });
+      setStage5CheckOverride(on ? { lazyCurves: true, snapLevels: true, snapCurves: true } : null);
+      let settled: Promise<void>;
+      this.lcLoading = true;
+      try {
+        settled = this.load(buffer, name, !sample);
+      } finally {
+        this.lcLoading = false;
+      }
+      const limit = new Promise<{ ok: boolean; why?: string }>((res) => setTimeout(() => res({ ok: false, why: '時間切れ' }), 180000));
+      const end = await Promise.race([finished, limit]);
+      setStage5CheckOverride(null);
+      // 正式保存（一覧の記録）が終わるまで待つ（次の開き直しと重ねない）
+      await Promise.race([settled, new Promise((res) => setTimeout(res, 5000))]);
+      setStageListener(null);
+      const at = (s: string): number | undefined => (s === 'shown' ? [...ev].reverse() : ev).find((e) => e.s === s)?.t;
+      const span = (a: string, b: string | string[]): number => {
+        const ta = at(a);
+        const tb = (Array.isArray(b) ? b : [b]).map(at).find((x) => x !== undefined);
+        return ta !== undefined && tb !== undefined ? Math.round(tb - ta) : 0;
+      };
+      if (!end.ok) { r.error = end.why === 'parse-stop' ? '打ち切られた' : end.why === '時間切れ' ? '時間切れ' : '開けなかった'; return r; }
+      r.ok = true;
+      const open = at('open') ?? 0;
+      r.totalMs = Math.max(0, Math.round((at('shown') ?? open) - open - 400));
+      r.releaseMs = span('release', 'release-ok');
+      r.releasedMB = ev.find((e) => e.s === 'release-ok')?.a ?? 0;
+      r.prevKeptMB = r.releasedMB > 0 ? 0 : Math.round(mb(prevBytes) * 10) / 10;
+      r.pendingMs = span('pending', ['pending-ok', 'pending-fail']);
+      r.parseMs = span('parse', 'parse-ok');
+      r.indexMs = Math.round(this.lastIndexMs);
+      r.gpuMs = span('gpu', 'gpu-ok');
+      r.gpuMB = ev.find((e) => e.s === 'gpu')?.a ?? 0;
+      r.firstDrawMs = at('draw1') !== undefined ? Math.round(at('draw1')! - open) : 0;
+      r.commitMs = span('commit', ['commit-ok', 'commit-fail']);
+      r.sceneMB = Math.round(mb(arrBytes(this.scene)) * 10) / 10;
+      r.indexMB = Math.round(mb(this.snapIndex?.bytes ?? 0) * 10) / 10;
+      r.indexTempMB = Math.round(mb(this.snapIndex?.buildTempBytes ?? 0) * 10) / 10;
+      return r;
+    };
+    // 開き直した図面の指紋を取る（比べる図面のときだけ）
+    let pixels: Uint8Array | null = null;
+    const print = async (r: LoadRun): Promise<void> => {
+      const scene = this.scene, index = this.snapIndex;
+      if (!r.ok || !r.target || !scene || !index) return;
+      r.print = await takePrint({
+        scene, index,
+        entityVisible: (i) => this.entityVisible(i),
+        textVisible: (ti) => {
+          const t = scene.texts[ti];
+          return !!t && this.colorVisible[t.color] === 1 && this.layerMask[t.layer] === 1;
+        },
+        drawAndRead: (v) => {
+          const gl = (this.renderer as unknown as { gl: WebGL2RenderingContext }).gl;
+          if (!gl || gl.isContextLost()) return null;
+          this.renderer.draw(v, this.dpr);
+          const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+          if (!pixels || pixels.length !== w * h * 4) pixels = new Uint8Array(w * h * 4);
+          gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          this.renderer.draw(this.view, this.dpr);
+          return { w, h, data: pixels };
+        },
+        cssW: this.cssW, cssH: this.cssH,
+        tick: (text) => tick(`${r.no} 回目（${r.on ? '本命' : '今の形'}）：${text}`),
+      });
+      this.requestDraw(true);
+    };
+    const fileBytes = this.info?.fileBytes ?? this.shownSize;
+    stage('lc', run, mb(fileBytes));
+    try {
+      if (fileBytes >= K2_MAX_FILE_BYTES) {
+        rep.stopped = `大きい図面（${Math.round(mb(fileBytes))} MB）なので調べませんでした（150MB 以上の図面では行いません）`;
+        return rep;
+      }
+      if (!targetKey && !targetSample) throw new Error('この図面は端末に取ってないので、開き直せません');
+      type Step = { key: string | null; sample: boolean; name: string; on: boolean; target: boolean };
+      const T = (on: boolean): Step => ({ key: targetKey, sample: targetSample, name: targetName, on, target: true });
+      let plan: Step[];
+      if (kind === 'one') {
+        plan = [T(false), T(true), T(true), T(false)];
+      } else {
+        await this.refreshRecent();
+        const prev = this.recent.find((x) => x.key !== targetKey);
+        if (!prev) throw new Error('続けて開く比べには、先に別の図面を開いてから、比べたい図面を開いてください（最近の一覧に別の図面がありません）');
+        const P = (on: boolean): Step => ({ key: prev.key, sample: false, name: prev.name, on, target: false });
+        plan = [P(true), T(true), P(false), T(false)];
+      }
+      for (const st of plan) {
+        await tick(`${step + 1}/${plan.length} 回目を${st.on ? '本命' : '今の形'}で開き直しています`);
+        const r = await openOnce(st.key, st.sample, st.name, st.on, st.target);
+        rep.runs.push(r);
+        if (!r.ok) throw new Error(`${r.no} 回目を開けませんでした（${r.error}）`);
+        await print(r);
+      }
+      // 今の形の 1 回目を基準に、ほかの比べる図面の回と比べる
+      const tg = rep.runs.filter((x) => x.target && x.print);
+      const base = tg.find((x) => !x.on);
+      if (base) {
+        for (const x of tg) {
+          if (x === base) continue;
+          rep.diffs.push({ label: `${x.no} 回目（${x.on ? '本命' : '今の形'}）と ${base.no} 回目（今の形）`, d: comparePrints(base.print!, x.print!) });
+        }
+      }
+      stage('lc-ok', run);
+    } catch (e) {
+      if (e instanceof Stopped) {
+        rep.stopped = { user: '中止を押した', hidden: 'アプリが裏へ回った', other: '別の図面を開いた', lost: 'GPU の描画を取り上げられた', error: '途中で失敗した' }[ctl.reason ?? 'user'];
+      } else {
+        rep.error = String((e as Error)?.message ?? e).slice(0, 200);
+        ctl.stop('error');
+      }
+      stage('lc-stop', K2_STOP[ctl.reason ?? 'error'], step);
+    } finally {
+      // 後片付け：切り替えを外す。表示中の図面が本命の形のままなら、今の形で開き直す（別の図面を開いた・裏へ回ったときも）
+      setStageListener(null);
+      setStage5CheckOverride(null);
+      pixels = null;
+      this.lcCtl = null;
+      const now = isNow();
+      if ((!now.scene || !now.index) && ctl.reason !== 'other' && (this.shownKey || this.shownSample)) {
+        progress('後片付け：今の形で開き直しています');
+        const key = this.shownKey, sample = this.shownSample, name = this.info?.name ?? targetName;
+        try {
+          await openOnce(key, sample, name, false, false);
+          rep.after.reloaded = true;
+        } catch { /* 開き直せなくても結果は返す */ }
+        setStageListener(null);
+        setStage5CheckOverride(null);
+      }
+      const after = isNow();
+      const s5 = stage5();
+      rep.after = {
+        ...rep.after,
+        override: stage5CheckOverride() === null,
+        flags: !s5.lazyCurves && !s5.snapLevels && !s5.snapCurves,
+        devSame: stage5DevRaw() === devBefore,
+        sceneNow: after.scene,
+        indexNow: after.index,
+      };
+      stage('lc-free', rep.after.override && rep.after.flags && after.scene && after.index ? 1 : 0);
+    }
+    rep.totalMs = Math.round(performance.now() - t00);
+    return rep;
+  }
+
+  /** ふだんの開き方の比べの結果を、確かめ用の欄に出す短い文にする */
+  private loadSummary(r: LoadCheckReport): string {
+    const diff = r.diffs.reduce((a, x) => a + x.d.snap.diff + x.d.measure.diff + x.d.ruishin.diff + x.d.attrs.diff
+      + x.d.pixels.reduce((b, p) => b + p.diff, 0) + (x.d.texts && x.d.layers && x.d.scales && x.d.segments && x.d.entities ? 0 : 1), 0);
+    const safe = r.after.override && r.after.flags && r.after.sceneNow && r.after.indexNow && r.after.devSame;
+    const tail = `（切り替え ${safe ? '今の形に戻っています' : '要確認'}）`;
+    if (r.error) return `調べられませんでした：${r.error}${tail}`;
+    if (r.stopped) return `止めました：${r.stopped}${tail}`;
+    return `比べ終わりました（今の形と違った所 ${diff}）${tail}。「開き方の比べの結果をコピー」を押してください`;
+  }
+
+  /**
+   * 確かめ用：「まとめて比べる」。吸着の索引の比べ → 描き方の比べ → ふだんの開き方で比べる を続けて行う。
+   * どれかで止めたら（中止・裏へ回る・失敗）、そこまでの結果を残して先へは進まない
+   */
+  private async runAllChecks(say: (text: string) => void): Promise<void> {
+    const t0 = performance.now();
+    this.allStopped = false;
+    const parts: string[] = [];
+    const finish = (note: string): void => {
+      this.allText = [`■ まとめて比べる（吸着の索引 → 描き方 → ふだんの開き方）${note}・全体 ${Math.round((performance.now() - t0) / 1000)} 秒`, ...parts, this.checkHeader()].join('\n\n');
+    };
+    // 1. 吸着の索引の比べ
+    let scene = this.scene;
+    if (!scene) { say('先に図面を開いてください'); return; }
+    {
+      const ctl = new K2Control();
+      this.k2Ctl = ctl;
+      say('まとめて比べています（1/3 吸着の索引）…（数分。終わるまで画面に触らずにお待ちください）');
+      const key = this.shownKey, sample = this.shownSample;
+      try {
+        const r = await runSnapCheck({
+          scene, fileBytes: this.info?.fileBytes ?? this.shownSize,
+          readFile: async () => (sample ? fetchSample() : key ? loadRecent(key) : null),
+        }, ctl, (text) => say(`まとめて比べています（1/3 吸着の索引）：${text}`));
+        parts.push(snapReportText(r, lastLaunchEndedInCheck()));
+        if (r.stopped || r.error) { finish('（1/3 で止まりました）'); say(`止めました：${r.stopped ?? r.error}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`); return; }
+      } finally {
+        this.k2Ctl = null;
+      }
+    }
+    // 2. 描き方の比べ
+    scene = this.scene;
+    if (!scene || this.allStopped) { finish('（1/3 で止まりました）'); say('止めました（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）'); return; }
+    {
+      const ctl = new K2Control();
+      this.k2Ctl = ctl;
+      const { style, dist } = this.renderer.styleFor(scene);
+      try {
+        const r = await runDrawCheck({
+          scene, style, dist,
+          palette: buildPalette(scene.colors, scene.colorGroup, this.hiddenGroups, this.display),
+          layers: this.layers.mask(),
+          background: BACKGROUND_RGB[this.display.background],
+          width: Math.round(this.cssW * this.dpr), height: Math.round(this.cssH * this.dpr), dpr: this.dpr,
+          fileBytes: this.info?.fileBytes ?? this.shownSize,
+        }, ctl, (text) => say(`まとめて比べています（2/3 描き方）：${text}`));
+        parts.push(drawReportText(r, lastLaunchEndedInCheck()));
+        if (r.stopped || r.error) { finish('（2/3 で止まりました）'); say(`止めました：${r.stopped ?? r.error}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`); return; }
+      } finally {
+        this.k2Ctl = null;
+      }
+    }
+    if (this.allStopped) { finish('（2/3 で止まりました）'); say('止めました（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）'); return; }
+    // 3. ふだんの開き方で比べる
+    const lr = await this.runLoadCheck('one', (text) => say(`まとめて比べています（3/3 ふだんの開き方）：${text}`));
+    parts.push(loadReportText(lr, lastLaunchEndedInCheck()));
+    this.lcText = [parts[parts.length - 1], this.checkHeader()].join('\n');
+    finish(lr.stopped || lr.error ? '（3/3 で止まりました）' : '');
+    const sum = this.loadSummary(lr).replace('「開き方の比べの結果をコピー」', '「まとめて比べた結果をコピー」');
+    say(`まとめて比べ終わりました。${sum}`);
   }
 
   /** 確かめ用のコピーに添える、版と端末の情報（図面の名前は入れない） */

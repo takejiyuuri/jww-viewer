@@ -89,7 +89,18 @@ export const STAGE_NAMES: Record<string, string> = {
   'dc-ok': '描き方の比べ 終わり',
   'dc-stop': '描き方の比べ 中断（a=1:中止 2:裏へ 3:別の図面 4:GPU を取り上げられた 5:失敗、b=区切りの番号）',
   'dc-free': '描き方の比べ 後片付け（a=1：描画面を閉じた）',
+  lc: 'ふだんの開き方で比べる 始め（a=この起動で何回目、b=ファイル MB）。このあとの「開く」〜「開き終わり」は検査が開き直したもの',
+  'lc-step': 'ふだんの開き方で比べる 途中（a=何回目の開き直し、b=1:本命 0:今の形）',
+  'lc-ok': 'ふだんの開き方で比べる 終わり',
+  'lc-stop': 'ふだんの開き方で比べる 中断（a=1:中止 2:裏へ 3:別の図面 5:失敗、b=何回目の開き直し）',
+  'lc-free': 'ふだんの開き方で比べる 後片付け（a=1：今の形に戻っている）',
 };
+
+/** 段階を記録するたびに呼ぶ（確かめ用の「ふだんの開き方で比べる」が段階ごとの時間を取るためだけ。記録の中身は変えない） */
+let listener: ((s: string, a?: number, b?: number) => void) | null = null;
+export function setStageListener(f: ((s: string, a?: number, b?: number) => void) | null): void {
+  listener = f;
+}
 
 let entries: StageEntry[] | null = null;
 /** 前回の起動は K の検査の途中で終わったか（起動したときに決める） */
@@ -122,6 +133,9 @@ function load(): StageEntry[] {
 
 /** 段階を 1 件記録する。記録できなくても、図面を開くことには影響させない */
 export function stage(s: string, a?: number, b?: number): void {
+  if (listener) {
+    try { listener(s, a, b); } catch { /* 検査の側で失敗しても記録は続ける */ }
+  }
   try {
     const list = load();
     const e: StageEntry = { n: ++seq, l: launchNo, t: Date.now(), s };
@@ -154,7 +168,15 @@ export function stageLaunch(interrupted: boolean): void {
   let q = list.length - 1;
   while (q >= 0 && ['hidden', 'visible', 'pagehide', 'gl-lost', 'gl-restored'].includes(list[q].s)) q--;
   const last = q >= 0 ? list[q] : undefined;
-  endedInCheck = !!last && ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'a3', 'a3-step', 'a3-ok', 'a3-stop', 'sc', 'sc-step', 'sc-ok', 'sc-stop', 'dc', 'dc-step', 'dc-ok', 'dc-stop'].includes(last.s);
+  // ふだんの開き方で比べる検査は、途中で図面をふだんの道筋で開き直すので、最後の記録は「開く」などになる。
+  // この起動の記録で、比べる検査の始め・途中のあとに終わり・中断・後片付けがなければ、検査の途中で終わった
+  let lcOpen = false;
+  for (let k = list.length - 1; k >= 0 && list[k].l === launchNo; k--) {
+    const s = list[k].s;
+    if (s === 'lc-ok' || s === 'lc-stop' || s === 'lc-free') break;
+    if (s === 'lc' || s === 'lc-step') { lcOpen = true; break; }
+  }
+  endedInCheck = lcOpen || !!last && ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'a3', 'a3-step', 'a3-ok', 'a3-stop', 'sc', 'sc-step', 'sc-ok', 'sc-stop', 'dc', 'dc-step', 'dc-ok', 'dc-stop'].includes(last.s);
   launchNo++;
   stage('launch', interrupted ? 1 : 0);
   if (endedInCheck) stage('launch-k2');

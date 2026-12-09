@@ -3,10 +3,11 @@
  * いま開いている図面で今の描き方と比べる。ふだんの描画・計測・吸着・拡大鏡には触らない。
  * - ふだんとは別の描画面（別の WebGL）を作って調べ、終わったら全部消して描画面も閉じる
  * - 使い分け：A3 を基本にし、A3 が効かず（描く割合 70% 以上）画面が図面の 1/16 より狭ければ詰めた写しを使う（100 万本まで）。
- *   写しは、まず GPU の中で写す形、ひと続きが多すぎれば本体側で詰める形で作る
+ *   写しは、まず GPU の中で写す形。ひと続きが写す本数の 0.5% を超えたら（暫定の目安。正式な決まりではない）図面の配列から直接詰める形
+ *   （円の線分を持たない形の図面では本体側で詰める形）。使い分けで作り直した所は、ひと続き 8,192 で切り替える形でも作り直して時間を比べる
  * - 比べるもの：9 つの操作で、今・A3・詰めた写し・使い分けの 1 こまの時間（平均・95%・最大）、作り直しの回数と時間、
  *   今と違う画素（4 こまに 1 回）、拡大鏡の画素、追加のメモリ（数えた量）
- * - 全体表示の作り置き：1 回目（描く＋写す）と 2 回目から（置くだけ）の時間、今と違う画素、
+ * - 全体表示の作り置き：同じ表示に戻ったとき（1 回目＝描く＋写す、2 回目から＝置くだけ）と、全体表示のまま動かしたとき（使えないのが正しい）を分ける。今と違う画素、
  *   表示の状態（位置・倍率・レイヤ・線色・画面の大きさ・背景）が 1 つでも変わったら使わないこと、手放したら使わないこと、絵のメモリ
  * - 吸着の索引（詰めた写しが見える線分を選ぶのに使う）は、検査の中だけで作って最後に捨てる。ふだんの吸着の索引とは別のもの
  * - 少しずつ区切って進め、そのたびに「中止」「アプリが裏へ」「別の図面を開いた」「GPU を取り上げられた」を調べ、どの止まり方でも後片付けをする
@@ -43,6 +44,8 @@ export interface DrawMethod {
   rebuild: Frames;
   /** 本体側で詰める形で作り直した回数 */
   packed: number;
+  /** 図面の配列から直接詰める形で作り直した回数（ひと続きが写す本数の 0.5% を超えたとき。暫定の目安） */
+  direct: number;
   /** 今と違う画素（比べたこまの合計）と、比べたこま */
   diff: number;
   compared: number;
@@ -73,6 +76,8 @@ export interface FullViewResult {
   peakKeepOld: number;
   /** 古い絵を先に手放してから作るときの、いちばん多い量 */
   peakFreeFirst: number;
+  /** 全体表示のまま動かしたとき：作り置きを使えた回数（同じ表示の状態でないので 0 のはず）と 1 こまの時間（今の描き方） */
+  pan: { frames: number; used: number; ms: Frames };
 }
 
 export interface DrawReport {
@@ -84,7 +89,9 @@ export interface DrawReport {
   segments: number;
   a3: { buildMs: number; cpuKB: number };
   index: { buildMs: number; mb: number };
-  copy: { gpuMB: number; capacity: number; cpuKB: number; maxRuns: number };
+  copy: { gpuMB: number; capacity: number; cpuKB: number; maxRuns: number; peakMB: number };
+  /** 使い分けで作り直した所を、切り替えの目安 2 通りで作り直したときの時間（ms）：本数の 0.5%（暫定）と、ひと続き 8,192 */
+  switchRule: { views: number; ratio: { sum: number; max: number; direct: number }; runs8192: { sum: number; max: number; packed: number } } | null;
   gestures: DrawGesture[];
   magnifier: { diff: number; compared: number };
   full: FullViewResult | null;
@@ -131,7 +138,7 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
   const FR = Math.max(4, input.frames ?? 16);
   const rep: DrawReport = {
     run, width: W, height: H, segments: scene.lineColor.length, a3: { buildMs: 0, cpuKB: 0 }, index: { buildMs: 0, mb: 0 },
-    copy: { gpuMB: 0, capacity: 0, cpuKB: 0, maxRuns: 0 }, gestures: [], magnifier: { diff: 0, compared: 0 }, full: null,
+    copy: { gpuMB: 0, capacity: 0, cpuKB: 0, maxRuns: 0, peakMB: 0 }, switchRule: null, gestures: [], magnifier: { diff: 0, compared: 0 }, full: null,
     glMade: 0, glFreed: 0, released: false, liveAfter: 0, totalMs: 0,
   };
   if (input.fileBytes >= K2_MAX_FILE_BYTES) {
@@ -193,6 +200,11 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     comp = new CompactDraw(g, scene, index);
     const C = comp, cullR = cull;
     const n = scene.lineColor.length;
+    // 直接詰める形が使う図面の配列（円の線分を持たない形の図面では持っていないので、本体側で詰める形になる）
+    const arr = scene.linePos.length / 4 === n
+      ? { pos: scene.linePos, color: scene.lineColor, layer: scene.lineLayer, style: input.style, dist: input.dist } : null;
+    // 使い分けで作り直した所（あとで切り替えの目安 2 通りで作り直して比べる）
+    const rebuiltAt: [number, number, number, number, number][] = [];
     const point = (s: number): void => {
       g.bindBuffer(g.ARRAY_BUFFER, src[0]); g.vertexAttribPointer(1, 4, g.FLOAT, false, 0, s * 16);
       g.bindBuffer(g.ARRAY_BUFFER, src[1]); g.vertexAttribIPointer(2, 1, g.UNSIGNED_SHORT, 0, s * 2);
@@ -227,7 +239,7 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     const sum = (x: Uint32Array): number => x.reduce((s, v, k) => s + (k & 1 ? v : 0), 0);
     const bb = scene.bounds;
     const bw = Math.max(bb.maxX - bb.minX, 1e-6), bh = Math.max(bb.maxY - bb.minY, 1e-6);
-    type Use = { drawn: number; how: string; rebuilt: boolean; packed: boolean; ms: number };
+    type Use = { drawn: number; how: string; rebuilt: boolean; packed: boolean; direct?: boolean; ms: number };
     const useA3 = (v: View, ws = 1, w = W, h = H): Use => {
       const [x0, y0, x1, y1] = rectOf(v, 0, ws, w, h);
       runsSel = cullR.query(x0, y0, x1, y1); useCopy = false; R.lineHook = hook;
@@ -237,19 +249,19 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     let copyFail = 0;
     const useOnlyCopy = (v: View): Use => {
       const [x0, y0, x1, y1] = rectOf(v, 0);
-      let rebuilt = false, packed = false, ms = 0;
+      let rebuilt = false, packed = false, direct = false, ms = 0;
       if (!C.covers(x0, y0, x1, y1, v.zoom)) {
         if (copyFail && v.zoom <= copyFail) return useA3(v);
         const [p0, q0, p1, q1] = rectOf(v, 1);
         rebuilt = true;
-        const ok = C.build(p0, q0, p1, q1, v.zoom, src);
-        ms = C.lastMs; packed = C.lastHow === '詰める';
+        const ok = C.buildAuto(p0, q0, p1, q1, v.zoom, src, arr);
+        ms = C.lastMs; packed = C.lastHow === '詰める'; direct = C.lastHow === '直接';
         rep.copy.maxRuns = Math.max(rep.copy.maxRuns, C.runCount);
         if (!ok) { copyFail = v.zoom; const u = useA3(v); return { ...u, rebuilt, ms }; }
         copyFail = 0;
       }
       useCopy = true; runsSel = null; R.lineHook = hook;
-      return { drawn: C.count, how: '写し', rebuilt, packed, ms };
+      return { drawn: C.count, how: '写し', rebuilt, packed, direct, ms };
     };
     // 使い分け：写しが覆っていればそのまま。覆っていなければ A3。A3 が効かず画面が図面の 1/16 より狭ければ写しを作る
     let selFail = 0;
@@ -260,9 +272,10 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       if (q) { runsSel = q; useCopy = false; R.lineHook = hook; return { drawn: sum(q), how: 'A3', rebuilt: false, packed: false, ms: 0 }; }
       if ((x1 - x0) * (y1 - y0) * 16 < bw * bh && !(selFail && v.zoom <= selFail)) {
         const [p0, q0, p1, q1] = rectOf(v, 1, ws, w, h);
-        const ok = C.build(p0, q0, p1, q1, v.zoom, src);
+        const ok = C.buildAuto(p0, q0, p1, q1, v.zoom, src, arr);
         rep.copy.maxRuns = Math.max(rep.copy.maxRuns, C.runCount);
-        if (ok) { selFail = 0; useCopy = true; runsSel = null; R.lineHook = hook; return { drawn: C.count, how: '写し', rebuilt: true, packed: C.lastHow === '詰める', ms: C.lastMs }; }
+        if (rebuiltAt.length < 64) rebuiltAt.push([p0, q0, p1, q1, v.zoom]);
+        if (ok) { selFail = 0; useCopy = true; runsSel = null; R.lineHook = hook; return { drawn: C.count, how: '写し', rebuilt: true, packed: C.lastHow === '詰める', direct: C.lastHow === '直接', ms: C.lastMs }; }
         selFail = v.zoom;
       }
       none();
@@ -304,12 +317,12 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     const measure = async (label: string, views: View[], use: (v: View) => Use, reset: () => void, check: boolean): Promise<DrawMethod> => {
       reset();
       const tt: number[] = [], tr: number[] = [], how: Record<string, number> = {};
-      let rebuilt = 0, packed = 0, diff = 0, compared = 0, drawn = 0;
+      let rebuilt = 0, packed = 0, direct = 0, diff = 0, compared = 0, drawn = 0;
       for (let k = 0; k < views.length; k++) {
         const v = views[k];
         const t0 = performance.now(); const c = use(v); R.draw(v, dpr); sync(); tt.push(performance.now() - t0);
         drawn += c.drawn; how[c.how] = (how[c.how] ?? 0) + 1;
-        if (c.rebuilt) { rebuilt++; tr.push(c.ms); if (c.packed) packed++; }
+        if (c.rebuilt) { rebuilt++; tr.push(c.ms); if (c.packed) packed++; if (c.direct) direct++; }
         if (check && (k % 4 === 0 || k === views.length - 1)) {
           read(BB); none(); R.draw(v, dpr); read(AA); diff += differ(AA, BB); compared++;
           use(v);
@@ -317,7 +330,7 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
         if (k % 4 === 3) await tick(`${label}（${k + 1}/${views.length}）`);
       }
       none();
-      return { frames: stats(tt), rebuilt, rebuild: stats(tr), packed, diff, compared, how, share: r1((drawn / views.length / Math.max(1, n)) * 100) };
+      return { frames: stats(tt), rebuilt, rebuild: stats(tr), packed, direct, diff, compared, how, share: r1((drawn / views.length / Math.max(1, n)) * 100) };
     };
     for (const [label, views] of gestures) {
       await tick(`${label}：今の描き方`);
@@ -331,6 +344,23 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       rep.gestures.push({ label, now, a3, copy, select });
     }
     rep.copy.gpuMB = r1(C.gpuBytes / 1048576); rep.copy.capacity = C.capacity; rep.copy.cpuKB = Math.round(C.cpuBytes / 1024);
+    // 切り替えの目安の比べ：使い分けで作り直した所を、本数の 0.5%（暫定）と、ひと続き 8,192 の 2 通りで作り直して時間を測る
+    if (rebuiltAt.length) {
+      await tick('切り替えの目安を比べています');
+      const sr = { views: rebuiltAt.length, ratio: { sum: 0, max: 0, direct: 0 }, runs8192: { sum: 0, max: 0, packed: 0 } };
+      for (let k = 0; k < rebuiltAt.length; k++) {
+        const [p0, q0, p1, q1, zm] = rebuiltAt[k];
+        C.reset(); C.buildAuto(p0, q0, p1, q1, zm, src, arr); sync();
+        sr.ratio.sum += C.lastMs; sr.ratio.max = Math.max(sr.ratio.max, C.lastMs); if (C.lastHow === '直接') sr.ratio.direct++;
+        C.reset(); C.build(p0, q0, p1, q1, zm, src); sync();
+        sr.runs8192.sum += C.lastMs; sr.runs8192.max = Math.max(sr.runs8192.max, C.lastMs); if (C.lastHow === '詰める') sr.runs8192.packed++;
+        if (k % 4 === 3) await tick(`切り替えの目安を比べています（${k + 1}/${rebuiltAt.length}）`);
+      }
+      sr.ratio.sum = r1(sr.ratio.sum); sr.ratio.max = r1(sr.ratio.max); sr.runs8192.sum = r1(sr.runs8192.sum); sr.runs8192.max = r1(sr.runs8192.max);
+      rep.switchRule = sr;
+      C.reset();
+    }
+    rep.copy.peakMB = r1(C.peakBytes / 1048576);
     // 拡大鏡（線を太く描く小さな枠）：4 か所で、使い分けで描いても今と同じ画素か
     await tick('拡大鏡で比べています');
     const size = Math.min(W, H) >> 1;
@@ -361,9 +391,23 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     read(BB);
     const full: FullViewResult = {
       nowMs: r1(nowMs), firstMs: r1(firstMs), againMs: stats(again), diff: differ(AA, BB), blitError: F.blitError, changes: [],
-      releasedRefused: false, bytes: F.bytes, peakKeepOld: F.bytes * 2, peakFreeFirst: F.bytes,
+      releasedRefused: false, bytes: F.bytes, peakKeepOld: F.bytes * 2, peakFreeFirst: F.bytes, pan: { frames: 0, used: 0, ms: stats([]) },
     };
     rep.full = full;
+    // 全体表示のまま動かしたとき：表示の位置が変わるので作り置きは使えない（使えたら要確認）。そのときの 1 こまの時間（今の描き方）
+    {
+      await tick('作り置き：全体表示のまま動かす');
+      const pt: number[] = [];
+      for (let k = 1; k <= 8; k++) {
+        const v: View = { cx: v0.cx + (W * 0.02 * k) / fit, cy: v0.cy, zoom: fit };
+        const s: FullViewState = { ...st0, view: v };
+        const tp = performance.now();
+        if (F.show(s)) full.pan.used++;
+        else R.draw(v, dpr);
+        sync(); pt.push(performance.now() - tp);
+      }
+      full.pan.frames = pt.length; full.pan.ms = stats(pt);
+    }
     // 表示の状態を 1 つずつ変えて、古い絵を使わないこと、作り直した絵が今と同じ画素であることを確かめる
     const otherLayers = input.layers.slice(); { const k = otherLayers.findIndex((x) => x !== 0); if (k >= 0) otherLayers[k] = 0; else otherLayers[0] = 1; }
     const otherPalette = input.palette.slice(); for (let q = 4; q < Math.min(otherPalette.length, 4 * 64); q += 4) otherPalette[q] = 255 - otherPalette[q];
@@ -436,17 +480,25 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
   if (r.error) lines.push(`調べられませんでした：${r.error}`);
   lines.push(`前回の起動は確かめ用の検査の途中で終わった：${lastEndedInCheck ? 'はい' : 'いいえ'}`);
   lines.push(`画面 ${r.width}×${r.height}・線分 ${r.segments}`);
-  lines.push(`追加のメモリ（数えた量。端末の実測ではない）：A3 の箱 ${r.a3.cpuKB} KB（準備 ${r.a3.buildMs} ms）・見える線分を選ぶ索引 ${r.index.mb} MB（作る ${r.index.buildMs} ms。検査の中だけで作った）・詰めた写し GPU ${r.copy.gpuMB} MB（置き場 ${r.copy.capacity} 本）・本体側 ${r.copy.cpuKB} KB・ひと続きの最大 ${r.copy.maxRuns}`);
-  lines.push('操作ごと（1 こまの時間 ms：平均／95%／最大）。写しと使い分けは、作り直し回数・作り直し 1 回の時間（平均／95%／最大）・本体側で詰めた回数・使った描き方。違う画素は今との比べ（比べたこま）');
+  lines.push(`追加のメモリ（数えた量。端末の実測ではない）：A3 の箱 ${r.a3.cpuKB} KB（準備 ${r.a3.buildMs} ms）・見える線分を選ぶ索引 ${r.index.mb} MB（作る ${r.index.buildMs} ms。検査の中だけで作った）・詰めた写し GPU ${r.copy.gpuMB} MB（置き場 ${r.copy.capacity} 本）・本体側 ${r.copy.cpuKB} KB・作り直しの間の最大 ${r.copy.peakMB} MB・ひと続きの最大 ${r.copy.maxRuns}`);
+  lines.push('操作ごと（1 こまの時間 ms：平均／95%／最大）。写しと使い分けは、作り直し回数・作り直し 1 回の時間（平均／95%／最大）・本体側で詰めた回数・図面の配列から直接詰めた回数・使った描き方。違う画素は今との比べ（比べたこま）');
+  lines.push('写しの作り直しの形の切り替え：ひと続きが写す本数の 0.5% を超えたら直接詰める（暫定の目安。正式な決まりではない）');
   for (const g of r.gestures) {
     lines.push(`- ${g.label}：今 ${fr(g.now.frames)} ／ A3 ${fr(g.a3.frames)}（違う画素 ${g.a3.diff}・${g.a3.compared}）`);
-    lines.push(`  写し ${fr(g.copy.frames)}・作り直し ${g.copy.rebuilt} 回 ${fr(g.copy.rebuild)}・詰めた ${g.copy.packed}・${howText(g.copy.how)}（違う画素 ${g.copy.diff}・${g.copy.compared}）`);
-    lines.push(`  使い分け ${fr(g.select.frames)}・作り直し ${g.select.rebuilt} 回 ${fr(g.select.rebuild)}・詰めた ${g.select.packed}・${howText(g.select.how)}（違う画素 ${g.select.diff}・${g.select.compared}）`);
+    lines.push(`  写し ${fr(g.copy.frames)}・作り直し ${g.copy.rebuilt} 回 ${fr(g.copy.rebuild)}・詰めた ${g.copy.packed}・直接 ${g.copy.direct}・${howText(g.copy.how)}（違う画素 ${g.copy.diff}・${g.copy.compared}）`);
+    lines.push(`  使い分け ${fr(g.select.frames)}・作り直し ${g.select.rebuilt} 回 ${fr(g.select.rebuild)}・詰めた ${g.select.packed}・直接 ${g.select.direct}・${howText(g.select.how)}（違う画素 ${g.select.diff}・${g.select.compared}）`);
   }
   lines.push(`拡大鏡（使い分け）：今と違う画素 ${r.magnifier.diff}（${r.magnifier.compared} か所）`);
+  const sw = r.switchRule;
+  if (sw) {
+    lines.push(`切り替えの目安の比べ（使い分けで作り直した ${sw.views} か所を作り直した合計／いちばん長い 1 回 ms）：本数の 0.5% ${sw.ratio.sum}／${sw.ratio.max}（直接 ${sw.ratio.direct}）・ひと続き 8,192 ${sw.runs8192.sum}／${sw.runs8192.max}（本体側で詰めた ${sw.runs8192.packed}）`);
+  } else {
+    lines.push('切り替えの目安の比べ：使い分けで写しを作り直した所がなかった（詰めた写しは選ばれなかった）');
+  }
   const f = r.full;
   if (f) {
-    lines.push(`全体表示の作り置き：今 ${f.nowMs} ms ／ 1 回目（描く＋写す）${f.firstMs} ms ／ 2 回目から ${fr(f.againMs)} ms・今と違う画素 ${f.diff}・写したときのエラー ${f.blitError}`);
+    lines.push(`全体表示の作り置き（同じ表示に戻ったとき）：今 ${f.nowMs} ms ／ 1 回目（描く＋写す）${f.firstMs} ms ／ 2 回目から ${fr(f.againMs)} ms・今と違う画素 ${f.diff}・写したときのエラー ${f.blitError}`);
+    lines.push(`全体表示の作り置き（全体表示のまま動かしたとき）：作り置きを使えた ${f.pan.used}／${f.pan.frames} こま（同じ表示でないので使わないのが正しい）・1 こま ${fr(f.pan.ms)} ms（今の描き方と同じ）`);
     lines.push(`  絵 ${r1(f.bytes / 1048576)} MB（数えた量）・古い絵を残して作り直すと最大 ${r1(f.peakKeepOld / 1048576)} MB・先に手放せば ${r1(f.peakFreeFirst / 1048576)} MB`);
     for (const c of f.changes) lines.push(`  - ${c.label}：古い絵を${c.refused ? '使わなかった' : '使った（要確認）'}（${c.reason}）・作り直した絵の今と違う画素 ${c.diff}`);
     lines.push(`  - 手放したあと：${f.releasedRefused ? '使わなかった' : '使った（要確認）'}`);

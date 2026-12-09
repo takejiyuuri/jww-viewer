@@ -38,17 +38,49 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   freeMinBytes: 256 * 1024,
 };
 
+/**
+ * 確かめ用画面の比べる検査だけが使う、その場かぎりの切り替え（端末には残さない）。
+ * アプリを閉じれば消え、検査の終わり・中止・失敗では必ず null に戻す。
+ */
+let checkOverride: Partial<Pick<Stage5, 'lazyCurves' | 'snapLevels' | 'snapCurves'>> | null = null;
+
+/** 比べる検査の間だけ切り替えを上書きする（null で元へ） */
+export function setStage5CheckOverride(o: Partial<Pick<Stage5, 'lazyCurves' | 'snapLevels' | 'snapCurves'>> | null): void {
+  checkOverride = o ? { ...o } : null;
+}
+
+/** いま比べる検査の上書きが入っているか */
+export function stage5CheckOverride(): Readonly<Partial<Stage5>> | null {
+  return checkOverride;
+}
+
+/** 開発用の記録そのもの（比べる検査の前後で変わっていないかを確かめるためだけ） */
+export function stage5DevRaw(): string | null {
+  try {
+    return localStorage.getItem(DEV_KEY);
+  } catch {
+    return null;
+  }
+}
+
 /** いまの切り替え（開発用の記録が無ければ既定のまま） */
 export function stage5(): Stage5 {
   const s: Stage5 = { ...STAGE5_DEFAULT };
+  readDev(s);
+  if (checkOverride) {
+    for (const k of ['lazyCurves', 'snapLevels', 'snapCurves'] as const) if (typeof checkOverride[k] === 'boolean') s[k] = checkOverride[k] as boolean;
+  }
+  return s;
+}
+
+function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
-    if (!v || typeof v !== 'object') return s;
+    if (!v || typeof v !== 'object') return;
     for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {
     // 読めなければ既定のまま
   }
-  return s;
 }

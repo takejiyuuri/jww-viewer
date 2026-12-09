@@ -8,7 +8,7 @@
 // 描く順番・シェーダ・線の太さ・色・破線は今と同じ（描かない線分を減らすだけ／同じ絵を置くだけ）
 import type { Scene } from '../render/builder.ts';
 import { segsOf } from '../render/segs.ts';
-import { joinTangentsRange, type Renderer, type View } from '../render/renderer.ts';
+import { JOIN_MAX_TURN, NOT_JOINED, joinAt, joinTangentsRange, type Renderer, type View } from '../render/renderer.ts';
 
 /** 詰めた写しが使う索引（第3段階の何段かの升目の索引の markRect） */
 export interface MarkIndex {
@@ -18,6 +18,13 @@ export interface MarkIndex {
 export class CompactDraw {
   /** GPU の中で写すときの、ひと続きの数の上限（これを超えたら本体側で詰める形にする） */
   static MAX_RUNS = 8192;
+  /**
+   * 使い分け（D-129 の試作）の目安。**どちらも暫定値**。
+   * ひと続きの数が SWITCH_RUNS を超える、または「写す本数」の SWITCH_RATIO 倍を超えるなら、図面の配列から直接詰める。
+   * PC の測定（10 図面・359 表示）では、本数の 0.5% で切り替えるのがいちばん無駄が少なかった（8,192 で切り替えると最大 51ms 余計）
+   */
+  static SWITCH_RUNS = Infinity;
+  static SWITCH_RATIO = 0.005;
   private readonly gl: WebGL2RenderingContext;
   private readonly g: ReturnType<typeof segsOf>;
   readonly n: number;
@@ -36,11 +43,18 @@ export class CompactDraw {
   gpuBytes = 0;
   /** 直近に作り直したときのひと続きの数 */
   runCount = 0;
+  /** 直近の写す形で、ひと続きが多すぎて作らなかったか */
+  tooManyRuns = false;
   /** 直近の作り直しの形と時間（ms） */
-  lastHow: '写す' | '詰める' | '' = '';
+  lastHow: '写す' | '詰める' | '直接' | '' = '';
   lastMs = 0;
   /** 本体側で詰める形の一時の置き場（使ったときだけ作る。バイト） */
   tempBytes = 0;
+  /**
+   * 作り直しの間にいちばん多く持った量（数えた量。端末の実測ではない）：GPU の置き場を取り直すときは古い置き場と新しい置き場の両方、
+   * それに本体側の印の表と一時の置き場を足したもの
+   */
+  peakBytes = 0;
   private stage: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; join: Int16Array; style: Uint8Array; dist: Float32Array } | null = null;
   private win: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array; join: Int16Array } | null = null;
 
@@ -101,6 +115,26 @@ export class CompactDraw {
     return ok;
   }
 
+  /**
+   * 使い分け（D-129 の独立試作。ふだんの描画には入れない）：
+   * ひと続きが SWITCH_RUNS 以下なら GPU の中で写す。多ければ、図面の配列（arr）があれば直接詰める、
+   * 円の線分を持たない形（第2段階）で配列がなければ、本体側で詰める形（prepare）。印は 1 回だけ付ける
+   */
+  buildAuto(x0: number, y0: number, x1: number, y1: number, zoom: number, src: WebGLBuffer[],
+    arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array } | null,
+    limit = CompactDraw.SWITCH_RUNS, ratio = CompactDraw.SWITCH_RATIO): boolean {
+    const t = performance.now();
+    let ok = this.prepareCopy(x0, y0, x1, y1, zoom, src, limit, ratio);
+    this.lastHow = '写す';
+    if (!ok && this.tooManyRuns) {
+      if (arr) { ok = this.prepareDirect(x0, y0, x1, y1, zoom, arr, true); this.lastHow = '直接'; }
+      else { ok = this.prepare(x0, y0, x1, y1, zoom); this.lastHow = '詰める'; }
+    }
+    this.lastMs = performance.now() - t;
+    this.peakBytes = Math.max(this.peakBytes, this.gpuBytes + this.cpuBytes);
+    return ok;
+  }
+
   /** 印を付けて、ひと続き [始まり, 終わり) に直す。gap 本以下のすき間はつなぐ */
   private runsOf(x0: number, y0: number, x1: number, y1: number, gap: number): { runs: number[]; total: number } {
     const bits = this.bits, n = this.n;
@@ -131,18 +165,20 @@ export class CompactDraw {
     const gl = this.gl;
     const sizes = [16, 2, 1, 4, 1, 4];
     const want = Math.min(this.cap, Math.max(total, Math.ceil(this.capacity * 1.5), 1024));
+    this.peakBytes = Math.max(this.peakBytes, this.gpuBytes + want * 28 + this.cpuBytes);
     this.bufs.forEach((b, k) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, want * sizes[k], gl.DYNAMIC_DRAW); });
     this.capacity = want;
     this.gpuBytes = want * 28;
   }
 
   /** GPU の中で写す形。ひと続きが MAX_RUNS を超えたら作らずに false */
-  prepareCopy(x0: number, y0: number, x1: number, y1: number, zoom: number, src: WebGLBuffer[]): boolean {
+  prepareCopy(x0: number, y0: number, x1: number, y1: number, zoom: number, src: WebGLBuffer[], maxRuns = CompactDraw.MAX_RUNS, maxRatio = Infinity): boolean {
     const gl = this.gl;
     let { runs, total } = this.runsOf(x0, y0, x1, y1, 64);
     if (total > this.cap) ({ runs, total } = this.runsOf(x0, y0, x1, y1, 16));
     this.runCount = runs.length / 2;
-    if (total > this.cap || this.runCount > CompactDraw.MAX_RUNS) { this.reset(); return false; }
+    this.tooManyRuns = this.runCount > maxRuns || this.runCount > maxRatio * total;
+    if (total > this.cap || this.tooManyRuns) { this.reset(); return false; }
     this.ensure(total);
     const sizes = [16, 2, 1, 4, 1, 4];
     for (let k = 0; k < 6; k++) {
@@ -203,6 +239,61 @@ export class CompactDraw {
         used += c; from = to;
         if (used === STAGE) flush();
       }
+    }
+    flush();
+    this.count = total;
+    this.rect = [x0, y0, x1, y1];
+    this.zoom = zoom;
+    return true;
+  }
+
+  /**
+   * 本体側で詰める形の速い版（D-127 ③の試作）：円の線分を持っている形の図面だけ。
+   * 印の付いた線分を 1 本ずつ、図面の配列から直接詰める（ひと続きごとの小分けの配列を作らない）。
+   * つながりは今と同じ joinAt で、その線分の前後だけを見て作る。印が cap 本を超えたら作らずに false
+   */
+  prepareDirect(x0: number, y0: number, x1: number, y1: number, zoom: number,
+    arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array }, marked = false): boolean {
+    const gl = this.gl, n = this.n, bits = this.bits;
+    if (!marked) { bits.fill(0); this.index.markRect(x0, y0, x1, y1, bits); }
+    let total = 0;
+    for (let w = 0; w < bits.length; w++) { let v = bits[w]; while (v) { v &= v - 1; total++; } }
+    this.runCount = 0;
+    if (total > this.cap) { this.reset(); return false; }
+    this.ensure(total);
+    const STAGE = 1 << 15;
+    if (!this.stage) {
+      this.stage = { pos: new Float32Array(STAGE * 4), color: new Uint16Array(STAGE), layer: new Uint8Array(STAGE), join: new Int16Array(STAGE * 2), style: new Uint8Array(STAGE), dist: new Float32Array(STAGE) };
+      this.tempBytes = Object.values(this.stage).reduce((a, x) => a + x.byteLength, 0);
+    }
+    const st = this.stage;
+    const { pos, color, layer, style, dist } = arr;
+    const minCos = Math.cos(JOIN_MAX_TURN);
+    let at = 0, used = 0, prevI = -2, prevJoin = NOT_JOINED;
+    const flush = (): void => {
+      if (used === 0) return;
+      const put = (k: number, data: ArrayBufferView, bytes: number): void => { gl.bindBuffer(gl.ARRAY_BUFFER, this.bufs[k]); gl.bufferSubData(gl.ARRAY_BUFFER, at * bytes, data); };
+      put(0, st.pos.subarray(0, used * 4), 16); put(1, st.color.subarray(0, used), 2); put(2, st.layer.subarray(0, used), 1);
+      put(3, st.join.subarray(0, used * 2), 4); put(4, st.style.subarray(0, used), 1); put(5, st.dist.subarray(0, used), 4);
+      at += used; used = 0;
+    };
+    const one = (i: number): void => {
+      const o = used * 4, p = i * 4;
+      st.pos[o] = pos[p]; st.pos[o + 1] = pos[p + 1]; st.pos[o + 2] = pos[p + 2]; st.pos[o + 3] = pos[p + 3];
+      st.color[used] = color[i]; st.layer[used] = layer[i]; st.style[used] = style[i]; st.dist[used] = dist[i];
+      // 始点の側＝i-1 と i のつながり（直前に詰めた線分が i-1 なら、その終点の側の値と同じ）
+      st.join[used * 2] = i === 0 ? NOT_JOINED : prevI === i - 1 ? prevJoin : joinAt(pos, color, layer, i, minCos);
+      const e = i + 1 < n ? joinAt(pos, color, layer, i + 1, minCos) : NOT_JOINED;
+      st.join[used * 2 + 1] = e;
+      prevI = i; prevJoin = e;
+      if (++used === STAGE) flush();
+    };
+    for (let w = 0; w < bits.length; w++) {
+      let v = bits[w];
+      if (v === 0) continue;
+      const base = w * 32;
+      if (v === 0xffffffff) { const end = Math.min(n, base + 32); for (let i = base; i < end; i++) one(i); continue; }
+      while (v) { const low = v & -v; one(base + 31 - Math.clz32(low)); v ^= low; }
     }
     flush();
     this.count = total;
