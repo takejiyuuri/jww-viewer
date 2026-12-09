@@ -225,8 +225,17 @@
 <div id="hint" class="hint hidden" role="status"></div>
 
 <div id="loading" class="overlay-panel hidden">
-  <div class="spinner"></div>
-  <div id="loading-text">読み込み中…</div>
+  <div class="loading-card">
+    <div class="mh-wave" aria-hidden="true">
+      <span class="mh-ch" style="--i:0;--c:#E05A54"><span class="mh-k">ミ</span><span class="mh-c">ミ</span></span>
+      <span class="mh-ch" style="--i:1;--c:#E3A13A"><span class="mh-k">テ</span><span class="mh-c">テ</span></span>
+      <span class="mh-ch" style="--i:2;--c:#78AC67"><span class="mh-k">ハ</span><span class="mh-c">ハ</span></span>
+      <span class="mh-ch" style="--i:3;--c:#359FA6"><span class="mh-k">カ</span><span class="mh-c">カ</span></span>
+      <span class="mh-ch" style="--i:4;--c:#508DD4"><span class="mh-k">ー</span><span class="mh-c">ー</span></span>
+      <span class="mh-ch" style="--i:5;--c:#A47BC8"><span class="mh-k">ル</span><span class="mh-c">ル</span></span>
+    </div>
+    <div id="loading-text" role="status" aria-live="polite">ファイルを読み込み中…</div>
+  </div>
 </div>
 
 <div id="info-panel" class="overlay-panel sheet hidden">

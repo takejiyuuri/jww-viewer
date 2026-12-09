@@ -910,6 +910,83 @@ await setDev(null);
   check('S3 吸着の比べの途中で終わると、次の起動で「検査中に終わった」と記録し、開発用の設定は空のまま（次の起動はふだんどおり）', crash2.k2 && crash2.launchA === 0 && crash2.dev === null, { crash2 });
 }
 
+// ---------- 段階5-14：読み込み中の「ミテハカール」と案内文 ----------
+{
+  await page.goto(srv.url, { waitUntil: 'networkidle' });
+  await page.waitForTimeout(800);
+  const watch = () => page.evaluate(() => {
+    window.__lt = [];
+    const lt = document.getElementById('loading-text'), lo = document.getElementById('loading');
+    window.__ltObs?.disconnect();
+    window.__ltObs = new MutationObserver(() => window.__lt.push(lo.classList.contains('hidden') ? '(隠れた)' : lt.textContent));
+    window.__ltObs.observe(lo, { attributes: true, subtree: true, childList: true, characterData: true });
+  });
+  const seen = () => page.evaluate(() => window.__lt.filter((x, i, a) => x !== a[i - 1]));
+  await watch();
+  await page.setInputFiles('#file', fileB);
+  await opened('b-synth.jww');
+  await page.waitForFunction(() => document.getElementById('loading').classList.contains('hidden'), null, { timeout: 30000 });
+  const seq = await seen();
+  check('W1 案内文が「ファイルを読み込み中…」→「図面データを解析中…」→「計測機能を準備中…」→「図面を表示中…」の順に替わり、終わると消える。割合（%）は出さない',
+    JSON.stringify(seq) === JSON.stringify(['ファイルを読み込み中…', '図面データを解析中…', '計測機能を準備中…', '図面を表示中…', '(隠れた)']) && !seq.some((x) => /[%％]/.test(x)), { seq });
+  // 動きと色（読み込み中の幕を一時的に出して調べ、すぐ隠す）
+  const wave = await page.evaluate(() => {
+    const lo = document.getElementById('loading');
+    lo.classList.remove('hidden');
+    const chs = [...document.querySelectorAll('#loading .mh-ch')];
+    const r = {
+      text: chs.map((c) => c.querySelector('.mh-k').textContent).join(''),
+      tint: chs.map((c) => getComputedStyle(c.querySelector('.mh-c')).color),
+      black: chs.map((c) => getComputedStyle(c.querySelector('.mh-k')).color),
+      size: getComputedStyle(chs[0]).fontSize, weight: getComputedStyle(chs[0]).fontWeight,
+      jump: chs.map((c) => { const a = c.getAnimations()[0]; const t = a?.effect.getTiming(); return a && { name: a.animationName, dur: t.duration, delay: t.delay, it: t.iterations, state: a.playState, up: a.effect.getKeyframes().some((k) => /translateY\(-11px\)/.test(k.transform ?? '')) }; }),
+      tintAnim: chs.map((c) => { const a = c.querySelector('.mh-c').getAnimations()[0]; const t = a?.effect.getTiming(); return a && { name: a.animationName, dur: t.duration, delay: t.delay, top: a.effect.getKeyframes().some((k) => k.opacity === '1') }; }),
+      illust: document.querySelectorAll('#loading img, #loading svg, #loading .spinner').length,
+    };
+    lo.classList.add('hidden');
+    r.afterHide = chs.reduce((s, c) => s + c.getAnimations().length + c.querySelector('.mh-c').getAnimations().length, 0);
+    return r;
+  });
+  const want = ['rgb(224, 90, 84)', 'rgb(227, 161, 58)', 'rgb(120, 172, 103)', 'rgb(53, 159, 166)', 'rgb(80, 141, 212)', 'rgb(164, 123, 200)'];
+  check('W2 「ミテハカール」の 6 文字が、黒い字から順に（0.16 秒ずつずらして、2.1 秒ごとに繰り返し）11px 跳ね、跳ねている間だけ指定の色になる。27px・太字。イラストは使わない',
+    wave.text === 'ミテハカール' && JSON.stringify(wave.tint) === JSON.stringify(want) && wave.black.every((c) => c === 'rgb(17, 17, 17)') && wave.size === '27px' && Number(wave.weight) >= 700
+      && wave.jump.every((a, i) => a && a.name === 'mh-jump' && a.dur === 2100 && Math.abs(a.delay - i * 160) < 1 && a.it === Infinity && a.state === 'running' && a.up)
+      && wave.tintAnim.every((a, i) => a && a.name === 'mh-tint' && a.dur === 2100 && Math.abs(a.delay - i * 160) < 1 && a.top) && wave.illust === 0,
+    { wave });
+  check('W2 読み込みの幕を隠すと、動きも止まる（隠れたまま動き続けない）', wave.afterHide === 0, { afterHide: wave.afterHide });
+  // 縦向き・横向きで真ん中
+  const center = async () => page.evaluate(() => {
+    const lo = document.getElementById('loading');
+    lo.classList.remove('hidden');
+    const b = document.querySelector('#loading .loading-card').getBoundingClientRect();
+    lo.classList.add('hidden');
+    return { dx: Math.abs(b.left + b.width / 2 - innerWidth / 2), dy: Math.abs(b.top + b.height / 2 - innerHeight / 2), w: b.width, vw: innerWidth };
+  });
+  const vp = page.viewportSize();
+  const portrait = await center();
+  await page.setViewportSize({ width: vp.height, height: vp.width });
+  await page.waitForTimeout(300);
+  const landscape = await center();
+  await page.setViewportSize(vp);
+  await page.waitForTimeout(300);
+  check('W3 縦向き・横向きのどちらでも、画面の真ん中に出て、はみ出さない', [portrait, landscape].every((c) => c.dx <= 1 && c.dy <= 1 && c.w < c.vw), { portrait, landscape });
+  // 失敗したとき・途中でほかの図面に替えたとき
+  await watch();
+  await page.setInputFiles('#file', broken);
+  const failSaid = await hintHas(/読み込めませんでした/);
+  await page.waitForFunction(() => !window.__jww.active, null, { timeout: 30000 });
+  const failHidden = await page.evaluate(() => document.getElementById('loading').classList.contains('hidden'));
+  check('W4 開けなかったときは、読み込み中の表示が残らない（知らせは出る）', failSaid && failHidden, { failSaid, failHidden, seq: await seen() });
+  await watch();
+  await page.setInputFiles('#file', fileB);
+  await page.waitForFunction(() => /解析中|準備中|表示中/.test(document.getElementById('loading-text').textContent) && !document.getElementById('loading').classList.contains('hidden'), null, { timeout: 30000 });
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  await page.waitForTimeout(500);
+  const swap = await page.evaluate(() => ({ hidden: document.getElementById('loading').classList.contains('hidden'), title: document.getElementById('title').textContent, scene: !!window.__jww.scene }));
+  check('W4 読み込み中にほかの図面を開くと、前の読み込みは止まり、次の図面が出て、読み込み中の表示は残らない', swap.hidden && swap.title === 'a-ruishin.jww' && swap.scene, { swap, seq: await seen() });
+}
+
 // ---------- 最後：設定は消えていない ----------
 {
   const after = await page.evaluate(() => [localStorage.getItem('jww-viewer:display'), localStorage.getItem('jww-viewer:measure')]);

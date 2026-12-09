@@ -814,17 +814,79 @@ body[data-bg="light"] #ruishin-panel {
   color: var(--dim);
 }
 
-.spinner {
-  width: 30px;
-  height: 30px;
-  border: 3px solid rgba(255, 255, 255, 0.15);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+/*
+ * 読み込み中の「ミテハカール」（段階5-14 追加）。左から 1 文字ずつ軽く跳ね、跳ねている間だけ文字ごとの色になる。
+ * 動きは transform と opacity だけにする（画面の合成の側で動くので、図面の準備で忙しいあいだも止まりにくい）。
+ * 色は、黒い字の上に色の字を重ね、色の字の不透明度を変える（color そのものを動かすと、忙しいあいだに止まるため）。
+ * 読み込みが済む・失敗する・中止すると #loading ごと隠れ（display: none）、動きも止まる
+ */
+.loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 28px 16px;
+  border-radius: 18px;
+  background: #ffffff;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.mh-wave {
+  display: flex;
+  gap: 2px;
+  /* 跳ねる分（11px）の上のゆとり */
+  padding-top: 11px;
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mh-ch {
+  position: relative;
+  display: inline-block;
+  will-change: transform;
+  animation: mh-jump 2.1s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.16s);
+}
+
+.mh-k {
+  color: #111111;
+}
+
+.mh-c {
+  position: absolute;
+  inset: 0;
+  color: var(--c);
+  opacity: 0;
+  will-change: opacity;
+  animation: mh-tint 2.1s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 0.16s);
+}
+
+@keyframes mh-jump {
+  0%, 26%, 100% { transform: translateY(0); }
+  13% { transform: translateY(-11px); }
+}
+
+@keyframes mh-tint {
+  0%, 26%, 100% { opacity: 0; }
+  9%, 17% { opacity: 1; }
+}
+
+/* 動きを減らす設定の端末では跳ねず、色だけ順に変える */
+@media (prefers-reduced-motion: reduce) {
+  .mh-ch { animation: none; }
+}
+
+#loading-text {
+  max-width: min(78vw, 360px);
+  font-size: 13px;
+  color: #555b66;
+  text-align: center;
+  line-height: 1.5;
 }
 
 .sheet {

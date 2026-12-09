@@ -402,6 +402,39 @@ const el = <T extends HTMLElement>(id: string): T => {
   return node as T;
 };
 
+
+/** 読み込み中の案内文（段階5-14）。実際の段階に合わせて切り替える */
+const LOADING_TEXT = {
+  file: 'ファイルを読み込み中…',
+  parse: '図面データを解析中…',
+  measure: '計測機能を準備中…',
+  show: '図面を表示中…',
+} as const;
+
+/**
+ * 画面が 1 こま描かれるのを待つ（案内文を替えたあと、画面の側の重い処理の前に、その文を見せるため）。
+ * 裏へ回っていると描かれないので、少し待っても描かれなければ先へ進む
+ */
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const go = (): void => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    requestAnimationFrame(() => window.setTimeout(go, 0));
+    window.setTimeout(go, 100);
+  });
+}
+
+/** 吸着の索引を作る。何段かの升目（3-1）は開発用の切り替えで入れたときだけ（既定は今の 1 段の升目） */
+function buildSnapIndex(scene: Scene): SnapIndex {
+  snapTable.levels = stage5().snapLevels;
+  snapTable.curves = stage5().snapCurves;
+  return new SnapIndex(scene);
+}
+
 class App {
   private renderer: Renderer;
   private textLayer: TextLayer;
@@ -441,8 +474,8 @@ class App {
   private loadSeq = 0;
   /** 読み込み中の図面の決着を、待っている側（渡された図面の写しの片付け）へ知らせる */
   private loadSettle: () => void = () => {};
-  /** 解析している図面の名前（worker があるあいだ）。受け取り中の知らせのあとで「読み込み中」の名前を戻すのに使う */
-  private loadingName = '';
+  /** 読み込み中の案内文（いまの段階）。受け取り中の知らせのあとで案内文を戻すのに使う */
+  private loadingPhase: string = LOADING_TEXT.file;
   /**
    * 起動時に渡されたが、前回その図面を開いている途中でアプリが終わっていたので、自動では開かずに止めている図面。
    * 「もう一度開く」で開き、ほかの図面を開けたら写しを片付ける
@@ -790,11 +823,20 @@ class App {
     }
   }
 
-  /** 読み込み中の知らせを出す（最初の画面はしまう） */
-  private showLoading(name: string): void {
+  /**
+   * 読み込み中の知らせを出す（最初の画面はしまう）。段階5-14：真ん中に「ミテハカール」の波、その下に案内文。
+   * 案内文は実際の段階に合わせて setLoadingText で替える（ファイル → 解析 → 計測の準備 → 表示）。進み具合の割合は出さない
+   */
+  private showLoading(_name: string): void {
     el('welcome').classList.add('hidden');
     el('loading').classList.remove('hidden');
-    el('loading-text').textContent = `${name} を読み込み中…`;
+    this.setLoadingText(LOADING_TEXT.file);
+  }
+
+  /** 読み込み中の案内文を替える */
+  private setLoadingText(text: string): void {
+    this.loadingPhase = text;
+    el('loading-text').textContent = text;
   }
 
   /**
@@ -836,7 +878,6 @@ class App {
     const me = {};
     this.active = me;
     this.showLoading(name);
-    this.loadingName = name;
     // 開いている途中でアプリが落ちたら、次に起動したとき同じ図面を自動で開き直して落ち続けないよう、描き終えるまで印を置く
     const id = ++this.openingId;
     markOpening({ name, source });
@@ -872,25 +913,54 @@ class App {
         return;
       }
     }
+    this.setLoadingText(LOADING_TEXT.parse);
     const res = await this.parse(buffer, name, format, persist && !token);
     if (res === null || this.active !== me) return;
-    this.active = null;
-    el('loading').classList.add('hidden');
     if (!res.ok) {
+      this.active = null;
+      el('loading').classList.add('hidden');
       this.loadFailed(res.error, token, unmark);
       settle();
       return;
     }
     res.info.fileBytes = size;
-    try {
-      this.onLoaded(res.scene, res.info, key);
-    } catch {
-      // 表示の準備で止まったら（壊れた座標で吸着の索引が作れないなど）、前の図面をそのまま残して知らせる
+    // 表示の準備で止まったら（壊れた座標で吸着の索引が作れないなど）、前の図面をそのまま残して知らせる
+    const showFailed = (): void => {
+      this.active = null;
+      el('loading').classList.add('hidden');
       stage('show-fail');
       this.loadFailed('図面の内容が壊れているか大きすぎるため、表示できません', token, unmark);
       settle();
+    };
+    // 計測の準備（吸着の索引）と表示（GPU へ送る）は画面の側で続けて動くので、案内文を替えて 1 こま描かせてから始める
+    // （待つのは案内文を出すための 1 こまだけ）。そのあいだにほかの図面に替わったら手を引く
+    this.setLoadingText(LOADING_TEXT.measure);
+    await nextPaint();
+    if (this.active !== me) {
+      if (token) void discardPending(token).catch(() => {});
       return;
     }
+    let index: SnapIndex;
+    try {
+      index = buildSnapIndex(res.scene);
+    } catch {
+      showFailed();
+      return;
+    }
+    this.setLoadingText(LOADING_TEXT.show);
+    await nextPaint();
+    if (this.active !== me) {
+      if (token) void discardPending(token).catch(() => {});
+      return;
+    }
+    this.active = null;
+    try {
+      this.onLoaded(res.scene, res.info, key, index);
+    } catch {
+      showFailed();
+      return;
+    }
+    el('loading').classList.add('hidden');
     // 前の図面にはもう戻らないので、控えも手放す
     this.released = null;
     this.shownKey = key;
@@ -1012,7 +1082,6 @@ class App {
     stage('restore');
     this.showLoading(r.name);
     el('loading-text').textContent = `前の図面（${r.name}）に戻しています…（${failed}）`;
-    this.loadingName = r.name;
     const id = ++this.openingId;
     markOpening({ name: r.name });
     const unmark = (): void => {
@@ -1184,7 +1253,7 @@ class App {
     if (this.active) {
       // ほかの図面を読み込んでいる途中なら、その「読み込み中」は消さない（受け取り中に出した名前は戻す）。
       // 縦向きでは知らせが読み込み中の幕の下に隠れるので、幕の文にも添える
-      el('loading-text').textContent = `${this.loadingName} を読み込み中…（${text}）`;
+      el('loading-text').textContent = `${this.loadingPhase}（${text}）`;
       this.hint(text, 6000);
       return;
     }
@@ -1393,12 +1462,10 @@ class App {
     this.logFirstDraw = true;
   }
 
-  private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null): void {
+  private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null, built?: SnapIndex): void {
     // 吸着の索引は、いまの図面の状態を書き換える前に作る。壊れた座標などで作れなければここで止まり、前の図面がそのまま残る
-    // 何段かの升目（3-1）は開発用の切り替えで入れたときだけ（既定は今の 1 段の升目）
-    snapTable.levels = stage5().snapLevels;
-    snapTable.curves = stage5().snapCurves;
-    const index = new SnapIndex(scene);
+    // （読み込みの流れでは、案内文を「計測機能を準備中」にしてから先に作って渡す）
+    const index = built ?? buildSnapIndex(scene);
     this.scene = scene;
     this.info = info;
     // 前の図面のために出していた確かめる窓は閉じる（窓の答えを新しい図面に当てない）。消した点も前の図面のものなので戻さない
