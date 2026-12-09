@@ -3953,13 +3953,13 @@ class App {
       const open = at('open') ?? 0;
       r.totalMs = Math.max(0, Math.round((at('shown') ?? open) - open - 400));
       r.releaseMs = span('release', 'release-ok');
-      r.releasedMB = ev.find((e) => e.s === 'release-ok')?.a ?? 0;
+      r.releasedMB = Math.round((ev.find((e) => e.s === 'release-ok')?.a ?? 0) * 10) / 10;
       r.prevKeptMB = r.releasedMB > 0 ? 0 : Math.round(mb(prevBytes) * 10) / 10;
       r.pendingMs = span('pending', ['pending-ok', 'pending-fail']);
       r.parseMs = span('parse', 'parse-ok');
       r.indexMs = Math.round(this.lastIndexMs);
       r.gpuMs = span('gpu', 'gpu-ok');
-      r.gpuMB = ev.find((e) => e.s === 'gpu')?.a ?? 0;
+      r.gpuMB = Math.round((ev.find((e) => e.s === 'gpu')?.a ?? 0) * 10) / 10;
       r.firstDrawMs = at('draw1') !== undefined ? Math.round(at('draw1')! - open) : 0;
       r.commitMs = span('commit', ['commit-ok', 'commit-fail']);
       r.sceneMB = Math.round(mb(arrBytes(this.scene)) * 10) / 10;
