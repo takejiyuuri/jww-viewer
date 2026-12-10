@@ -38,6 +38,7 @@
     "e2e:sxf": "node tools/e2e-sxf.mjs",
     "verify:ruishin": "node tools/verify-ruishin.ts",
     "verify:missing": "node tools/verify-missing.ts",
+    "verify:lcheck": "node tools/verify-lcheck.ts",
     "verify:memory": "node tools/verify-memory.ts",
     "verify:table": "node tools/verify-table.ts",
     "verify:segs": "node tools/verify-segs.ts",

@@ -15,7 +15,7 @@ import {
   commitPending, discardPending, isStored, stagePending,
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
 } from './storage.ts';
-import { setStage5CheckOverride, stage5, stage5CheckOverride, stage5DevRaw } from './stage5.ts';
+import { stage5, stage5DevRaw, type Stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
 import { lastLaunchEndedInCheck, mb, setStageListener, stage, stageEntries, stageLaunch, stageLogText } from './stagelog.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -25,7 +25,7 @@ import { runShaderCheck, shaderReportText } from './kshader.ts';
 import { a3ReportText, runA3Check } from './acheck.ts';
 import { drawReportText, runDrawCheck } from './dcheck.ts';
 import { runSnapCheck, snapReportText } from './scheck.ts';
-import { comparePrints, loadReportText, takePrint, type LoadCheckReport, type LoadRun } from './lcheck.ts';
+import { comparePrints, loadReportText, loadVerdict, takePrint, type LoadCheckReport, type LoadRun } from './lcheck.ts';
 import * as entityApi from './render/entities.ts';
 import { entBlock, entText } from './render/entities.ts';
 import { segsOf } from './render/segs.ts';
@@ -429,11 +429,34 @@ function nextPaint(): Promise<void> {
   });
 }
 
+/**
+ * 確かめ用の「ふだんの開き方で比べる」が、その 1 回の読み込みだけに渡す形（本命＝第2段階＋3-1＋3-2）。
+ * どこにも置いておかない（読み込み 1 回ごとの引数だけ）ので、ほかの読み込みには届かない
+ */
+type CheckMode = Pick<Stage5, 'lazyCurves' | 'snapLevels' | 'snapCurves'>;
+
+/**
+ * 確かめ用の比べる検査が始めた読み込みだけの止め所（自動検査が、解析の前・吸着の索引の前後で止めて、中止や別の図面を試すため）。
+ * ふだんの読み込みでは呼ばない。__lcHook が無ければ何もしない（待たない）
+ */
+function checkHook(at: string): Promise<unknown> | null {
+  const h = (window as unknown as { __lcHook?: (at: string, no: number) => unknown }).__lcHook;
+  const r = h ? h(at, -1) : null;
+  return r instanceof Promise ? r : null;
+}
+
 /** 吸着の索引を作る。何段かの升目（3-1）は開発用の切り替えで入れたときだけ（既定は今の 1 段の升目） */
-function buildSnapIndex(scene: Scene): SnapIndex {
-  snapTable.levels = stage5().snapLevels;
-  snapTable.curves = stage5().snapCurves;
-  return new SnapIndex(scene);
+function buildSnapIndex(scene: Scene, s5: Stage5 = stage5()): SnapIndex {
+  snapTable.levels = s5.snapLevels;
+  snapTable.curves = s5.snapCurves;
+  try {
+    return new SnapIndex(scene);
+  } finally {
+    // 索引の作り方の設定は、作り終えたらふだんの形に戻す（比べる検査が渡した形を、ほかの索引作りに残さない）
+    const now = stage5();
+    snapTable.levels = now.snapLevels;
+    snapTable.curves = now.snapCurves;
+  }
 }
 
 class App {
@@ -533,6 +556,16 @@ class App {
   /** 確かめ用の「ふだんの開き方で比べる」：動いている間の持ち手、検査が自分で開き直している最中か、最後の結果の文 */
   private lcCtl: K2Control | null = null;
   private lcLoading = false;
+  /** 比べる検査が開き直している読み込み（中止・時間切れのとき、その読み込みだけを取りやめるため） */
+  private lcTok: object | null = null;
+  /** 取りやめた読み込み（loadSteps は次の区切りで手を引き、前の図面を出し直す） */
+  private cancelled = new WeakSet<object>();
+  /** 直近の load() が始めた読み込み（中身を確かめて断ったときは null） */
+  private lastMe: object | null = null;
+  /** 開き直しの時間切れ（ms）。自動検査で短くできるよう欄にしてある */
+  private lcTimeoutMs = 180000;
+  /** 後片付けで、進めている読み込みが終わるのを待つ上限（ms）。待ちきれなければ「確かめられなかった」と出す */
+  private lcIdleMs = 180000;
   private lcText = '';
   /** 確かめ用の「まとめて比べる」：動いている間か、最後の結果の文 */
   private allRunning = false;
@@ -766,7 +799,7 @@ class App {
       // 確かめ用の K の検査中に裏へ回ったら、検査を止めて検査用のデータを消す
       if (document.visibilityState === 'hidden') {
         this.k2Ctl?.stop('hidden');
-        this.lcCtl?.stop('hidden');
+        this.stopLoadCheck('hidden');
       }
     });
     window.addEventListener('pagehide', () => stage('pagehide'));
@@ -860,8 +893,9 @@ class App {
    * 図面を読み込む。返す Promise は、読み込みと端末への保存が済むか、失敗・中止したときに決着する
    * （渡された図面の写しを、保存が済むまで消さないために使う）
    */
-  private load(buffer: ArrayBuffer, name: string, persist = true, source?: string): Promise<void> {
+  private load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode): Promise<void> {
     this.loadSeq++;
+    this.lastMe = null;
     // 前の図面の読み込みはここで打ち切るので、待っている側には終わったと知らせる
     this.loadSettle();
     let settle = (): void => {};
@@ -896,6 +930,7 @@ class App {
     this.abortParse?.();
     const me = {};
     this.active = me;
+    this.lastMe = me;
     this.showLoading(name);
     // 開いている途中でアプリが落ちたら、次に起動したとき同じ図面を自動で開き直して落ち続けないよう、描き終えるまで印を置く
     const id = ++this.openingId;
@@ -903,22 +938,67 @@ class App {
     const unmark = (): void => {
       if (this.openingId === id) markOpening(null);
     };
-    void this.loadSteps(me, buffer, name, format, key, size, persist, settle, unmark);
+    void this.loadSteps(me, buffer, name, format, key, size, persist, settle, unmark, check);
     return settled;
+  }
+
+  /**
+   * 確かめ用：比べる検査が始めた読み込みを取りやめる（中止・裏へ回った・時間切れ）。まだ進めている途中のときだけ。
+   * 次の区切りで手を引き、前の図面を手放していたら、ふだんの形で出し直す（開けなかったときと同じ）。取りやめたら true
+   */
+  private cancelLoad(tok: object | null): boolean {
+    if (!tok || this.active !== tok) return false;
+    this.cancelled.add(tok);
+    // 解析中なら作業場をすぐ閉じる（loadSteps は解析の返事を待たずに手を引く）
+    this.abortParse?.();
+    return true;
+  }
+
+  /** 確かめ用：ふだんの開き方の比べを止める。その検査が開き直している最中の読み込みも取りやめる */
+  private stopLoadCheck(reason: 'user' | 'hidden'): void {
+    if (!this.lcCtl) return;
+    this.lcCtl.stop(reason);
+    this.cancelLoad(this.lcTok);
   }
 
   /** load の続き（解析の前の片付けと仮置き、解析、表示、保存）。ほかの読み込みに替わったら、そこで手を引く */
   private async loadSteps(
     me: object, buffer: ArrayBuffer, name: string, format: DetectedFormat | null, key: string, size: number,
-    persist: boolean, settle: () => void, unmark: () => void,
+    persist: boolean, settle: () => void, unmark: () => void, check?: CheckMode,
   ): Promise<void> {
-    const s5 = stage5();
+    // 確かめ用の比べる検査が渡した形は、この 1 回の読み込み（解析と吸着の索引）だけに使う。ほかの読み込みは必ずふだんの形
+    const s5: Stage5 = check ? { ...stage5(), ...check } : stage5();
+    let token: string | null = null;
+    // 確かめ用の比べる検査が取りやめた読み込みなら、ここで手を引く（前の図面を手放していたら、ふだんの形で出し直す）
+    const cancelledHere = (): boolean => {
+      if (this.active !== me || !this.cancelled.has(me)) return false;
+      this.active = null;
+      el('loading').classList.add('hidden');
+      stage('lc-cancel');
+      this.loadFailed('確かめ用の比べを取りやめたので、開き直しをやめました', token, unmark);
+      settle();
+      return true;
+    };
+    // ほかの読み込みに替わった（仮置きは消す）か、取りやめられたら true
+    const gone = (): boolean => {
+      if (this.active !== me) {
+        if (token) void discardPending(token).catch(() => {});
+        return true;
+      }
+      return cancelledHere();
+    };
+    // 比べる検査の読み込みだけ：自動検査の止め所。止めていたあいだに替わった・取りやめられたら true
+    const pause = async (at: string): Promise<boolean> => {
+      const p = check ? checkHook(at) : null;
+      if (!p) return false;
+      await p;
+      return gone();
+    };
     // G改：前の図面のデータを先に手放す（開けなかったら、端末の写しから出し直す）
     if (s5.release) await this.releaseFor(size, s5.releaseMinBytes);
-    if (this.active !== me) return;
+    if (this.active !== me || cancelledHere()) return;
     // H：解析を始める前に、図面の中身を端末へ仮置きする（解析したデータが無いうちに書くので、メモリの山を押し上げない）。
     // 置けなければ（容量不足など）、これまでどおり開けてから保存する（その中身は解析を終えた裏の作業場から返してもらう）
-    let token: string | null = null;
     if (persist && s5.pending) {
       stage('pending');
       try {
@@ -931,9 +1011,12 @@ class App {
         if (token) void discardPending(token).catch(() => {});
         return;
       }
+      if (cancelledHere()) return;
     }
+    if (await pause('before-parse')) return;
     this.setLoadingText(LOADING_TEXT.parse);
-    const res = await this.parse(buffer, name, format, persist && !token);
+    const res = await this.parse(buffer, name, format, persist && !token, s5);
+    if (cancelledHere()) return;
     if (res === null || this.active !== me) return;
     if (!res.ok) {
       this.active = null;
@@ -959,21 +1042,25 @@ class App {
       if (token) void discardPending(token).catch(() => {});
       return;
     }
+    if (cancelledHere()) return;
+    if (await pause('before-index')) return;
     let index: SnapIndex;
     try {
       const ti = performance.now();
-      index = buildSnapIndex(res.scene);
+      index = buildSnapIndex(res.scene, s5);
       this.lastIndexMs = performance.now() - ti;
     } catch {
       showFailed();
       return;
     }
+    if (await pause('after-index')) return;
     this.setLoadingText(LOADING_TEXT.show);
     await nextPaint();
     if (this.active !== me) {
       if (token) void discardPending(token).catch(() => {});
       return;
     }
+    if (cancelledHere()) return;
     this.active = null;
     try {
       this.onLoaded(res.scene, res.info, key, index);
@@ -1006,7 +1093,7 @@ class App {
    * 裏の作業場で解析する。解析を終えたら作業場は使ったメモリごと閉じる。
    * ほかの読み込みに替わったら null（解析が返ってこないまま読み込み画面で固まらないよう、時間の区切りもつける）
    */
-  private parse(buffer: ArrayBuffer, name: string, format: DetectedFormat | null, keep: boolean): Promise<LoadResponse | null> {
+  private parse(buffer: ArrayBuffer, name: string, format: DetectedFormat | null, keep: boolean, s5: Stage5 = stage5()): Promise<LoadResponse | null> {
     return new Promise((resolve) => {
       const worker = new Worker(new URL('./jww/worker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
@@ -1033,7 +1120,7 @@ class App {
       }, 1000);
       worker.onmessage = (ev: MessageEvent<LoadResponse>) => finish(ev.data);
       worker.onerror = (ev) => finish({ ok: false, error: ev.message || '読み込みに失敗しました' });
-      const req: LoadRequest = { buffer, name, format, keep, compactTable: stage5().compactTable, lazyCurves: stage5().lazyCurves };
+      const req: LoadRequest = { buffer, name, format, keep, compactTable: s5.compactTable, lazyCurves: s5.lazyCurves };
       worker.postMessage(req, [buffer]);
     });
   }
@@ -3765,7 +3852,7 @@ class App {
     box.querySelector('#btn-check-k2-stop')!.addEventListener('click', () => {
       this.allStopped = this.allRunning;
       this.k2Ctl?.stop('user');
-      this.lcCtl?.stop('user');
+      this.stopLoadCheck('user');
     });
     // 描き方を速くする試作 A3 の比べ：いま開いている図面で、ふだんとは別の描画面を作って今の描き方と比べ、終わったら閉じる。
     // 円の描き方の比べと同じく「中止」で止められ、裏へ回る・別の図面を開くと止まる（同時には 1 つの検査だけ）
@@ -3859,21 +3946,24 @@ class App {
   }
 
   /**
-   * 確かめ用：「ふだんの開き方で比べる」（D-131）。端末に取ってある図面を、ふだんと同じ道筋で開き直して、
-   * 今の形と本命（第2段階＋3-1＋3-2 を、その 1 回の開き直しの間だけ ON）を比べる。
+   * 確かめ用：「ふだんの開き方で比べる」（D-131、段階5-16 の審査で直した形）。端末に取ってある図面を、ふだんと同じ道筋で開き直して、
+   * 今の形と本命（第2段階＋3-1＋3-2）を比べる。
    * - kind 'one'：いまの図面を 今の形 → 本命 → 本命 → 今の形 の順に 4 回開き直す（順番の偏りを打ち消すため。最後は今の形）
    * - kind 'chain'：最近の一覧の 1 つ前の図面 → いまの図面 を、本命・今の形の順に続けて開く（続けて開いたときの量。最後は今の形）
    * - どれも同じ図面を端末から読むので、保存の状態（仮保存を書くか）がそろう
-   * - 本命の切り替えはその 1 回の開き直しの間だけ（端末には書かない）。開き終えたら、または開けなかったらすぐ外す
-   * - 中止・裏へ回る・別の図面を開いた・失敗のどれでも、切り替えを外し、表示中の図面が本命の形なら今の形で開き直す
-   * - 150MB 以上の図面ではしない
+   * - 本命の形は、検査が始めたその 1 回の読み込みに引数で渡すだけ（どこにも置かない）。ほかの読み込み（別の図面を開く・
+   *   前の図面の出し直し・起動時の復元）はいつもふだんの形
+   * - 開き直す図面は、読み出したあと実際のバイト数で確かめる。150MB（150×1024×1024 バイト）以上なら開かない（前の図面も）
+   * - 中止・裏へ回る・時間切れでは、検査が始めた読み込みをその場で取りやめる。止めたあとは新しい開き直しを始めない。
+   *   表示中の図面が本命の形のまま残ったときだけ、画面が前に出ているときに、ふだんの形で 1 回開き直す（後片付け）
+   * - 後片付けが済んだと確かめられなければ、成功とは出さない
    */
   private async runLoadCheck(kind: 'one' | 'chain', progress: (text: string) => void): Promise<LoadCheckReport> {
     const t00 = performance.now();
     const run = ++this.lcRuns;
     const rep: LoadCheckReport = {
       run, kind, runs: [], diffs: [],
-      after: { override: true, flags: true, devSame: true, sceneNow: true, indexNow: true, reloaded: false }, totalMs: 0,
+      after: { override: true, flags: true, devSame: true, sceneNow: true, indexNow: true, reloaded: false, cleanupOk: null }, totalMs: 0,
     };
     const devBefore = stage5DevRaw();
     const targetKey = this.shownKey;
@@ -3883,10 +3973,11 @@ class App {
     this.lcCtl = ctl;
     let step = 0;
     class Stopped extends Error {}
+    const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
     const tick = async (text: string): Promise<void> => {
       progress(text);
-      await new Promise((r) => setTimeout(r, 0));
-      if (document.visibilityState === 'hidden') ctl.stop('hidden');
+      await sleep(0);
+      if (document.visibilityState === 'hidden') this.stopLoadCheck('hidden');
       if (ctl.reason) throw new Stopped();
     };
     const arrBytes = (sc: Scene | null): number => {
@@ -3902,45 +3993,94 @@ class App {
       const ix = this.snapIndex as unknown as { levelMode?: boolean; curveCount?: number } | null;
       return { scene, index: !ix || (!ix.levelMode && !ix.curveCount) };
     };
-    // 1 回開き直す（ふだんの道筋）。開き終わり（文字まで描き終えた）か、開けなかったまで待つ
-    const openOnce = async (key: string | null, sample: boolean, name: string, on: boolean, target: boolean): Promise<LoadRun> => {
+    // 進めている読み込み（取りやめた読み込みの手じまい・前の図面の出し直し・別に開いた図面）が終わるまで待つ。終われば true
+    const idle = async (ms: number): Promise<boolean> => {
+      const t = performance.now();
+      while (this.active !== null) {
+        if (performance.now() - t > ms) return false;
+        await sleep(100);
+      }
+      return true;
+    };
+    // 自動検査だけが使う止め所（ふだんは何もしない）
+    const hook = async (at: string, no: number): Promise<void> => {
+      const h = (window as unknown as { __lcHook?: (at: string, no: number) => unknown }).__lcHook;
+      if (h) await h(at, no);
+    };
+    const ON: CheckMode = { lazyCurves: true, snapLevels: true, snapCurves: true };
+    // 検査が始めた読み込み（終わったあと、その形の読み込みが残っていないかを見る）
+    const toks: object[] = [];
+    // 1 回開き直す（ふだんの道筋）。開き終わり（文字まで描き終えた）か、開けなかったまで待つ。
+    // cleanup は後片付けの開き直し（いつもふだんの形。中止のあとでも行う）
+    const openOnce = async (key: string | null, sample: boolean, name: string, on: boolean, target: boolean, cleanup = false): Promise<LoadRun> => {
       const r: LoadRun = {
         no: ++step, on, target, fileMB: 0, ok: false, readMs: 0, totalMs: 0, releaseMs: 0, releasedMB: 0, pendingMs: 0, parseMs: 0,
         indexMs: 0, gpuMs: 0, firstDrawMs: 0, commitMs: 0, sceneMB: 0, indexMB: 0, indexTempMB: 0, gpuMB: 0, prevKeptMB: 0, print: null,
       };
+      // 止められていたら、それより先（読み出し・開き直し）へは進まない
+      const guard = (): void => { if (!cleanup && ctl.reason) throw new Stopped(); };
       // 前の読み込みの片付け（文字を待つ 400 ms の「開き終わり」）が済むまで少し待ってから始める
-      await new Promise((res) => setTimeout(res, 700));
-      stage('lc-step', r.no, on ? 1 : 0);
+      await sleep(700);
+      guard();
+      // 後片付けの開き直しは別の名前で記録する（止めたあとに比べの開き直しを始めていないことが、記録から分かるように）
+      stage(cleanup ? 'lc-clean' : 'lc-step', r.no, on ? 1 : 0);
       const tr = performance.now();
       const buffer = sample ? await fetchSample() : key ? await loadRecent(key) : null;
       r.readMs = Math.round(performance.now() - tr);
+      await hook('read', r.no);
+      // 読み出しているあいだに止められていたら、読んだ図面は開かない
+      guard();
       if (!buffer) { r.error = '端末に取ってある図面が見つかりません'; return r; }
       r.fileMB = Math.round(mb(buffer.byteLength) * 10) / 10;
+      // 実際のバイト数で確かめる（一覧の記録の大きさだけに頼らない）。150MB 以上は検査では開かない
+      if (!cleanup && buffer.byteLength >= K2_MAX_FILE_BYTES) {
+        r.error = `大きい図面（${Math.round(mb(buffer.byteLength))} MB）なので開き直しませんでした（150MB 以上の図面では行いません）`;
+        return r;
+      }
       const prevBytes = arrBytes(this.scene) + (this.snapIndex?.bytes ?? 0);
       const ev: { s: string; t: number; a?: number }[] = [];
       let done: (ok: boolean, why?: string) => void = () => {};
       const finished = new Promise<{ ok: boolean; why?: string }>((res) => { done = (ok, why) => res({ ok, why }); });
+      // この回の読み込みの段階だけを見る：別の読み込みに替わった・止められたら失敗。
       // 前の読み込みの「開き終わり」（文字を待つ 400 ms のあと）が遅れて届いても取り違えないよう、この回の解析が終わってからの「開き終わり」だけを見る
       let parsed = false;
+      let mySeq = -1;
       setStageListener((s, a) => {
         ev.push({ s, t: performance.now(), a });
+        if (!cleanup && ctl.reason) { done(false, 'stopped'); return; }
+        if (this.loadSeq !== mySeq) { done(false, 'other'); return; }
         if (s === 'parse-ok') parsed = true;
-        if (s === 'shown' && parsed) { setStage5CheckOverride(null); done(true); }
-        if (s === 'parse-fail' || s === 'show-fail' || s === 'parse-stop') { setStage5CheckOverride(null); done(false, s); }
+        if (s === 'shown' && parsed) done(true);
+        if (s === 'parse-fail' || s === 'show-fail' || s === 'parse-stop' || s === 'lc-cancel') done(false, s);
       });
-      setStage5CheckOverride(on ? { lazyCurves: true, snapLevels: true, snapCurves: true } : null);
       let settled: Promise<void>;
+      let tok: object | null = null;
       this.lcLoading = true;
       try {
-        settled = this.load(buffer, name, !sample);
+        // load はまず読み込みの回数を 1 つ進める（それがこの回の番号）
+        mySeq = this.loadSeq + 1;
+        settled = this.load(buffer, name, !sample, undefined, on ? ON : undefined);
+        tok = this.lastMe;
       } finally {
         this.lcLoading = false;
       }
-      const limit = new Promise<{ ok: boolean; why?: string }>((res) => setTimeout(() => res({ ok: false, why: '時間切れ' }), 180000));
+      if (!tok) {
+        setStageListener(null);
+        r.error = '開けなかった（中身を確かめて断られた）';
+        return r;
+      }
+      toks.push(tok);
+      if (!cleanup) this.lcTok = tok;
+      let timer = 0;
+      const limit = new Promise<{ ok: boolean; why?: string }>((res) => { timer = window.setTimeout(() => res({ ok: false, why: '時間切れ' }), this.lcTimeoutMs); });
       const end = await Promise.race([finished, limit]);
-      setStage5CheckOverride(null);
-      // 正式保存（一覧の記録）が終わるまで待つ（次の開き直しと重ねない）
-      await Promise.race([settled, new Promise((res) => setTimeout(res, 5000))]);
+      clearTimeout(timer);
+      if (end.why === '時間切れ') stage('lc-time', r.no);
+      // 時間切れ・止めた・失敗：まだ進めていれば、この回の読み込みを取りやめる（あとから本命の形で表示されないように）
+      if (!end.ok) this.cancelLoad(tok);
+      if (this.lcTok === tok) this.lcTok = null;
+      // 正式保存（一覧の記録）か、取りやめの手じまいが終わるまで待つ（次の開き直しと重ねない）
+      await Promise.race([settled, sleep(5000)]);
       setStageListener(null);
       const at = (s: string): number | undefined => (s === 'shown' ? [...ev].reverse() : ev).find((e) => e.s === s)?.t;
       const span = (a: string, b: string | string[]): number => {
@@ -3948,7 +4088,12 @@ class App {
         const tb = (Array.isArray(b) ? b : [b]).map(at).find((x) => x !== undefined);
         return ta !== undefined && tb !== undefined ? Math.round(tb - ta) : 0;
       };
-      if (!end.ok) { r.error = end.why === 'parse-stop' ? '打ち切られた' : end.why === '時間切れ' ? '時間切れ' : '開けなかった'; return r; }
+      if (!end.ok) {
+        r.error = end.why === '時間切れ' ? '時間切れ（開き直しを取りやめた）' : end.why === 'stopped' ? '止めた（開き直しを取りやめた）'
+          : end.why === 'other' ? '別の図面を開いた' : end.why === 'parse-stop' || end.why === 'lc-cancel' ? '打ち切られた' : '開けなかった';
+        guard();
+        return r;
+      }
       r.ok = true;
       const open = at('open') ?? 0;
       r.totalMs = Math.max(0, Math.round((at('shown') ?? open) - open - 400));
@@ -3979,14 +4124,19 @@ class App {
           const t = scene.texts[ti];
           return !!t && this.colorVisible[t.color] === 1 && this.layerMask[t.layer] === 1;
         },
+        // 読めなかったとき（描画を取り上げられた・読み出しで GL の誤りが出た）は null（比べずに「未検証」にする）
         drawAndRead: (v) => {
           const gl = (this.renderer as unknown as { gl: WebGL2RenderingContext }).gl;
           if (!gl || gl.isContextLost()) return null;
+          while (gl.getError() !== gl.NO_ERROR) { /* 前の誤りを読み捨てる */ }
           this.renderer.draw(v, this.dpr);
           const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
           if (!pixels || pixels.length !== w * h * 4) pixels = new Uint8Array(w * h * 4);
           gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          const bad = gl.getError() !== gl.NO_ERROR || gl.isContextLost();
           this.renderer.draw(this.view, this.dpr);
+          const forced = (window as unknown as { __lcPixelFail?: string }).__lcPixelFail;
+          if (bad || (forced && forced === 'all')) return null;
           return { w, h, data: pixels };
         },
         cssW: this.cssW, cssH: this.cssH,
@@ -4011,6 +4161,11 @@ class App {
         await this.refreshRecent();
         const prev = this.recent.find((x) => x.key !== targetKey);
         if (!prev) throw new Error('続けて開く比べには、先に別の図面を開いてから、比べたい図面を開いてください（最近の一覧に別の図面がありません）');
+        // 前の図面も 150MB 未満のときだけ（一覧の記録で先に断り、開く前にも実際のバイト数で確かめる）
+        if (prev.size >= K2_MAX_FILE_BYTES) {
+          rep.stopped = `前に開く図面が大きい（${Math.round(mb(prev.size))} MB）ので調べませんでした（150MB 以上の図面では行いません）`;
+          return rep;
+        }
         const P = (on: boolean): Step => ({ key: prev.key, sample: false, name: prev.name, on, target: false });
         plan = [P(true), T(true), P(false), T(false)];
       }
@@ -4040,47 +4195,72 @@ class App {
       }
       stage('lc-stop', K2_STOP[ctl.reason ?? 'error'], step);
     } finally {
-      // 後片付け：切り替えを外す。表示中の図面が本命の形のままなら、今の形で開き直す（別の図面を開いた・裏へ回ったときも）
+      // 後片付け：検査が始めた読み込みが残っていれば取りやめ、進めている読み込みが終わるのを待つ。
+      // 表示中の図面が本命の形のままなら、画面が前に出ているときに今の形で 1 回だけ開き直す
       setStageListener(null);
-      setStage5CheckOverride(null);
       pixels = null;
-      this.lcCtl = null;
-      const now = isNow();
-      if ((!now.scene || !now.index) && ctl.reason !== 'other' && (this.shownKey || this.shownSample)) {
-        progress('後片付け：今の形で開き直しています');
-        const key = this.shownKey, sample = this.shownSample, name = this.info?.name ?? targetName;
-        try {
-          await openOnce(key, sample, name, false, false);
-          rep.after.reloaded = true;
-        } catch { /* 開き直せなくても結果は返す */ }
-        setStageListener(null);
-        setStage5CheckOverride(null);
+      this.cancelLoad(this.lcTok);
+      this.lcTok = null;
+      const notes: string[] = [];
+      let confirmed = await idle(this.lcIdleMs);
+      if (!confirmed) notes.push('読み込みが終わるのを待ちきれなかった');
+      let now = isNow();
+      if (confirmed && (!now.scene || !now.index)) {
+        // 裏へ回ったまま開き直さない（前に戻ってから）。待つあいだに別の図面が開かれたら、それが終わるのを待って確かめ直す
+        while (document.visibilityState !== 'visible') await sleep(200);
+        confirmed = await idle(this.lcIdleMs);
+        now = isNow();
+        if (confirmed && (!now.scene || !now.index)) {
+          const key = this.shownKey, sample = this.shownSample, name = this.info?.name ?? targetName;
+          if (!key && !sample) {
+            notes.push('表示中の図面が端末に取ってないので、今の形で開き直せなかった');
+          } else {
+            progress('後片付け：今の形で開き直しています');
+            try {
+              const rr = await openOnce(key, sample, name, false, false, true);
+              rep.after.reloaded = rr.ok;
+              if (!rr.ok) notes.push(`今の形で開き直せなかった（${rr.error ?? ''}）`);
+            } catch (e) {
+              notes.push(`今の形で開き直せなかった（${String((e as Error)?.message ?? e).slice(0, 80)}）`);
+            }
+            setStageListener(null);
+            confirmed = await idle(this.lcIdleMs);
+            if (!confirmed) notes.push('開き直しが終わるのを待ちきれなかった');
+          }
+        }
       }
       const after = isNow();
       const s5 = stage5();
+      const override = !toks.includes(this.active as object);
+      const flags = !s5.lazyCurves && !s5.snapLevels && !s5.snapCurves;
+      const devSame = stage5DevRaw() === devBefore;
+      const ok = override && flags && devSame && after.scene && after.index;
       rep.after = {
         ...rep.after,
-        override: stage5CheckOverride() === null,
-        flags: !s5.lazyCurves && !s5.snapLevels && !s5.snapCurves,
-        devSame: stage5DevRaw() === devBefore,
+        override, flags, devSame,
         sceneNow: after.scene,
         indexNow: after.index,
+        cleanupOk: confirmed ? ok : null,
+        note: notes.length ? notes.join('・') : undefined,
       };
-      stage('lc-free', rep.after.override && rep.after.flags && after.scene && after.index ? 1 : 0);
+      stage('lc-free', rep.after.cleanupOk === true ? 1 : rep.after.cleanupOk === false ? 0 : 2);
+      this.lcCtl = null;
     }
     rep.totalMs = Math.round(performance.now() - t00);
     return rep;
   }
 
-  /** ふだんの開き方の比べの結果を、確かめ用の欄に出す短い文にする */
+  /** ふだんの開き方の比べの結果を、確かめ用の欄に出す短い文にする（未検証・後片付けを確かめられないときは「同じ」と出さない） */
   private loadSummary(r: LoadCheckReport): string {
-    const diff = r.diffs.reduce((a, x) => a + x.d.snap.diff + x.d.measure.diff + x.d.ruishin.diff + x.d.attrs.diff
-      + x.d.pixels.reduce((b, p) => b + p.diff, 0) + (x.d.texts && x.d.layers && x.d.scales && x.d.segments && x.d.entities ? 0 : 1), 0);
-    const safe = r.after.override && r.after.flags && r.after.sceneNow && r.after.indexNow && r.after.devSame;
-    const tail = `（切り替え ${safe ? '今の形に戻っています' : '要確認'}）`;
+    const vd = loadVerdict(r);
+    const c = r.after.cleanupOk;
+    const tail = `（後片付け ${c === true ? '今の形に戻っています' : c === false ? '今の形に戻っていません（要確認）' : '確かめられませんでした（要確認）'}）`;
     if (r.error) return `調べられませんでした：${r.error}${tail}`;
     if (r.stopped) return `止めました：${r.stopped}${tail}`;
-    return `比べ終わりました（今の形と違った所 ${diff}）${tail}。「開き方の比べの結果をコピー」を押してください`;
+    const head = vd.v === 'same' ? `比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）`
+      : vd.v === 'diff' ? `比べ終わりました（今の形と違った所 ${vd.diff}）`
+        : `比べ終わりました（未検証あり ${vd.unverified.length} 項目：合格ではありません）`;
+    return `${head}${tail}。「開き方の比べの結果をコピー」を押してください`;
   }
 
   /**

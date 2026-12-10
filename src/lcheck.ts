@@ -82,8 +82,15 @@ export interface Print {
   scaleHash: number;
   /** 表示ごとの画素の印（32×32 画素のます目ごと） */
   pixels: { label: string; w: number; h: number; tiles: Uint32Array }[];
+  /** 画素を読めなかった・描けていない疑いのある表示（ここに入った表示は比べず「未検証」にする） */
+  pixelsFailed: string[];
+  /** 計測できた組の数（吸着した点が 2 つそろった組） */
+  measurePairs: number;
   printMs: number;
 }
+
+/** 画素を比べる表示（全部そろって初めて「描画が同じ」と言える） */
+export const PRINT_VIEWS = ['全体表示', '4 倍', '16 倍', '64 倍'] as const;
 
 function snapKey(s: SnapResult | null): string {
   return JSON.stringify(s);
@@ -106,7 +113,7 @@ export async function takePrint(input: PrintInput): Promise<Print> {
   const pr: Print = {
     segments: n, entities: e.count, lazyCurves: lazy, indexLevels: ix.levelMode ? ix.levels ?? 1 : 0, indexCurves: ix.curveCount ?? 0,
     queries: 0, snap: new Uint32Array(0), snapMs: [], measure: new Float64Array(0), chains: 0, ruishin: new Uint32Array(0),
-    attrs: new Uint32Array(0), texts: scene.texts.length, textHash: 0, layerHash: 0, scaleHash: 0, pixels: [], printMs: 0,
+    attrs: new Uint32Array(0), texts: scene.texts.length, textHash: 0, layerHash: 0, scaleHash: 0, pixels: [], pixelsFailed: [], measurePairs: 0, printMs: 0,
   };
 
   // ---- 吸着（指の位置は図面の広さと線分の番号から決める。どちらの形でも同じ位置になる）----
@@ -155,6 +162,7 @@ export async function takePrint(input: PrintInput): Promise<Print> {
     const a = firstHits[k], b = firstHits[k + 1];
     if (!a || !b) { meas.push(-1); continue; }
     const m = measureLengths([mp(a), mp(b)], 1);
+    pr.measurePairs++;
     meas.push(m.total, m.segments[0] ?? 0, m.scales[0] ?? 0, m.mixed ? 1 : 0);
   }
   pr.measure = Float64Array.from(meas);
@@ -202,15 +210,24 @@ export async function takePrint(input: PrintInput): Promise<Print> {
   const px = n ? (g.x1(i37) + g.x2(i37)) / 2 : (bb.minX + bb.maxX) / 2;
   const py = n ? (g.y1(i37) + g.y2(i37)) / 2 : (bb.minY + bb.maxY) / 2;
   const views: [string, View][] = [
-    ['全体表示', { cx: (bb.minX + bb.maxX) / 2, cy: (bb.minY + bb.maxY) / 2, zoom: fit }],
-    ['4 倍', { cx: px, cy: py, zoom: fit * 4 }],
-    ['16 倍', { cx: px, cy: py, zoom: fit * 16 }],
-    ['64 倍', { cx: px, cy: py, zoom: fit * 64 }],
+    [PRINT_VIEWS[0], { cx: (bb.minX + bb.maxX) / 2, cy: (bb.minY + bb.maxY) / 2, zoom: fit }],
+    [PRINT_VIEWS[1], { cx: px, cy: py, zoom: fit * 4 }],
+    [PRINT_VIEWS[2], { cx: px, cy: py, zoom: fit * 16 }],
+    [PRINT_VIEWS[3], { cx: px, cy: py, zoom: fit * 64 }],
   ];
   for (const [label, v] of views) {
     await input.tick(`描画を調べています（${label}）`);
-    const img = input.drawAndRead(v);
-    if (!img) continue;
+    let img: ReturnType<PrintInput['drawAndRead']> = null;
+    try {
+      img = input.drawAndRead(v);
+    } catch {
+      img = null;
+    }
+    // 読めなかった表示は飛ばさずに記録する（比べられなかったものを「違い 0」と数えないため）
+    if (!img || img.w <= 0 || img.h <= 0 || img.data.length < img.w * img.h * 4) {
+      pr.pixelsFailed.push(`${label}（画素を読めなかった）`);
+      continue;
+    }
     const tx = Math.ceil(img.w / TILE), ty = Math.ceil(img.h / TILE);
     const tiles = new Uint32Array(tx * ty).fill(2166136261);
     const d = img.data;
@@ -222,6 +239,13 @@ export async function takePrint(input: PrintInput): Promise<Print> {
         const rgb = d[o] | (d[o + 1] << 8) | (d[o + 2] << 16);
         tiles[t] = Math.imul(tiles[t] ^ rgb, 16777619) >>> 0;
       }
+    }
+    // 線分があるのに全体表示が一色だけなら、描けていない疑い（同じように描けていない 2 つを「同じ」としないため）
+    if (label === PRINT_VIEWS[0] && n > 0) {
+      const c0 = d[0] | (d[1] << 8) | (d[2] << 16);
+      let one = true;
+      for (let o = 4; o < img.w * img.h * 4; o += 4) if ((d[o] | (d[o + 1] << 8) | (d[o + 2] << 16)) !== c0) { one = false; break; }
+      if (one) { pr.pixelsFailed.push(`${label}（一色だけで、描けていない疑い）`); continue; }
     }
     pr.pixels.push({ label, w: img.w, h: img.h, tiles });
   }
@@ -240,6 +264,8 @@ export interface PrintDiff {
   segments: boolean;
   entities: boolean;
   pixels: { label: string; tiles: number; diff: number }[];
+  /** 比べられなかった項目（ひとつでもあれば「同じ」とは言わない） */
+  unverified: string[];
 }
 
 const SNAP_KINDS = ['吸着の答え', 'いちばん近い線', '近くの線の並び'];
@@ -257,8 +283,15 @@ export function comparePrints(a: Print, b: Print): PrintDiff {
     segments: a.segments === b.segments,
     entities: a.entities === b.entities,
     pixels: [],
+    unverified: [],
   };
-  if (a.snap.length !== b.snap.length) d.snap.diff += Math.abs(a.snap.length - b.snap.length);
+  const nv = (s: string): void => { if (!d.unverified.includes(s)) d.unverified.push(s); };
+  if (d.snap.compared === 0) nv('吸着（比べた答えが 0 件）');
+  if (a.snap.length !== b.snap.length) { d.snap.diff += Math.abs(a.snap.length - b.snap.length); nv('吸着（調べた数が合わない）'); }
+  if (a.measurePairs === 0 || b.measurePairs === 0) nv('計測（吸着した点の組がない）');
+  if (a.measure.length !== b.measure.length) nv('計測（組の数が合わない）');
+  if (a.ruishinError || b.ruishinError) nv('累進（列を作れなかった）');
+  if (a.attrs.length === 0 || a.attrs.length !== b.attrs.length) nv('属性（比べるまとまりがない・数が合わない）');
   for (let k = 0; k < d.snap.compared; k++) {
     if (a.snap[k] !== b.snap[k]) { d.snap.diff++; if (d.snap.first.length < 3) d.snap.first.push(`${Math.floor(k / 3) + 1} 番目の${SNAP_KINDS[k % 3]}`); }
   }
@@ -269,9 +302,12 @@ export function comparePrints(a: Print, b: Print): PrintDiff {
   if ((a.ruishinError ?? '') !== (b.ruishinError ?? '')) d.ruishin.diff++;
   const na = Math.max(a.attrs.length, b.attrs.length);
   for (let k = 0; k < na; k++) if (a.attrs[k] !== b.attrs[k]) d.attrs.diff++;
-  for (const pa of a.pixels) {
-    const pb = b.pixels.find((p) => p.label === pa.label);
-    if (!pb || pb.w !== pa.w || pb.h !== pa.h) { d.pixels.push({ label: pa.label, tiles: pa.tiles.length, diff: pa.tiles.length }); continue; }
+  for (const f of [...a.pixelsFailed, ...b.pixelsFailed]) nv(`画素 ${f}`);
+  for (const label of PRINT_VIEWS) {
+    const pa = a.pixels.find((p) => p.label === label);
+    const pb = b.pixels.find((p) => p.label === label);
+    if (!pa || !pb) { nv(`画素 ${label}（片方または両方で取れていない）`); continue; }
+    if (pb.w !== pa.w || pb.h !== pa.h) { nv(`画素 ${label}（描画面の大きさが違う）`); continue; }
     let k = 0;
     for (let t = 0; t < pa.tiles.length; t++) if (pa.tiles[t] !== pb.tiles[t]) k++;
     d.pixels.push({ label: pa.label, tiles: pa.tiles.length, diff: k });
@@ -317,9 +353,48 @@ export interface LoadCheckReport {
   runs: LoadRun[];
   /** 本命と今の形の指紋の比べ（同じ図面どうし、今の形の 1 回目を基準に） */
   diffs: { label: string; d: PrintDiff }[];
-  /** 終わったあと：切り替えが今の形に戻っているか（その場かぎりの上書きなし・開発用の記録は前と同じ・図面と索引が今の形） */
-  after: { override: boolean; flags: boolean; devSame: boolean; sceneNow: boolean; indexNow: boolean; reloaded: boolean };
+  /**
+   * 終わったあと：今の形に戻っているか。
+   * override＝検査の形で開いている途中の読み込みが残っていない、flags＝ふだんの切り替えが今の形、devSame＝開発用の記録が前と同じ、
+   * sceneNow・indexNow＝表示中の図面と吸着の索引が今の形、reloaded＝後片付けで今の形に開き直した。
+   * cleanupOk：true＝後片付けが済んだと確かめた、false＝今の形に戻っていない、null＝確かめられなかった（成功とは表示しない）
+   */
+  after: {
+    override: boolean; flags: boolean; devSame: boolean; sceneNow: boolean; indexNow: boolean; reloaded: boolean;
+    cleanupOk: boolean | null; note?: string;
+  };
   totalMs: number;
+}
+
+/** 比べの組の数（この数がそろわなければ「同じ」と言わない）：1 枚は今の形の 1 回目を基準に 3 組、続けて開くは 1 組 */
+export function expectedDiffs(kind: LoadCheckReport['kind']): number {
+  return kind === 'one' ? 3 : 1;
+}
+
+/** 1 組の違いの合計（未検証の項目は数に入れない。別に数える） */
+export function diffCount(d: PrintDiff): number {
+  return d.snap.diff + d.measure.diff + d.ruishin.diff + d.attrs.diff + d.pixels.reduce((b, p) => b + p.diff, 0)
+    + (d.texts ? 0 : 1) + (d.layers ? 0 : 1) + (d.scales ? 0 : 1) + (d.segments ? 0 : 1) + (d.entities ? 0 : 1);
+}
+
+export type LoadVerdict = 'same' | 'diff' | 'unverified' | 'failed';
+
+/**
+ * 検査ぜんたいの判定。必要な比べがすべて行えて、どこも違わなかったときだけ 'same'。
+ * 止めた・失敗した → 'failed'、比べの組が足りない・比べられなかった項目がある → 'unverified'（違いがあれば 'diff' を先に出す）
+ */
+export function loadVerdict(r: LoadCheckReport): { v: LoadVerdict; diff: number; unverified: string[]; text: string } {
+  const diff = r.diffs.reduce((a, x) => a + diffCount(x.d), 0);
+  const unverified: string[] = [];
+  for (const x of r.diffs) for (const u of x.d.unverified) unverified.push(`${x.label}：${u}`);
+  const need = expectedDiffs(r.kind);
+  if (r.diffs.length < need) unverified.push(`比べた組が ${r.diffs.length}／${need}`);
+  if (r.error || r.stopped) {
+    return { v: 'failed', diff, unverified, text: `判定：検査失敗（${r.stopped ? `途中で止めた：${r.stopped}` : `調べられなかった：${r.error}`}。合格とはしない）` };
+  }
+  if (diff > 0) return { v: 'diff', diff, unverified, text: `判定：違いあり（${diff} か所${unverified.length ? `。ほかに未検証 ${unverified.length} 項目` : ''}）` };
+  if (unverified.length) return { v: 'unverified', diff, unverified, text: `判定：未検証あり（${unverified.length} 項目。比べられた所に違いはないが、合格とはしない）` };
+  return { v: 'same', diff, unverified, text: `判定：同じ（必要な比べ ${need} 組をすべて行い、違い 0）` };
 }
 
 const med = (v: number[]): number => {
@@ -346,10 +421,11 @@ function runLine(r: LoadRun): string {
 
 function diffLine(label: string, d: PrintDiff): string {
   const px = d.pixels.map((p) => `${p.label} ${p.diff}`).join('・');
+  const nv = d.unverified.length ? `\n  未検証：${d.unverified.join('、')}` : '';
   return `- ${label}：吸着の答え 違い ${d.snap.diff}／${d.snap.compared}${d.snap.first.length ? `（${d.snap.first.join('、')}）` : ''}・計測 違い ${d.measure.diff}／${d.measure.compared}`
     + `・累進 違い ${d.ruishin.diff}（列 ${d.ruishin.chains[0]}／${d.ruishin.chains[1]}）・属性 違い ${d.attrs.diff}／${d.attrs.chunks} まとまり`
     + `・文字 ${d.texts ? '同じ' : '違う'}・レイヤ ${d.layers ? '同じ' : '違う'}・縮尺 ${d.scales ? '同じ' : '違う'}・線分の数 ${d.segments ? '同じ' : '違う'}・図形の数 ${d.entities ? '同じ' : '違う'}`
-    + `\n  画素（32×32 画素のます目で違った数）：${px || '調べられなかった'}`;
+    + `\n  画素（32×32 画素のます目で違った数）：${px || '比べられた表示なし'}${nv}`;
 }
 
 export function loadReportText(r: LoadCheckReport, lastEndedInCheck: boolean): string {
@@ -374,8 +450,12 @@ export function loadReportText(r: LoadCheckReport, lastEndedInCheck: boolean): s
   lines.push('同じか（今の形の 1 回目を基準に）：');
   for (const x of r.diffs) lines.push(diffLine(x.label, x.d));
   if (!r.diffs.length) lines.push('- 比べられた組がありません');
+  const vd = loadVerdict(r);
+  lines.push(vd.text);
+  if (vd.unverified.length) lines.push(`  未検証の項目：${vd.unverified.join('／')}`);
   const a = r.after;
-  lines.push(`終わったあと：その場かぎりの切り替え ${a.override ? '残っていない' : '残っている（要確認）'}・切り替え ${a.flags ? '今の形' : '本命のまま（要確認）'}・開発用の記録 ${a.devSame ? '前と同じ' : '変わった（要確認）'}`
+  lines.push(`後片付け：${a.cleanupOk === true ? '今の形に戻ったことを確かめた' : a.cleanupOk === false ? '今の形に戻っていない（要確認）' : '確かめられなかった（要確認）'}${a.note ? `（${a.note}）` : ''}`);
+  lines.push(`終わったあと：検査の形で開いている途中の読み込み ${a.override ? '残っていない' : '残っている（要確認）'}・切り替え ${a.flags ? '今の形' : '本命のまま（要確認）'}・開発用の記録 ${a.devSame ? '前と同じ' : '変わった（要確認）'}`
     + `・表示中の図面 ${a.sceneNow ? '今の形' : '持たない円あり（要確認）'}・吸着の索引 ${a.indexNow ? '今の形' : '何段かの升目（要確認）'}${a.reloaded ? '・後片付けで今の形に開き直した' : ''}・全体 ${r.totalMs} ms`);
   return lines.join('\n');
 }

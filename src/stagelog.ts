@@ -93,7 +93,10 @@ export const STAGE_NAMES: Record<string, string> = {
   'lc-step': 'ふだんの開き方で比べる 途中（a=何回目の開き直し、b=1:本命 0:今の形）',
   'lc-ok': 'ふだんの開き方で比べる 終わり',
   'lc-stop': 'ふだんの開き方で比べる 中断（a=1:中止 2:裏へ 3:別の図面 5:失敗、b=何回目の開き直し）',
-  'lc-free': 'ふだんの開き方で比べる 後片付け（a=1：今の形に戻っている）',
+  'lc-free': 'ふだんの開き方で比べる 後片付け（a=1：今の形に戻ったと確かめた 0：戻っていない 2：確かめられなかった）',
+  'lc-cancel': 'ふだんの開き方で比べる 開き直しを取りやめた',
+  'lc-clean': 'ふだんの開き方で比べる 後片付けで今の形に開き直す',
+  'lc-time': 'ふだんの開き方で比べる 時間切れ（a=何回目の開き直し）',
 };
 
 /** 段階を記録するたびに呼ぶ（確かめ用の「ふだんの開き方で比べる」が段階ごとの時間を取るためだけ。記録の中身は変えない） */
@@ -174,7 +177,7 @@ export function stageLaunch(interrupted: boolean): void {
   for (let k = list.length - 1; k >= 0 && list[k].l === launchNo; k--) {
     const s = list[k].s;
     if (s === 'lc-ok' || s === 'lc-stop' || s === 'lc-free') break;
-    if (s === 'lc' || s === 'lc-step') { lcOpen = true; break; }
+    if (s === 'lc' || s === 'lc-step' || s === 'lc-clean') { lcOpen = true; break; }
   }
   endedInCheck = lcOpen || !!last && ['k2', 'k2-step', 'k2-ok', 'k2-stop', 'a3', 'a3-step', 'a3-ok', 'a3-stop', 'sc', 'sc-step', 'sc-ok', 'sc-stop', 'dc', 'dc-step', 'dc-ok', 'dc-stop'].includes(last.s);
   launchNo++;
