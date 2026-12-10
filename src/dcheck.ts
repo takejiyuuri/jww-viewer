@@ -83,7 +83,7 @@ export interface SlicedExtra {
   usedCompared: number;
   /** 作りかけ・古い写しを使ったこま（0 のはず） */
   stale: number;
-  /** 動きを止めたあと：止めたときに作りかけだったか・出来上がったか・要したこま・時間（ms）・出来上がった絵の今と違う画素 */
+  /** 動きを止めたあと（上の回数には入れない）：止めたときに作りかけだったか・出来上がったか・要したこま・時間（ms）・出来上がった絵の今と違う画素 */
   stop: { pending: boolean; done: boolean; frames: number; ms: number; diff: number };
 }
 /** 分けて作る試作の決まった手順の確かめ（D-136）：古い写し・作りかけを使わないこと */
@@ -486,10 +486,11 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       jobs = 0; jobFrames = 0; stale = 0; selectMax = 0; allocMax = 0;
       const sl = await measure(`${label}：使い分け（分けて作る）`, views, (v) => useSelectSliced(v), () => { C.reset(); C.cancelJob(); slFail = 0; slLast = null; C.sliceCount = { starts: 0, done: 0, cancels: 0, copyDone: 0 }; }, true);
       const used = slUsed, usedDiff = slUsedDiff, usedCompared = slUsedCompared;
+      // 回数は操作の間だけ（止めたあとの分は stop に分けて書く）
+      const sc = { ...C.sliceCount };
       await tick(`${label}：動きを止めたあと`);
       const stop = await stopAndFinish(views[views.length - 1]);
       C.cancelJob();
-      const sc = C.sliceCount;
       rep.gestures.push({ label, now, a3, copy, select, sliced: {
         ...sl, jobs, jobFrames, starts: sc.starts, done: sc.done, cancels: sc.cancels, copyDone: sc.copyDone,
         selectMax: r1(selectMax), allocMax: r1(allocMax), used, usedDiff, usedCompared, stale, stop,
@@ -709,7 +710,7 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
       lines.push(`  分けて作る ${fr(sl.frames)}・作ったこま ${sl.rebuilt}（1 こまで作る作業の時間 ${fr(sl.rebuild)}／そのこま全体 ${fr(sl.rebuildFrame)}）・始めた ${sl.starts ?? 0}・出来上がった ${sl.done ?? 0}・取りやめた ${sl.cancels ?? 0}・写す形でそのこまに作れた ${sl.copyDone ?? 0}・1 回に要したこま 最大 ${sl.jobFrames}・${howText(sl.how)}（違う画素 ${sl.diff}・${sl.compared}）`);
       lines.push(`    始めるこまの最大：範囲を選ぶ ${sl.selectMax ?? 0} ms・置き場の確保 ${sl.allocMax ?? 0} ms ／ 出来上がった写しを使ったこま ${sl.used ?? 0}（毎こま比べた：違う画素 ${sl.usedDiff ?? 0}・${sl.usedCompared ?? 0}）・作りかけや古い写しを使ったこま ${sl.stale ?? 0}`);
       const st = sl.stop;
-      if (st) lines.push(st.pending ? `    動きを止めたあと：${st.done ? '出来上がった' : '出来上がらなかった'}（${st.frames} こま・${st.ms} ms）・その絵の今と違う画素 ${st.diff}` : `    動きを止めたあと：作りかけは無かった（今と違う画素 ${st.diff}）`);
+      if (st) lines.push(st.pending ? `    動きを止めたあと（上の回数とは別）：${st.done ? '出来上がった' : '出来上がらなかった'}（${st.frames} こま・${st.ms} ms）・その絵の今と違う画素 ${st.diff}` : `    動きを止めたあと：作りかけは無かった（今と違う画素 ${st.diff}）`);
     }
   }
   lines.push(`拡大鏡（使い分け）：今と違う画素 ${r.magnifier.diff}（${r.magnifier.compared} か所）`);
