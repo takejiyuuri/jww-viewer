@@ -42,6 +42,8 @@ export interface DrawMethod {
   /** 写しを作り直した回数と、作り直し 1 回の時間（ms） */
   rebuilt: number;
   rebuild: Frames;
+  /** 作り直した（分けて作るときは、作る作業をした）こまの、こま全体の時間（ms。描く・GPU の完了待ちを含む） */
+  rebuildFrame: Frames;
   /** 本体側で詰める形で作り直した回数 */
   packed: number;
   /** 図面の配列から直接詰める形で作り直した回数（ひと続きが写す本数の 0.5% を超えたとき。暫定の目安） */
@@ -61,8 +63,51 @@ export interface DrawGesture {
   copy: DrawMethod;
   select: DrawMethod;
   /** 使い分け・分けて作る（D-135 の試作）：直接詰める形を何こまかに分けて作り、作っている間は A3 か今で描く */
-  sliced?: DrawMethod & { jobs: number; jobFrames: number };
+  sliced?: DrawMethod & SlicedExtra;
 }
+/** 分けて作る試作の、数と時間の内訳（D-136） */
+export interface SlicedExtra {
+  jobs: number;
+  jobFrames: number;
+  /** 直接詰める形を分けて作り始めた・出来上がった・出来上がる前に取りやめた回数と、GPU の中で写す形でそのこまに作れた回数 */
+  starts: number;
+  done: number;
+  cancels: number;
+  copyDone: number;
+  /** 始めるこまの内訳のいちばん長い値（ms）：範囲を選ぶ（印を付ける・写す形を試す）・置き場の確保 */
+  selectMax: number;
+  allocMax: number;
+  /** 分けて作って出来上がった写しを使ったこまの数と、そのこまの今と違う画素（毎こま比べた） */
+  used: number;
+  usedDiff: number;
+  usedCompared: number;
+  /** 作りかけ・古い写しを使ったこま（0 のはず） */
+  stale: number;
+  /** 動きを止めたあと：止めたときに作りかけだったか・出来上がったか・要したこま・時間（ms）・出来上がった絵の今と違う画素 */
+  stop: { pending: boolean; done: boolean; frames: number; ms: number; diff: number };
+}
+/** 分けて作る試作の決まった手順の確かめ（D-136）：古い写し・作りかけを使わないこと */
+export interface SliceStaleCheck {
+  /** 調べられたか（図面の配列が無い・作る範囲に線分が無いときは調べない） */
+  ran: boolean;
+  note: string;
+  /** 1 つめの写しが出来上がったあと、その範囲を覆うと答えたか */
+  firstCovers: boolean;
+  /** 2 つめを作り始めたあと、1 つめ（古い写し）の範囲を覆わないと答えたか */
+  oldRefused: boolean;
+  /** 作りかけの間、2 つめの範囲を覆わないと答えたか（こまごと） */
+  pendingRefused: boolean;
+  /** 取りやめたあと、どちらの範囲も覆わないと答えたか */
+  cancelRefused: boolean;
+  /** 作り直して出来上がったあと、2 つめの範囲を覆うと答え、その写しで描いた絵の今と違う画素 */
+  finalCovers: boolean;
+  finalDiff: number;
+  /** 2 つめを作るのに要したこま */
+  frames: number;
+  /** 回数：始めた・出来上がった・取りやめた */
+  counts: { starts: number; done: number; cancels: number };
+}
+
 export interface FullViewResult {
   nowMs: number;
   firstMs: number;
@@ -96,6 +141,9 @@ export interface DrawReport {
   switchRule: { views: number; ratio: { sum: number; max: number; direct: number }; runs8192: { sum: number; max: number; packed: number } } | null;
   gestures: DrawGesture[];
   magnifier: { diff: number; compared: number };
+  /** 拡大鏡を分けて作る形で描いたとき：今と違う画素・比べたこま・写しが出来上がった所の数（4 か所のうち） */
+  magnifierSliced: { diff: number; compared: number; finished: number };
+  sliceStale: SliceStaleCheck | null;
   full: FullViewResult | null;
   glMade: number;
   glFreed: number;
@@ -140,7 +188,8 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
   const FR = Math.max(4, input.frames ?? 16);
   const rep: DrawReport = {
     run, width: W, height: H, segments: scene.lineColor.length, a3: { buildMs: 0, cpuKB: 0 }, index: { buildMs: 0, mb: 0 },
-    copy: { gpuMB: 0, capacity: 0, cpuKB: 0, maxRuns: 0, peakMB: 0 }, switchRule: null, gestures: [], magnifier: { diff: 0, compared: 0 }, full: null,
+    copy: { gpuMB: 0, capacity: 0, cpuKB: 0, maxRuns: 0, peakMB: 0 }, switchRule: null, gestures: [], magnifier: { diff: 0, compared: 0 },
+    magnifierSliced: { diff: 0, compared: 0, finished: 0 }, sliceStale: null, full: null,
     glMade: 0, glFreed: 0, released: false, liveAfter: 0, totalMs: 0,
   };
   if (input.fileBytes >= K2_MAX_FILE_BYTES) {
@@ -241,7 +290,7 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     const sum = (x: Uint32Array): number => x.reduce((s, v, k) => s + (k & 1 ? v : 0), 0);
     const bb = scene.bounds;
     const bw = Math.max(bb.maxX - bb.minX, 1e-6), bh = Math.max(bb.maxY - bb.minY, 1e-6);
-    type Use = { drawn: number; how: string; rebuilt: boolean; packed: boolean; direct?: boolean; ms: number };
+    type Use = { drawn: number; how: string; rebuilt: boolean; packed: boolean; direct?: boolean; ms: number; sliceCopy?: boolean };
     const useA3 = (v: View, ws = 1, w = W, h = H): Use => {
       const [x0, y0, x1, y1] = rectOf(v, 0, ws, w, h);
       runsSel = cullR.query(x0, y0, x1, y1); useCopy = false; R.lineHook = hook;
@@ -286,58 +335,63 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
     // 使い分け・分けて作る（D-135 の試作）。写しが覆っていればそのまま。作りかけが覆う間は 1 こまに SLICE_MS ほど進め、
     // そのこまは A3（効かなければ今の描き方）で描く。直接詰める形が要るときだけ分ける（GPU の中で写す形はそのこまで作る）
     const SLICE_MS = 4;
-    let slFail = 0, jobs = 0, jobFrames = 0;
+    let slFail = 0, jobs = 0, jobFrames = 0, stale = 0, selectMax = 0, allocMax = 0;
+    // 分けて作って出来上がった写しの番号（その写しを使ったこまを毎こま比べる）
+    let slicedSerial = -1;
     const fallback = (x0: number, y0: number, x1: number, y1: number, built: boolean, ms: number): Use => {
       const q = cullR.query(x0, y0, x1, y1);
       if (q) { runsSel = q; useCopy = false; R.lineHook = hook; return { drawn: sum(q), how: 'A3', rebuilt: built, packed: false, direct: built, ms }; }
       none();
       return { drawn: n, how: '今', rebuilt: built, packed: false, direct: built, ms };
     };
-    const copyUse = (built: boolean, ms: number, direct: boolean): Use => {
+    const copyUse = (x0: number, y0: number, x1: number, y1: number, zoom: number, built: boolean, ms: number, direct: boolean): Use => {
+      // 作りかけ・古い写し（この表示を覆わない写し）を使っていないか（0 のはず）
+      if (C.pending || !C.covers(x0, y0, x1, y1, zoom)) stale++;
       useCopy = true; runsSel = null; R.lineHook = hook;
-      return { drawn: C.count, how: '写し', rebuilt: built, packed: false, direct, ms };
+      return { drawn: C.count, how: '写し', rebuilt: built, packed: false, direct, ms, sliceCopy: C.serial === slicedSerial };
     };
     const step = (): { done: boolean; ms: number } => {
       const t = performance.now();
       const done = C.stepSliced(SLICE_MS);
-      if (done) { jobs++; jobFrames = Math.max(jobFrames, C.jobFrames); }
+      if (done) { jobs++; jobFrames = Math.max(jobFrames, C.jobFrames); slicedSerial = C.serial; }
       return { done, ms: performance.now() - t };
     };
     // 画素を比べたあと同じ表示でもう一度呼ばれたときは、作りかけを進めずに同じ描き方へ戻すだけにする（時間の数え方を変えないため）
     let slLast: View | null = null, slLastHow = '';
-    const useSelectSliced = (v: View): Use => {
-      const [x0, y0, x1, y1] = rectOf(v, 0);
+    const useSelectSliced = (v: View, ws = 1, w = W, h = H): Use => {
+      const [x0, y0, x1, y1] = rectOf(v, 0, ws, w, h);
       if (v === slLast) {
-        if (slLastHow === '写し') return copyUse(false, 0, false);
+        if (slLastHow === '写し') return copyUse(x0, y0, x1, y1, v.zoom, false, 0, false);
         if (slLastHow === 'A3') return fallback(x0, y0, x1, y1, false, 0);
         none();
         return { drawn: n, how: '今', rebuilt: false, packed: false, ms: 0 };
       }
-      const u = useSelectSlicedNew(v, x0, y0, x1, y1);
+      const u = useSelectSlicedNew(v, x0, y0, x1, y1, ws, w, h);
       slLast = v; slLastHow = u.how;
       return u;
     };
-    const useSelectSlicedNew = (v: View, x0: number, y0: number, x1: number, y1: number): Use => {
-      if (C.covers(x0, y0, x1, y1, v.zoom)) { C.cancelJob(); return copyUse(false, 0, false); }
+    const useSelectSlicedNew = (v: View, x0: number, y0: number, x1: number, y1: number, ws: number, w: number, h: number): Use => {
+      if (C.covers(x0, y0, x1, y1, v.zoom)) { C.cancelJob(); return copyUse(x0, y0, x1, y1, v.zoom, false, 0, false); }
       if (C.pendingCovers(x0, y0, x1, y1, v.zoom)) {
         const r = step();
-        return r.done ? copyUse(true, r.ms, true) : fallback(x0, y0, x1, y1, true, r.ms);
+        return r.done ? copyUse(x0, y0, x1, y1, v.zoom, true, r.ms, true) : fallback(x0, y0, x1, y1, true, r.ms);
       }
       C.cancelJob();
       const q = cullR.query(x0, y0, x1, y1);
       if (q) { runsSel = q; useCopy = false; R.lineHook = hook; return { drawn: sum(q), how: 'A3', rebuilt: false, packed: false, ms: 0 }; }
       if ((x1 - x0) * (y1 - y0) * 16 < bw * bh && !(slFail && v.zoom <= slFail)) {
-        const [p0, q0, p1, q1] = rectOf(v, 1);
+        const [p0, q0, p1, q1] = rectOf(v, 1, ws, w, h);
         const t = performance.now();
         const how = C.startSliced(p0, q0, p1, q1, v.zoom, src, arr);
+        selectMax = Math.max(selectMax, C.lastStart.select); allocMax = Math.max(allocMax, C.lastStart.alloc);
         rep.copy.maxRuns = Math.max(rep.copy.maxRuns, C.runCount);
-        if (how === 'done') { jobs++; jobFrames = Math.max(jobFrames, 1); slFail = 0; return copyUse(true, performance.now() - t, false); }
+        if (how === 'done') { jobs++; jobFrames = Math.max(jobFrames, 1); slFail = 0; return copyUse(x0, y0, x1, y1, v.zoom, true, performance.now() - t, false); }
         if (how === 'fail') slFail = v.zoom;
         else {
           slFail = 0;
           const r = step();
           const ms = performance.now() - t;
-          return r.done ? copyUse(true, ms, true) : fallback(x0, y0, x1, y1, true, ms);
+          return r.done ? copyUse(x0, y0, x1, y1, v.zoom, true, ms, true) : fallback(x0, y0, x1, y1, true, ms);
         }
       }
       none();
@@ -376,23 +430,48 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       ['続けて拡大縮小', seq((k) => ({ cx: px, cy: py, zoom: z * 8 * Math.pow(8, 0.5 - 0.5 * Math.cos((k / (FR - 1)) * Math.PI * 4)) }))],
       ['速く拡大縮小', seq((k) => ({ cx: px + ((k % 3) * W * 0.05) / (z * 16), cy: py, zoom: z * (k % 2 ? 64 : 4) }))],
     ];
+    let slUsed = 0, slUsedDiff = 0, slUsedCompared = 0;
+    // 動きを止めたとき：最後の表示のまま、作りかけが出来上がるまで（最大 400 こま）描き続ける
+    const stopAndFinish = async (last: View): Promise<SlicedExtra['stop']> => {
+      const res = { pending: C.pending, done: false, frames: 0, ms: 0, diff: 0 };
+      if (!res.pending) return res;
+      const t = performance.now();
+      let u: Use | null = null;
+      for (let k = 0; k < 400; k++) {
+        const v = { ...last };
+        u = useSelectSliced(v); R.draw(v, dpr); sync();
+        res.frames++;
+        if (!C.pending) break;
+        if (k % 16 === 15) await tick('動きを止めたあと、写しが出来上がるのを待っています');
+      }
+      res.ms = r1(performance.now() - t);
+      res.done = !C.pending && !!u && u.how === '写し';
+      read(BB); none(); R.draw(last, dpr); read(AA); res.diff = differ(AA, BB);
+      return res;
+    };
     const measure = async (label: string, views: View[], use: (v: View) => Use, reset: () => void, check: boolean): Promise<DrawMethod> => {
       reset();
-      const tt: number[] = [], tr: number[] = [], how: Record<string, number> = {};
+      const tt: number[] = [], tr: number[] = [], tf: number[] = [], how: Record<string, number> = {};
       let rebuilt = 0, packed = 0, direct = 0, diff = 0, compared = 0, drawn = 0;
+      slUsed = 0; slUsedDiff = 0; slUsedCompared = 0;
       for (let k = 0; k < views.length; k++) {
         const v = views[k];
         const t0 = performance.now(); const c = use(v); R.draw(v, dpr); sync(); tt.push(performance.now() - t0);
         drawn += c.drawn; how[c.how] = (how[c.how] ?? 0) + 1;
-        if (c.rebuilt) { rebuilt++; tr.push(c.ms); if (c.packed) packed++; if (c.direct) direct++; }
-        if (check && (k % 4 === 0 || k === views.length - 1)) {
-          read(BB); none(); R.draw(v, dpr); read(AA); diff += differ(AA, BB); compared++;
+        if (c.rebuilt) { rebuilt++; tr.push(c.ms); tf.push(tt[tt.length - 1]); if (c.packed) packed++; if (c.direct) direct++; }
+        if (c.sliceCopy) slUsed++;
+        // 分けて作って出来上がった写しを使ったこまは、毎こま比べる（D-136）
+        if (check && (k % 4 === 0 || k === views.length - 1 || c.sliceCopy)) {
+          read(BB); none(); R.draw(v, dpr); read(AA);
+          const d = differ(AA, BB);
+          diff += d; compared++;
+          if (c.sliceCopy) { slUsedDiff += d; slUsedCompared++; }
           use(v);
         }
         if (k % 4 === 3) await tick(`${label}（${k + 1}/${views.length}）`);
       }
       none();
-      return { frames: stats(tt), rebuilt, rebuild: stats(tr), packed, direct, diff, compared, how, share: r1((drawn / views.length / Math.max(1, n)) * 100) };
+      return { frames: stats(tt), rebuilt, rebuild: stats(tr), rebuildFrame: stats(tf), packed, direct, diff, compared, how, share: r1((drawn / views.length / Math.max(1, n)) * 100) };
     };
     for (const [label, views] of gestures) {
       await tick(`${label}：今の描き方`);
@@ -404,10 +483,17 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       await tick(`${label}：使い分け`);
       const select = await measure(`${label}：使い分け`, views, (v) => useSelect(v), () => { C.reset(); selFail = 0; }, true);
       await tick(`${label}：使い分け（分けて作る）`);
-      jobs = 0; jobFrames = 0;
-      const sl = await measure(`${label}：使い分け（分けて作る）`, views, useSelectSliced, () => { C.reset(); C.cancelJob(); slFail = 0; slLast = null; }, true);
+      jobs = 0; jobFrames = 0; stale = 0; selectMax = 0; allocMax = 0;
+      const sl = await measure(`${label}：使い分け（分けて作る）`, views, (v) => useSelectSliced(v), () => { C.reset(); C.cancelJob(); slFail = 0; slLast = null; C.sliceCount = { starts: 0, done: 0, cancels: 0, copyDone: 0 }; }, true);
+      const used = slUsed, usedDiff = slUsedDiff, usedCompared = slUsedCompared;
+      await tick(`${label}：動きを止めたあと`);
+      const stop = await stopAndFinish(views[views.length - 1]);
       C.cancelJob();
-      rep.gestures.push({ label, now, a3, copy, select, sliced: { ...sl, jobs, jobFrames } });
+      const sc = C.sliceCount;
+      rep.gestures.push({ label, now, a3, copy, select, sliced: {
+        ...sl, jobs, jobFrames, starts: sc.starts, done: sc.done, cancels: sc.cancels, copyDone: sc.copyDone,
+        selectMax: r1(selectMax), allocMax: r1(allocMax), used, usedDiff, usedCompared, stale, stop,
+      } });
     }
     rep.copy.gpuMB = r1(C.gpuBytes / 1048576); rep.copy.capacity = C.capacity; rep.copy.cpuKB = Math.round(C.cpuBytes / 1024);
     // 切り替えの目安の比べ：使い分けで作り直した所を、本数の 0.5%（暫定）と、ひと続き 8,192 の 2 通りで作り直して時間を測る
@@ -439,6 +525,71 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       useSelect(v, 1.6, size, size); R.drawInset(v, 0, 0, size, size, dpr); read(BB);
       none();
       rep.magnifier.diff += differ(AA, BB); rep.magnifier.compared++;
+    }
+    // 拡大鏡を分けて作る形で：4 か所で、作りかけのこま（A3 か今）と出来上がった写しのこまを今と比べる（D-136）
+    await tick('拡大鏡で比べています（分けて作る）');
+    for (let k = 0; k < 4; k++) {
+      const v: View = { cx: px + ((k - 1.5) * 40) / (fit * 16), cy: py + ((k % 2) * 30) / (fit * 16), zoom: fit * 16 * 4 };
+      g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT);
+      none(); R.drawInset(v, 0, 0, size, size, dpr); read(AA);
+      C.reset(); C.cancelJob(); slFail = 0; slLast = null;
+      let u: Use | null = null;
+      for (let f = 0; f < 400; f++) {
+        const vf = { ...v };
+        g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT);
+        u = useSelectSliced(vf, 1.6, size, size); R.drawInset(vf, 0, 0, size, size, dpr); read(BB);
+        // 1 こまめと、出来上がったこま（作りかけが無くなったこま）を比べる
+        if (f === 0 || !C.pending) { rep.magnifierSliced.diff += differ(AA, BB); rep.magnifierSliced.compared++; }
+        if (!C.pending) break;
+      }
+      if (u && u.how === '写し') rep.magnifierSliced.finished++;
+      none();
+    }
+    // 古い写し・作りかけを使わないことの確かめ（D-136）。直接詰める形を必ず通すため、切り替えの目安を 0 にして始める
+    await tick('古い写し・作りかけを使わないか確かめています');
+    {
+      const sc: SliceStaleCheck = {
+        ran: false, note: '', firstCovers: false, oldRefused: false, pendingRefused: true, cancelRefused: false,
+        finalCovers: false, finalDiff: -1, frames: 0, counts: { starts: 0, done: 0, cancels: 0 },
+      };
+      const vA: View = { cx: px, cy: py, zoom: fit * 16 };
+      const vB: View = { cx: px + (W * 1.5) / (fit * 16), cy: py + (H * 0.5) / (fit * 16), zoom: fit * 16 };
+      const [a0, b0, a1, b1] = rectOf(vA, 0), [c0, d0, c1, d1] = rectOf(vB, 0);
+      const [pa0, qa0, pa1, qa1] = rectOf(vA, 1), [pb0, qb0, pb1, qb1] = rectOf(vB, 1);
+      C.reset(); C.cancelJob(); C.sliceCount = { starts: 0, done: 0, cancels: 0, copyDone: 0 };
+      const finish = (): number => { let f = 0; while (C.pending && f < 100000) { C.stepSliced(SLICE_MS); f++; } return f; };
+      if (!arr) sc.note = '図面の配列が無い（円の線分を持たない形）ので直接詰める形は使わない';
+      else if (C.startSliced(pa0, qa0, pa1, qa1, vA.zoom, src, arr, 0) !== 'started') sc.note = '1 つめの範囲で分けて作る形にならなかった（線分が無いなど）';
+      else {
+        finish(); sync();
+        sc.firstCovers = C.covers(a0, b0, a1, b1, vA.zoom);
+        if (C.startSliced(pb0, qb0, pb1, qb1, vB.zoom, src, arr, 0) !== 'started') sc.note = '2 つめの範囲で分けて作る形にならなかった';
+        else {
+          sc.ran = true;
+          sc.oldRefused = !C.covers(a0, b0, a1, b1, vA.zoom);
+          // 途中まで（印の 1 語＝32 本分だけ）進めて、作りかけの間は覆わないと答えるか。そのあと取りやめる
+          C.stepSliced(SLICE_MS, 1);
+          if (!C.pending) sc.note = '2 つめが 1 語で出来上がった（小さすぎて途中を調べられない）';
+          if (C.covers(c0, d0, c1, d1, vB.zoom) && C.pending) sc.pendingRefused = false;
+          C.cancelJob();
+          sc.cancelRefused = !C.covers(a0, b0, a1, b1, vA.zoom) && !C.covers(c0, d0, c1, d1, vB.zoom) && !C.pending;
+          C.startSliced(pb0, qb0, pb1, qb1, vB.zoom, src, arr, 0);
+          let f = 0;
+          // 作り直しは 1 こまに印の 64 語ずつ進めて、毎回「作りかけの間は覆わない」を確かめる
+          while (C.pending && f < 100000) {
+            if (C.covers(c0, d0, c1, d1, vB.zoom)) sc.pendingRefused = false;
+            C.stepSliced(SLICE_MS, 64); f++;
+          }
+          sc.frames = f;
+          sc.finalCovers = C.covers(c0, d0, c1, d1, vB.zoom);
+          none(); R.draw(vB, dpr); read(AA);
+          useCopy = true; runsSel = null; R.lineHook = hook; R.draw(vB, dpr); read(BB); none();
+          sc.finalDiff = differ(AA, BB);
+        }
+      }
+      sc.counts = { starts: C.sliceCount.starts, done: C.sliceCount.done, cancels: C.sliceCount.cancels };
+      rep.sliceStale = sc;
+      C.reset(); C.cancelJob();
     }
     // 写しはここで捨てる（全体表示の作り置きの検査と同時に持たない）
     C.release(); comp = null;
@@ -554,9 +705,22 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
     lines.push(`  写し ${fr(g.copy.frames)}・作り直し ${g.copy.rebuilt} 回 ${fr(g.copy.rebuild)}・詰めた ${g.copy.packed}・直接 ${g.copy.direct}・${howText(g.copy.how)}（違う画素 ${g.copy.diff}・${g.copy.compared}）`);
     lines.push(`  使い分け ${fr(g.select.frames)}・作り直し ${g.select.rebuilt} 回 ${fr(g.select.rebuild)}・詰めた ${g.select.packed}・直接 ${g.select.direct}・${howText(g.select.how)}（違う画素 ${g.select.diff}・${g.select.compared}）`);
     const sl = g.sliced;
-    if (sl) lines.push(`  分けて作る ${fr(sl.frames)}・作ったこま ${sl.rebuilt}（1 こまで作った時間 ${fr(sl.rebuild)}）・出来上がり ${sl.jobs} 回・1 回に要したこま 最大 ${sl.jobFrames}・${howText(sl.how)}（違う画素 ${sl.diff}・${sl.compared}）`);
+    if (sl) {
+      lines.push(`  分けて作る ${fr(sl.frames)}・作ったこま ${sl.rebuilt}（1 こまで作る作業の時間 ${fr(sl.rebuild)}／そのこま全体 ${fr(sl.rebuildFrame)}）・始めた ${sl.starts ?? 0}・出来上がった ${sl.done ?? 0}・取りやめた ${sl.cancels ?? 0}・写す形でそのこまに作れた ${sl.copyDone ?? 0}・1 回に要したこま 最大 ${sl.jobFrames}・${howText(sl.how)}（違う画素 ${sl.diff}・${sl.compared}）`);
+      lines.push(`    始めるこまの最大：範囲を選ぶ ${sl.selectMax ?? 0} ms・置き場の確保 ${sl.allocMax ?? 0} ms ／ 出来上がった写しを使ったこま ${sl.used ?? 0}（毎こま比べた：違う画素 ${sl.usedDiff ?? 0}・${sl.usedCompared ?? 0}）・作りかけや古い写しを使ったこま ${sl.stale ?? 0}`);
+      const st = sl.stop;
+      if (st) lines.push(st.pending ? `    動きを止めたあと：${st.done ? '出来上がった' : '出来上がらなかった'}（${st.frames} こま・${st.ms} ms）・その絵の今と違う画素 ${st.diff}` : `    動きを止めたあと：作りかけは無かった（今と違う画素 ${st.diff}）`);
+    }
   }
   lines.push(`拡大鏡（使い分け）：今と違う画素 ${r.magnifier.diff}（${r.magnifier.compared} か所）`);
+  const ms = r.magnifierSliced;
+  if (ms) lines.push(`拡大鏡（分けて作る）：今と違う画素 ${ms.diff}（比べたこま ${ms.compared}・写しが出来上がった所 ${ms.finished}／4）`);
+  const ss = r.sliceStale;
+  if (ss) {
+    lines.push(ss.ran
+      ? `古い写し・作りかけを使わないか（分けて作る）：出来上がった写しは覆う ${ss.firstCovers ? '○' : '×'}・次を作り始めたら古い写しを使わない ${ss.oldRefused ? '○' : '×'}・作りかけの間は使わない ${ss.pendingRefused ? '○' : '×'}・取りやめたら使わない ${ss.cancelRefused ? '○' : '×'}・作り直して出来上がったら使う ${ss.finalCovers ? '○' : '×'}（${ss.frames} こま、今と違う画素 ${ss.finalDiff}）・始めた ${ss.counts.starts}・出来上がった ${ss.counts.done}・取りやめた ${ss.counts.cancels}`
+      : `古い写し・作りかけを使わないか（分けて作る）：調べなかった（${ss.note}）`);
+  }
   const sw = r.switchRule;
   if (sw) {
     lines.push(`切り替えの目安の比べ（使い分けで作り直した ${sw.views} か所を作り直した合計／いちばん長い 1 回 ms）：本数の 0.5% ${sw.ratio.sum}／${sw.ratio.max}（直接 ${sw.ratio.direct}）・ひと続き 8,192 ${sw.runs8192.sum}／${sw.runs8192.max}（本体側で詰めた ${sw.runs8192.packed}）`);

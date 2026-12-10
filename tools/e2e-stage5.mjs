@@ -811,6 +811,15 @@ await setDev(null);
   check('D1 描き方の比べ：9 つの操作で A3・詰めた写し・使い分け・分けて作る（D-135 の試作）が今の描き方と画素が同じ、拡大鏡も同じ',
     !dc.ok.error && !dc.ok.stopped && dc.ok.gestures.length === 9 && dc.ok.gestures.every((g) => [g.a3, g.copy, g.select, g.sliced].every((x) => x.diff === 0 && x.compared > 0)) && dc.ok.magnifier.diff === 0 && dc.ok.magnifier.compared === 4,
     { gestures: dc.ok.gestures.map((g) => [g.label, g.a3.diff, g.copy.diff, g.select.diff]), error: dc.ok.error });
+  check('D1 分けて作る（D-136）：作りかけ・古い写しを使ったこま 0、出来上がった写しを使ったこまは毎こま画素が同じ、止めたら出来上がって画素が同じ、拡大鏡も同じ',
+    dc.ok.gestures.every((g) => g.sliced.stale === 0 && g.sliced.usedDiff === 0 && g.sliced.usedCompared === g.sliced.used && g.sliced.stop.diff === 0 && (!g.sliced.stop.pending || g.sliced.stop.done)
+      && g.sliced.starts >= g.sliced.done && g.sliced.rebuildFrame.max >= g.sliced.rebuild.max)
+      && dc.ok.magnifierSliced.diff === 0 && dc.ok.magnifierSliced.compared >= 4 && /始めた \d+・出来上がった \d+・取りやめた \d+/.test(dc.text) && /拡大鏡（分けて作る）/.test(dc.text),
+    { gestures: dc.ok.gestures.map((g) => [g.label, g.sliced.stale, g.sliced.used, g.sliced.usedDiff, g.sliced.starts, g.sliced.done, g.sliced.cancels, g.sliced.stop]), mag: dc.ok.magnifierSliced });
+  check('D1 分けて作る（D-136）：次を作り始めたら古い写しを使わず、作りかけ・取りやめたあとも使わず、出来上がったら使って今と画素が同じ。回数は始めた・出来上がった・取りやめたを分けて数える',
+    !!dc.ok.sliceStale && dc.ok.sliceStale.ran && dc.ok.sliceStale.firstCovers && dc.ok.sliceStale.oldRefused && dc.ok.sliceStale.pendingRefused && dc.ok.sliceStale.cancelRefused
+      && dc.ok.sliceStale.finalCovers && dc.ok.sliceStale.finalDiff === 0 && dc.ok.sliceStale.counts.starts === 3 && dc.ok.sliceStale.counts.done === 2 && dc.ok.sliceStale.counts.cancels === 1,
+    { stale: dc.ok.sliceStale });
   check('D1 全体表示の作り置き：同じ表示なら今と同じ絵。位置・倍率・レイヤ・線色・画面の大きさ・背景・図面が変わったら古い絵を使わない、手放したあとも使わない',
     dc.ok.full && dc.ok.full.diff === 0 && dc.ok.full.blitError === 0 && dc.ok.full.changes.length === 7 && dc.ok.full.changes.every((c) => c.refused && c.diff === 0) && dc.ok.full.releasedRefused,
     { full: dc.ok.full && { diff: dc.ok.full.diff, changes: dc.ok.full.changes, rel: dc.ok.full.releasedRefused } });

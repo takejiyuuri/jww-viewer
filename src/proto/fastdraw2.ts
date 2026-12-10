@@ -315,6 +315,19 @@ export class CompactDraw {
   /** 直近に分けて作った写しの、作り始めから出来上がりまでのこま数と、作るのに使った時間の合計（ms） */
   jobFrames = 0;
   jobMs = 0;
+  /**
+   * 分けて作る回数（D-136）：始めた（直接詰める形を分けて作り始めた）・出来上がった・取りやめた（出来上がる前に捨てた）。
+   * GPU の中で写す形がそのこまで作れたときは copyDone に数える（分けていない）
+   */
+  sliceCount = { starts: 0, done: 0, cancels: 0, copyDone: 0 };
+  /** 写しを作り終えるたびに 1 増える番号（古い写しを使っていないかを呼ぶ側で確かめる） */
+  serial = 0;
+  /** 直近の startSliced の内訳（ms）：範囲を選ぶ（印を付ける・GPU の中で写す形を試す）・置き場を用意する（配列の確保） */
+  lastStart = { select: 0, alloc: 0 };
+  /** 作りかけがあるか */
+  get pending(): boolean {
+    return this.job !== null;
+  }
 
   /** 作りかけの写しの範囲（無ければ null） */
   get pendingRect(): [number, number, number, number] | null {
@@ -329,6 +342,7 @@ export class CompactDraw {
 
   /** 作りかけをやめる（置き場はそのまま。次に作るときに上書きする） */
   cancelJob(): void {
+    if (this.job) this.sliceCount.cancels++;
     this.job = null;
   }
 
@@ -340,20 +354,28 @@ export class CompactDraw {
     arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array } | null,
     ratio = CompactDraw.SWITCH_RATIO): 'done' | 'started' | 'fail' {
     const t = performance.now();
-    this.job = null;
+    this.cancelJob();
+    this.lastStart = { select: 0, alloc: 0 };
     if (this.prepareCopy(x0, y0, x1, y1, zoom, src, CompactDraw.SWITCH_RUNS, ratio)) {
       this.lastHow = '写す'; this.lastMs = performance.now() - t; this.jobFrames = 1; this.jobMs = this.lastMs;
+      this.lastStart.select = this.lastMs;
+      this.sliceCount.copyDone++; this.serial++;
       return 'done';
     }
-    if (!this.tooManyRuns || !arr) { this.lastMs = performance.now() - t; return 'fail'; }
+    if (!this.tooManyRuns || !arr) { this.lastMs = performance.now() - t; this.lastStart.select = this.lastMs; return 'fail'; }
     // 印は prepareCopy で付けてある
     const bits = this.bits;
     let total = 0;
     for (let w = 0; w < bits.length; w++) { let v = bits[w]; while (v) { v &= v - 1; total++; } }
-    if (total > this.cap) { this.reset(); this.lastMs = performance.now() - t; return 'fail'; }
+    if (total > this.cap) { this.reset(); this.lastMs = performance.now() - t; this.lastStart.select = this.lastMs; return 'fail'; }
+    const ta = performance.now();
+    this.lastStart.select = ta - t;
     this.ensure(total);
+    // 作りかけの間は写しを使わない（範囲を消す。置き場の中身は作り直しで上書きされる）
     this.reset();
+    this.lastStart.alloc = performance.now() - ta;
     this.job = { rect: [x0, y0, x1, y1], zoom, w: 0, at: 0, used: 0, prevI: -2, prevJoin: NOT_JOINED, total, arr };
+    this.sliceCount.starts++;
     this.lastHow = '直接';
     this.jobFrames = 0;
     this.jobMs = performance.now() - t;
@@ -361,10 +383,10 @@ export class CompactDraw {
   }
 
   /**
-   * 作りかけを budget ms ほど進める（32 本ごとに時間を見る）。出来上がったら true（そのこまから写しを使える）。
+   * 作りかけを budget ms ほど進める（印の 32 語＝1,024 本ごとに時間を見る。印の無い語を飛ばすときも同じ間隔で見る）。出来上がったら true（そのこまから写しを使える）。
    * 詰める中身と順番は prepareDirect とまったく同じ
    */
-  stepSliced(budget: number): boolean {
+  stepSliced(budget: number, maxWords = Infinity): boolean {
     const j = this.job;
     if (!j) return false;
     const t = performance.now();
@@ -395,14 +417,17 @@ export class CompactDraw {
       prevI = i; prevJoin = e;
       if (++used === STAGE) flush();
     };
-    let w = j.w;
+    let w = j.w, words = 0;
     for (; w < bits.length; w++) {
       let v = bits[w];
-      if (v === 0) continue;
-      const base = w * 32;
-      if (v === 0xffffffff) { const end = Math.min(n, base + 32); for (let i = base; i < end; i++) one(i); }
-      else while (v) { const low = v & -v; one(base + 31 - Math.clz32(low)); v ^= low; }
-      if ((w & 31) === 31 && performance.now() - t >= budget) { w++; break; }
+      if (v !== 0) {
+        const base = w * 32;
+        if (v === 0xffffffff) { const end = Math.min(n, base + 32); for (let i = base; i < end; i++) one(i); }
+        else while (v) { const low = v & -v; one(base + 31 - Math.clz32(low)); v ^= low; }
+      }
+      // 印の無い語を飛ばすときも、同じ間隔で時間を見る（D-136）
+      // maxWords は確かめ用（作りかけの途中で止めて調べるため）。ふだんは使わない
+      if (++words >= maxWords || ((w & 31) === 31 && performance.now() - t >= budget)) { w++; break; }
     }
     // 区切りのこまでは、たまった分を送っておく（次のこまで続きから詰める）
     flush();
@@ -415,12 +440,13 @@ export class CompactDraw {
     this.zoom = j.zoom;
     this.lastMs = this.jobMs;
     this.job = null;
+    this.sliceCount.done++; this.serial++;
     return true;
   }
 
   release(): void {
     const gl = this.gl;
-    this.job = null;
+    this.cancelJob();
     for (const b of this.bufs) gl.deleteBuffer(b);
     gl.deleteBuffer(this.corner);
     gl.deleteVertexArray(this.vao);

@@ -3951,8 +3951,13 @@ class App {
         fileBytes: this.info?.fileBytes ?? this.shownSize,
       }, ctl, (text) => k2Say(`描き方を比べています：${text}`)).then((r) => {
         drawText = [drawReportText(r, lastLaunchEndedInCheck()), this.checkHeader()].join('\n');
-        const diff = r.gestures.reduce((a, g) => a + g.a3.diff + g.copy.diff + g.select.diff, 0) + r.magnifier.diff + (r.full ? r.full.diff + r.full.changes.reduce((a, c) => a + c.diff, 0) : 0);
-        const reuse = r.full ? r.full.changes.filter((c) => !c.refused).length + (r.full.releasedRefused ? 0 : 1) : 0;
+        const diff = r.gestures.reduce((a, g) => a + g.a3.diff + g.copy.diff + g.select.diff + (g.sliced ? g.sliced.diff + g.sliced.stop.diff : 0), 0) + r.magnifier.diff + r.magnifierSliced.diff
+          + (r.sliceStale?.ran ? r.sliceStale.finalDiff : 0) + (r.full ? r.full.diff + r.full.changes.reduce((a, c) => a + c.diff, 0) : 0);
+        // 古い絵・作りかけの写しを使ってしまった所（分けて作る試作の決まった手順の確かめで × になった所も数える）
+        const ss = r.sliceStale;
+        const sliceBad = r.gestures.reduce((a, g) => a + (g.sliced?.stale ?? 0), 0)
+          + (ss?.ran ? [ss.firstCovers, ss.oldRefused, ss.pendingRefused, ss.cancelRefused, ss.finalCovers].filter((x) => !x).length : 0);
+        const reuse = (r.full ? r.full.changes.filter((c) => !c.refused).length + (r.full.releasedRefused ? 0 : 1) : 0) + sliceBad;
         const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
         k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
           : r.stopped ? `止めました：${r.stopped}（${tidy}）`
