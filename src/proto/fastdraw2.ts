@@ -302,8 +302,125 @@ export class CompactDraw {
     return true;
   }
 
+  // ---------------------------------------------------------------- 分けて作る（D-135 の試作）
+
+  /**
+   * 直接詰める形を、何こまかに分けて作るときの途中の状態。作っている間は写しを使わない
+   * （rect は null のまま。呼ぶ側はそのこまを今の描き方か A3 で描く。画面は今と同じ）
+   */
+  private job: {
+    rect: [number, number, number, number]; zoom: number; w: number; at: number; used: number; prevI: number; prevJoin: number; total: number;
+    arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array };
+  } | null = null;
+  /** 直近に分けて作った写しの、作り始めから出来上がりまでのこま数と、作るのに使った時間の合計（ms） */
+  jobFrames = 0;
+  jobMs = 0;
+
+  /** 作りかけの写しの範囲（無ければ null） */
+  get pendingRect(): [number, number, number, number] | null {
+    return this.job ? this.job.rect : null;
+  }
+
+  /** 作りかけの写しが、この表示（範囲と倍率）を覆うか */
+  pendingCovers(x0: number, y0: number, x1: number, y1: number, zoom: number): boolean {
+    const r = this.job?.rect;
+    return !!r && x0 >= r[0] && y0 >= r[1] && x1 <= r[2] && y1 <= r[3] && zoom <= this.job!.zoom * 4;
+  }
+
+  /** 作りかけをやめる（置き場はそのまま。次に作るときに上書きする） */
+  cancelJob(): void {
+    this.job = null;
+  }
+
+  /**
+   * 分けて作り始める。まず GPU の中で写す形を試し（速いのでそのこまで作り切る。作れたら 'done'）、
+   * ひと続きが多すぎて図面の配列があれば、直接詰める形を分けて作り始める（'started'）。どちらも作れなければ 'fail'
+   */
+  startSliced(x0: number, y0: number, x1: number, y1: number, zoom: number, src: WebGLBuffer[],
+    arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array } | null,
+    ratio = CompactDraw.SWITCH_RATIO): 'done' | 'started' | 'fail' {
+    const t = performance.now();
+    this.job = null;
+    if (this.prepareCopy(x0, y0, x1, y1, zoom, src, CompactDraw.SWITCH_RUNS, ratio)) {
+      this.lastHow = '写す'; this.lastMs = performance.now() - t; this.jobFrames = 1; this.jobMs = this.lastMs;
+      return 'done';
+    }
+    if (!this.tooManyRuns || !arr) { this.lastMs = performance.now() - t; return 'fail'; }
+    // 印は prepareCopy で付けてある
+    const bits = this.bits;
+    let total = 0;
+    for (let w = 0; w < bits.length; w++) { let v = bits[w]; while (v) { v &= v - 1; total++; } }
+    if (total > this.cap) { this.reset(); this.lastMs = performance.now() - t; return 'fail'; }
+    this.ensure(total);
+    this.reset();
+    this.job = { rect: [x0, y0, x1, y1], zoom, w: 0, at: 0, used: 0, prevI: -2, prevJoin: NOT_JOINED, total, arr };
+    this.lastHow = '直接';
+    this.jobFrames = 0;
+    this.jobMs = performance.now() - t;
+    return 'started';
+  }
+
+  /**
+   * 作りかけを budget ms ほど進める（32 本ごとに時間を見る）。出来上がったら true（そのこまから写しを使える）。
+   * 詰める中身と順番は prepareDirect とまったく同じ
+   */
+  stepSliced(budget: number): boolean {
+    const j = this.job;
+    if (!j) return false;
+    const t = performance.now();
+    const gl = this.gl, n = this.n, bits = this.bits;
+    const STAGE = 1 << 15;
+    if (!this.stage) {
+      this.stage = { pos: new Float32Array(STAGE * 4), color: new Uint16Array(STAGE), layer: new Uint8Array(STAGE), join: new Int16Array(STAGE * 2), style: new Uint8Array(STAGE), dist: new Float32Array(STAGE) };
+      this.tempBytes = Object.values(this.stage).reduce((a, x) => a + x.byteLength, 0);
+    }
+    const st = this.stage;
+    const { pos, color, layer, style, dist } = j.arr;
+    const minCos = Math.cos(JOIN_MAX_TURN);
+    let at = j.at, used = j.used, prevI = j.prevI, prevJoin = j.prevJoin;
+    const flush = (): void => {
+      if (used === 0) return;
+      const put = (k: number, data: ArrayBufferView, bytes: number): void => { gl.bindBuffer(gl.ARRAY_BUFFER, this.bufs[k]); gl.bufferSubData(gl.ARRAY_BUFFER, at * bytes, data); };
+      put(0, st.pos.subarray(0, used * 4), 16); put(1, st.color.subarray(0, used), 2); put(2, st.layer.subarray(0, used), 1);
+      put(3, st.join.subarray(0, used * 2), 4); put(4, st.style.subarray(0, used), 1); put(5, st.dist.subarray(0, used), 4);
+      at += used; used = 0;
+    };
+    const one = (i: number): void => {
+      const o = used * 4, p = i * 4;
+      st.pos[o] = pos[p]; st.pos[o + 1] = pos[p + 1]; st.pos[o + 2] = pos[p + 2]; st.pos[o + 3] = pos[p + 3];
+      st.color[used] = color[i]; st.layer[used] = layer[i]; st.style[used] = style[i]; st.dist[used] = dist[i];
+      st.join[used * 2] = i === 0 ? NOT_JOINED : prevI === i - 1 ? prevJoin : joinAt(pos, color, layer, i, minCos);
+      const e = i + 1 < n ? joinAt(pos, color, layer, i + 1, minCos) : NOT_JOINED;
+      st.join[used * 2 + 1] = e;
+      prevI = i; prevJoin = e;
+      if (++used === STAGE) flush();
+    };
+    let w = j.w;
+    for (; w < bits.length; w++) {
+      let v = bits[w];
+      if (v === 0) continue;
+      const base = w * 32;
+      if (v === 0xffffffff) { const end = Math.min(n, base + 32); for (let i = base; i < end; i++) one(i); }
+      else while (v) { const low = v & -v; one(base + 31 - Math.clz32(low)); v ^= low; }
+      if ((w & 31) === 31 && performance.now() - t >= budget) { w++; break; }
+    }
+    // 区切りのこまでは、たまった分を送っておく（次のこまで続きから詰める）
+    flush();
+    j.w = w; j.at = at; j.used = used; j.prevI = prevI; j.prevJoin = prevJoin;
+    this.jobFrames++;
+    this.jobMs += performance.now() - t;
+    if (w < bits.length) return false;
+    this.count = j.total;
+    this.rect = j.rect;
+    this.zoom = j.zoom;
+    this.lastMs = this.jobMs;
+    this.job = null;
+    return true;
+  }
+
   release(): void {
     const gl = this.gl;
+    this.job = null;
     for (const b of this.bufs) gl.deleteBuffer(b);
     gl.deleteBuffer(this.corner);
     gl.deleteVertexArray(this.vao);

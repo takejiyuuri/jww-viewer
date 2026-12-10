@@ -808,8 +808,8 @@ await setDev(null);
     return { ok, stop, big, text: m.drawReportText(ok, false), log, drawn: !!window.__jww.scene && !window.__jww.renderer.isLost && window.__jww.renderer.lineHook === null,
       dev: localStorage.getItem('jww-viewer:dev-stage5') };
   });
-  check('D1 描き方の比べ：9 つの操作で A3・詰めた写し・使い分けが今の描き方と画素が同じ、拡大鏡も同じ',
-    !dc.ok.error && !dc.ok.stopped && dc.ok.gestures.length === 9 && dc.ok.gestures.every((g) => [g.a3, g.copy, g.select].every((x) => x.diff === 0 && x.compared > 0)) && dc.ok.magnifier.diff === 0 && dc.ok.magnifier.compared === 4,
+  check('D1 描き方の比べ：9 つの操作で A3・詰めた写し・使い分け・分けて作る（D-135 の試作）が今の描き方と画素が同じ、拡大鏡も同じ',
+    !dc.ok.error && !dc.ok.stopped && dc.ok.gestures.length === 9 && dc.ok.gestures.every((g) => [g.a3, g.copy, g.select, g.sliced].every((x) => x.diff === 0 && x.compared > 0)) && dc.ok.magnifier.diff === 0 && dc.ok.magnifier.compared === 4,
     { gestures: dc.ok.gestures.map((g) => [g.label, g.a3.diff, g.copy.diff, g.select.diff]), error: dc.ok.error });
   check('D1 全体表示の作り置き：同じ表示なら今と同じ絵。位置・倍率・レイヤ・線色・画面の大きさ・背景・図面が変わったら古い絵を使わない、手放したあとも使わない',
     dc.ok.full && dc.ok.full.diff === 0 && dc.ok.full.blitError === 0 && dc.ok.full.changes.length === 7 && dc.ok.full.changes.every((c) => c.refused && c.diff === 0) && dc.ok.full.releasedRefused,
