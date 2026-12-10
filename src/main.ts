@@ -1195,13 +1195,34 @@ class App {
     const unmark = (): void => {
       if (this.openingId === id) markOpening(null);
     };
-    let buffer: ArrayBuffer | null = null;
-    try {
-      buffer = r.sample ? await fetchSample() : await loadRecent(r.key);
-    } catch {
-      buffer = null;
-    }
+    // I-028：アプリが裏にいるあいだは読み出しを始めない（iPhone で裏にいる間に始めた読み出しが、前に戻った直後に失敗した。
+    // 裏にいる間は端末の保存場所の読み出しが止められる、という見立てで、まだ確かめていない）。前に戻るまで待つ。
+    // 待っている間に利用者が別の図面を開いたら（this.active が替わる）、利用者の操作を優先して、ここでは何もしない
+    const waitFront = async (): Promise<boolean> => {
+      if (document.visibilityState !== 'visible') stage('restore-wait');
+      while (document.visibilityState !== 'visible') {
+        await new Promise((res) => setTimeout(res, 200));
+        if (this.active !== me) return false;
+      }
+      return this.active === me;
+    };
+    const read = async (): Promise<ArrayBuffer | null> => {
+      try {
+        return r.sample ? await fetchSample() : await loadRecent(r.key);
+      } catch {
+        return null;
+      }
+    };
+    if (!await waitFront()) return;
+    let buffer = await read();
     if (this.active !== me) return;
+    if (!buffer) {
+      // 読み出せなかったら、前にいることを確かめてから 1 回だけやり直す（それでもだめなら最初の画面へ。保存した図面と計測の記録には触らない）
+      if (!await waitFront()) return;
+      stage('restore-retry');
+      buffer = await read();
+      if (this.active !== me) return;
+    }
     if (buffer) stage('restore-read', mb(buffer.byteLength));
     let res: LoadResponse | null = null;
     if (buffer) {

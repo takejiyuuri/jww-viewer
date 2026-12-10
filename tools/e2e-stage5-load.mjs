@@ -516,6 +516,150 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   await page.evaluate(() => { window.__jww.records.length = 0; });
 }
 
+// ---------- L15. I-028：前の図面の出し直しは、アプリが前に戻ってから。読み出しに失敗したら 1 回だけやり直す（D-135）----------
+// 実機では、裏にいる間に始めた出し直しの読み出しが、前に戻った直後に失敗した（見立て：裏にいる間は保存場所の読み出しが止められる。未確定）。
+// PC では同じことが起きないので、「裏にいる間の recent-data の読み出しは失敗する」「次の n 回の読み出しは失敗する」を作って確かめる
+{
+  // 前の図面を必ず手放す形にする（開発用の記録。終わったら消す）と、読み出しの失敗を作る仕掛け
+  const arm = () => page.evaluate(() => {
+    localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ releaseMinBytes: 0 }));
+    if (!window.__origGet) window.__origGet = IDBObjectStore.prototype.get;
+    window.__failGet = 0;
+    window.__failHidden = true;
+    window.__dataGets = 0;
+    IDBObjectStore.prototype.get = function (...a) {
+      if (this.name === 'recent-data') {
+        window.__dataGets++;
+        if (window.__failHidden && document.visibilityState === 'hidden') throw new DOMException('裏にいる間の読み出し（試し）', 'UnknownError');
+        if (window.__failGet > 0) { window.__failGet--; throw new DOMException('読み出しの失敗（試し）', 'UnknownError'); }
+      }
+      return window.__origGet.apply(this, a);
+    };
+  });
+  const disarm = () => page.evaluate(() => {
+    localStorage.removeItem('jww-viewer:dev-stage5');
+    if (window.__origGet) IDBObjectStore.prototype.get = window.__origGet;
+    window.__failGet = 0;
+    window.__failHidden = false;
+  });
+  /** 比べの 1 回目（今の形）の解析中に裏へ回す。返すのは裏へ回した所の印 */
+  const hideInParse = async () => {
+    await ensureB();
+    await arm();
+    await page.evaluate(() => { window.__pauseAt = 'before-parse'; window.__pauseHit = 1; window.__hits = 0; window.__paused = false; });
+    await page.click('#btn-check-load');
+    await page.waitForFunction(() => window.__paused === true, null, { timeout: 120000 });
+    await page.evaluate(() => { window.__holdNext = true; window.__resume(); });
+    await page.waitForFunction(() => !!window.__heldWorker, null, { timeout: 30000 });
+    await waitOnStage('parse');
+    const mark = await markNow();
+    await setHidden(true);
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__release());
+    return mark;
+  };
+  const released = (after) => after.includes('release-ok');
+
+  // (a) 裏にいる間は読み出さず、前に戻ってから 1 回で出し直す
+  {
+    const mark = await hideInParse();
+    await page.waitForTimeout(2000);
+    const hiddenPart = (await since(mark)).map((e) => e.s);
+    const getsHidden = await page.evaluate(() => window.__dataGets);
+    await setHidden(false);
+    await doneSay('btn-check-load');
+    await page.waitForFunction(() => !window.__jww.active, null, { timeout: 60000 });
+    await page.waitForTimeout(500);
+    const s = await say();
+    const st = await nowState();
+    const all = await stageAll();
+    const after = (await since(mark)).map((e) => e.s);
+    await disarm();
+    const ok = hiddenPart.includes('restore') && hiddenPart.includes('restore-wait') && !hiddenPart.includes('restore-read') && !hiddenPart.includes('restore-fail') && getsHidden === 0
+      && after.filter((x) => x === 'restore-read').length === 1 && after.includes('restore-ok') && !after.includes('restore-retry') && !after.includes('restore-fail')
+      && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && !st.busy && /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s)
+      && all.filter((e) => e.s === 'lc-free').pop()?.a === 1;
+    check('L15a 比べの解析中に裏へ回った：裏にいる間は前の図面を読み出さず（読み出し 0 回）、前に戻ってから 1 回で出し直し、表示は今の形', ok,
+      ok ? undefined : { s, st, hiddenPart: hiddenPart.join(' '), after: after.join(' '), getsHidden });
+  }
+  // (b) 前に戻ってからの読み出しが 1 回失敗 → 前にいることを確かめて 1 回だけやり直し、出し直せる
+  {
+    const mark = await hideInParse();
+    await page.waitForTimeout(800);
+    await page.evaluate(() => { window.__failGet = 1; });
+    await setHidden(false);
+    await doneSay('btn-check-load');
+    await page.waitForFunction(() => !window.__jww.active, null, { timeout: 60000 });
+    await page.waitForTimeout(500);
+    const s = await say();
+    const st = await nowState();
+    const after = (await since(mark)).map((e) => e.s);
+    await disarm();
+    const ok = after.filter((x) => x === 'restore-retry').length === 1 && after.filter((x) => x === 'restore-read').length === 1 && after.includes('restore-ok') && !after.includes('restore-fail')
+      && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s);
+    check('L15b 前に戻ってからの読み出しが 1 回失敗：1 回だけやり直して前の図面に戻る', ok, ok ? undefined : { s, st, after: after.join(' ') });
+  }
+  // (c) やり直しも失敗 → それ以上は読まず、最初の画面で知らせる。保存した図面は残り、手で開き直せる
+  {
+    const mark = await hideInParse();
+    await page.waitForTimeout(800);
+    await page.evaluate(() => { window.__failGet = 2; });
+    await setHidden(false);
+    await doneSay('btn-check-load');
+    await page.waitForFunction(() => !window.__jww.active, null, { timeout: 60000 });
+    await page.waitForTimeout(500);
+    const after = (await since(mark)).map((e) => e.s);
+    const gets = await page.evaluate(() => window.__dataGets);
+    const welcome = await page.evaluate(() => ({ shown: !document.getElementById('welcome')?.classList.contains('hidden'), text: document.getElementById('welcome')?.textContent ?? '' }));
+    const kept = await page.evaluate(() => window.__jww.recent.some((r) => r.name === 'b-synth.jww'));
+    await disarm();
+    // 手で開き直す（最近の一覧から＝保存した中身を読む）
+    await page.evaluate(() => window.__jww.openRecent(window.__jww.recent.find((r) => r.name === 'b-synth.jww').key));
+    await opened('b-synth.jww');
+    const st = await nowState();
+    const ok = after.filter((x) => x === 'restore-retry').length === 1 && after.includes('restore-fail') && !after.includes('restore-read') && gets === 2
+      && welcome.shown && /前の図面（b-synth\.jww）も出し直せませんでした/.test(welcome.text) && kept && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow;
+    check('L15c やり直しも失敗：読み出しは 2 回で終わり、最初の画面で知らせる。保存した図面は一覧に残り、手で開き直せる', ok,
+      ok ? undefined : { after: after.join(' '), gets, welcome, kept, st });
+  }
+  // (d) 前に戻るのを待っている間に別の図面を開いた → 利用者を優先し、古い図面は出し直さない（あとからも開かない）
+  {
+    const mark = await hideInParse();
+    await page.waitForTimeout(800);
+    // 裏にいる間に「ファイル」から別の図面が渡された（共有から開いた、に当たる）
+    await page.setInputFiles('#file', fileA);
+    await page.waitForTimeout(300);
+    await setHidden(false);
+    await opened('a-ruishin.jww');
+    await doneSay('btn-check-load');
+    await page.waitForTimeout(2500);
+    const after = (await since(mark)).map((e) => e.s);
+    const st = await nowState();
+    const gets = await page.evaluate(() => window.__dataGets);
+    await disarm();
+    const ok = st.title === 'a-ruishin.jww' && st.sceneNow && st.indexNow && !after.includes('restore-read') && !after.includes('restore-ok') && !after.includes('restore-fail') && gets === 0;
+    check('L15d 前に戻るのを待っている間に別の図面を開いた：その図面を開き、古い図面は出し直さない（読み出し 0 回）', ok,
+      ok ? undefined : { after: after.join(' '), st, gets });
+  }
+  // (e) 裏と前を何度か行き来しても、出し直しの読み出しは 1 回だけ（重なった読み込みをしない）
+  {
+    const mark = await hideInParse();
+    for (let i = 0; i < 3; i++) { await page.waitForTimeout(300); await setHidden(false); await page.waitForTimeout(30); await setHidden(true); }
+    await page.waitForTimeout(500);
+    await setHidden(false);
+    await doneSay('btn-check-load');
+    await page.waitForFunction(() => !window.__jww.active, null, { timeout: 60000 });
+    await page.waitForTimeout(500);
+    const after = (await since(mark)).map((e) => e.s);
+    const st = await nowState();
+    await disarm();
+    const reads = after.filter((x) => x === 'restore-read').length;
+    const ok = reads === 1 && after.filter((x) => x === 'restore').length === 1 && after.includes('restore-ok') && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow;
+    check('L15e 裏と前を行き来しても、出し直しは 1 回だけで前の図面に戻る', ok, ok ? undefined : { after: after.join(' '), st });
+  }
+  check('L15 前の図面を手放す形で試した（release-ok が記録された）', released((await stageAll()).map((e) => e.s)), {});
+}
+
 // ---------- L7. 開き直している途中で終わった（強制終了の代わりに読み込み直す）：次の起動で「検査中に終わった」と分かり、切り替えは残らない ----------
 {
   await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });

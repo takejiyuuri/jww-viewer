@@ -62,6 +62,8 @@ export const STAGE_NAMES: Record<string, string> = {
   'save-ok': '保存（従来の流れ） 終わり',
   'save-fail': '保存（従来の流れ） できず',
   restore: '前の図面へ戻す 始め',
+  'restore-wait': '前の図面へ戻す：アプリが前に戻るのを待つ',
+  'restore-retry': '前の図面へ戻す：読み出せなかったので 1 回だけやり直す',
   'restore-read': '前の図面を端末から読んだ（a=MB）',
   'restore-ok': '前の図面へ戻した',
   'restore-fail': '前の図面へ戻せず（最初の画面へ）',
