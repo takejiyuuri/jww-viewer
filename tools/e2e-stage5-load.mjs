@@ -529,7 +529,8 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     window.__dataGets = 0;
     IDBObjectStore.prototype.get = function (...a) {
       if (this.name === 'recent-data') {
-        window.__dataGets++;
+        // 数えるのは、手放した前の図面（出し直しで読む図面）の読み出しだけ
+        if (window.__jww.released && a[0] === window.__jww.released.key) window.__dataGets++;
         if (window.__failHidden && document.visibilityState === 'hidden') throw new DOMException('裏にいる間の読み出し（試し）', 'UnknownError');
         if (window.__failGet > 0) { window.__failGet--; throw new DOMException('読み出しの失敗（試し）', 'UnknownError'); }
       }
