@@ -42,16 +42,16 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
   // 図形の順に読み進めて求める（二分探索をくり返さない。隠した図形でも読み進める）
   const LS = e.lineStart, LC = e.lineCount, TS = e.triStart, TC = e.triCount;
   const te = scene.triEntity;
-  const nl = g.count, nt = te.length;
+  const nt = te.length;
   // 文字の番号も、詰めた表では文字のある図形だけの表（図形の順）を読み進める
   const TX = e.text, tk = e.textKey ?? new Uint32Array(0), tv = e.textVal ?? new Int32Array(0);
   const nk = tk.length;
   let pl = 0, pt_ = 0, pk = 0, ls = 0, lc = 0, ts = 0, tc = 0, tx = -1;
   const range = (i: number): void => {
     if (LS && LC) { ls = LS[i]; lc = LC[i]; } else {
-      while (pl < nl && g.entity(pl) < i) pl++;
+      pl = g.skipEntity(pl, i, true);
       ls = pl;
-      while (pl < nl && g.entity(pl) === i) pl++;
+      pl = g.skipEntity(pl, i, false);
       lc = pl - ls;
     }
     if (TS && TC) { ts = TS[i]; tc = TC[i]; } else {
@@ -90,6 +90,7 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
   const markEnt = new Int32Array(nMarks);
   let ip = 0, ir = 0, im = 0;
   const pt = (x: number, y: number): void => { pts[ip++] = x; pts[ip++] = y; };
+  const xy = new Float64Array(2);
   const mark = (x: number, y: number, ent: number): void => {
     markEnt[im / 2] = ent;
     marks[im++] = x;
@@ -135,12 +136,18 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
       mark(x1, y1, i);
       mark(x0, y1, i);
     } else if (lc === 1) {
-      pt(g.x1(ls), g.y1(ls));
-      pt(g.x2(ls), g.y2(ls));
+      g.pointOf(ls, false, xy);
+      pt(xy[0], xy[1]);
+      g.pointOf(ls, true, xy);
+      pt(xy[0], xy[1]);
     } else if (lc > 1) {
       // 円・円弧は、分けた線分のうち 4 か所の始点と最後の終点
-      for (const q of [0, lc >> 2, lc >> 1, (lc * 3) >> 2]) pt(g.x1(ls + q), g.y1(ls + q));
-      pt(g.x2(ls + lc - 1), g.y2(ls + lc - 1));
+      for (const q of [0, lc >> 2, lc >> 1, (lc * 3) >> 2]) {
+        g.pointOf(ls + q, false, xy);
+        pt(xy[0], xy[1]);
+      }
+      g.pointOf(ls + lc - 1, true, xy);
+      pt(xy[0], xy[1]);
     }
   }
   for (let i = 0; i < sp.length / 2; i++) {
@@ -166,7 +173,9 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
       g.eachRun(ranges[r], ranges[r] + ranges[r + 1], (lo, hi, k) => {
         // 持たない円は、範囲の箱で数えないと分かれば作らずに飛ばす
         if (k >= 0 && box && skip(box[k * 4], box[k * 4 + 1], box[k * 4 + 2], box[k * 4 + 3])) return;
-        for (let j = lo; j < hi; j++) fn(g.x1(j), g.y1(j), g.x2(j), g.y2(j), ent);
+        // まとめて読む（1 本ずつ読むのと同じ値。持たない円は区切りごとに作る。fn は窓口を呼ばない）
+        const p = g.posRange(lo, hi - lo);
+        for (let j = 0, m = (hi - lo) * 4; j < m; j += 4) fn(p[j], p[j + 1], p[j + 2], p[j + 3], ent);
       });
     }
   };

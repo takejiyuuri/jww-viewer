@@ -245,6 +245,61 @@ export class SegReader {
     const c = this.rCode;
     return c & 1 ? this.cv[(c >>> 1) * CURVE_STRIDE] : this.ent[(c >>> 1) + (i - this.rLo)];
   }
+  /**
+   * 仮の番号 p から先へ、図形の番号が e より小さい（less が true）／e と同じ（less が false）線分を読み飛ばし、
+   * そうでない最初の番号（無ければ count）を返す。entity を 1 本ずつ呼ぶのと同じ結果。
+   * 持たない円の区切りは中の線分がみな同じ図形なので、区切りごとまとめて飛ばす（全体の範囲を求めるときに使う）
+   */
+  skipEntity(p: number, e: number, less: boolean): number {
+    const n = this.count;
+    if (!this.lazy) {
+      const ent = this.ent;
+      if (less) while (p < n && ent[p] < e) p++;
+      else while (p < n && ent[p] === e) p++;
+      return p;
+    }
+    while (p < n) {
+      this.seek(p);
+      const c = this.rCode, hi = this.rHi;
+      if (c & 1) {
+        const ce = this.cv[(c >>> 1) * CURVE_STRIDE];
+        if (less ? ce < e : ce === e) { p = hi; continue; }
+        return p;
+      }
+      const ent = this.ent, base = (c >>> 1) - this.rLo;
+      if (less) while (p < hi && ent[base + p] < e) p++;
+      else while (p < hi && ent[base + p] === e) p++;
+      if (p < hi) return p;
+    }
+    return n;
+  }
+  /**
+   * 線分 i の始点（end が true なら終点）の座標を xy[0], xy[1] に入れる。x1・y1（x2・y2）と同じ値。
+   * 持たない円でも円の点の置き場を使わずにその 1 点だけ作る（全体の範囲を求めるときのように、円ごとに数点だけ読む所用）
+   */
+  pointOf(i: number, end: boolean, xy: Float64Array): void {
+    const e = end ? 2 : 0;
+    if (!this.lazy) {
+      xy[0] = this.pos[i * 4 + e];
+      xy[1] = this.pos[i * 4 + e + 1];
+      return;
+    }
+    this.seek(i);
+    const code = this.rCode;
+    if ((code & 1) === 0) {
+      const p = (code >>> 1) + (i - this.rLo);
+      xy[0] = this.pos[p * 4 + e];
+      xy[1] = this.pos[p * 4 + e + 1];
+      return;
+    }
+    // makePoint と同じ式・同じ θ（s 番目の点）。x1 などと同じく単精度に丸める
+    const k = code >>> 1, s = i - this.rLo + (end ? 1 : 0);
+    const o = k * CURVE_STRIDE, cv = this.cv, n = this.cl[k * 2 + 1];
+    const t = cv[o + 7] + (cv[o + 8] * s) / n;
+    const c = Math.cos(t), sn = Math.sin(t);
+    xy[0] = Math.fround(cv[o + 1] + cv[o + 3] * c + cv[o + 5] * sn);
+    xy[1] = Math.fround(cv[o + 2] + cv[o + 4] * c + cv[o + 6] * sn);
+  }
   /** 線種番号（Scene に線種が無ければ 0） */
   style(i: number): number {
     if (!this.lazy) return this.sty ? this.sty[i] : 0;

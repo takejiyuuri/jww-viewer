@@ -513,6 +513,53 @@ export class Buf<T extends Typed> {
     this.n += vals.length;
   }
 
+  /** 1 つ積む（よく呼ぶ所用。push と同じ結果） */
+  push1(v: number): void {
+    if (this.pos === CHUNK) {
+      this.tail = this.make(CHUNK);
+      this.chunks.push(this.tail);
+      this.pos = 0;
+    }
+    this.tail![this.pos++] = v;
+    this.n++;
+  }
+
+  /**
+   * 1 つ積む。push1 と同じだが、曲線ごとの欄（持たない形の表）だけが使う別の関数。
+   * 線分の欄（push1）と同じ関数を使うと、いろいろな型の配列が 1 か所を通って JS の最適化が効かなくなり、
+   * 線分を積むのまで遅くなる（D-135 の調べ）
+   */
+  pushCol(v: number): void {
+    if (this.pos === CHUNK) {
+      this.tail = this.make(CHUNK);
+      this.chunks.push(this.tail);
+      this.pos = 0;
+    }
+    this.tail![this.pos++] = v;
+    this.n++;
+  }
+
+  /** 4 つ積む（線分の両端用。push と同じ結果） */
+  push4(a: number, b: number, c: number, d: number): void {
+    if (this.pos + 4 > CHUNK) {
+      this.push(a, b, c, d);
+      return;
+    }
+    const t = this.tail!;
+    let p = this.pos;
+    t[p++] = a;
+    t[p++] = b;
+    t[p++] = c;
+    t[p++] = d;
+    this.pos = p;
+    this.n += 4;
+  }
+
+  /** i 番目の要素が入っている区切りそのもの（中の位置は i & CHUNK_MASK）。速く読みたい所だけで使う。書き換えない */
+  chunkAt(i: number): T {
+    return this.chunks[i >>> CHUNK_BITS];
+  }
+
   /** i 番目の要素 */
   get(i: number): number {
     return this.chunks[i >>> CHUNK_BITS][i & CHUNK_MASK];
@@ -618,6 +665,8 @@ export class Builder {
   private cBox: Buf<Float32Array> | null = this.lazy ? new Buf(f32) : null;
   /** 線分を持たなかった曲線・確かめて線分のまま持った曲線とその線分の数 */
   lazyCurves = 0;
+  /** verifyCurve が求めた、曲線ごとの欄の値（色・レイヤ・線種・吸着の印 3 つ・範囲 4 つ） */
+  private readonly vc = new Float64Array(10);
   keptCurves = 0;
   keptLines = 0;
   layerCounts = new Uint32Array(256);
@@ -920,18 +969,19 @@ export class Builder {
     this.checkOpen();
     if (this.segRuns && !this.physOpen) {
       // 線分を持つひと続きの始まり（仮の番号・実の番号）を区切りの表に入れる
-      this.segRuns.push(this.vLen, this.lineLayer.len * 2);
+      this.segRuns.pushCol(this.vLen);
+      this.segRuns.pushCol(this.lineLayer.len * 2);
       this.physOpen = true;
     }
     this.vLen++;
-    this.linePos.push(x1, y1, x2, y2);
-    this.lineColor.push(color);
-    this.lineLayer.push(layer);
-    this.lineSnap.push(snap === true ? SNAP_LINE : snap === false ? 0 : snap);
-    this.lineEntity.push(this.cur);
+    this.linePos.push4(x1, y1, x2, y2);
+    this.lineColor.push1(color);
+    this.lineLayer.push1(layer);
+    this.lineSnap.push1(snap === true ? SNAP_LINE : snap === false ? 0 : snap);
+    this.lineEntity.push1(this.cur);
     // 線種は begin で受け取った図形のもの。長さは同じ図形の中で続けて数える
-    this.lineStyle.push(this.curStyle);
-    this.lineDist.push(this.curDist);
+    this.lineStyle.push1(this.curStyle);
+    this.lineDist.push1(this.curDist);
     this.curDist += Math.hypot(x2 - x1, y2 - y1);
     this.track(x1, y1);
     this.track(x2, y2);
@@ -1001,19 +1051,37 @@ export class Builder {
    */
   private tryLazy(from: number): void {
     const k = this.curves.length / CURVE_STRIDE - 1;
-    // 欄はどの式にも積む（線分のまま持つ式は使わない値）
-    this.cColor!.push(0);
-    this.cLayer!.push(0);
-    this.cStyle!.push(0);
-    this.cSnap!.push(0, 0, 0);
-    this.cDist!.push(0);
-    this.cBox!.push(0, 0, 0, 0);
     const cnt = this.vLen - from;
     const dist0 = from === this.curLineStart ? 0 : from === this.markAt ? this.markDist : NaN;
     const pBase = this.lineLayer.len - cnt;
     const ok = cnt >= 1 && this.lost === this.curLost && from >= this.lazyEnd && this.physOpen
       && pBase >= 0 && Number.isFinite(dist0) && this.verifyCurve(k, pBase, cnt, dist0);
-    if (!ok) {
+    // 欄はどの式にも積む（線分のまま持つ式は 0。持たない式は verifyCurve が求めた値）
+    const v = this.vc;
+    if (ok) {
+      this.cColor!.pushCol(v[0]);
+      this.cLayer!.pushCol(v[1]);
+      this.cStyle!.pushCol(v[2]);
+      this.cSnap!.pushCol(v[3]);
+      this.cSnap!.pushCol(v[4]);
+      this.cSnap!.pushCol(v[5]);
+      this.cDist!.pushCol(dist0);
+      this.cBox!.pushCol(v[6]);
+      this.cBox!.pushCol(v[7]);
+      this.cBox!.pushCol(v[8]);
+      this.cBox!.pushCol(v[9]);
+    } else {
+      this.cColor!.pushCol(0);
+      this.cLayer!.pushCol(0);
+      this.cStyle!.pushCol(0);
+      this.cSnap!.pushCol(0);
+      this.cSnap!.pushCol(0);
+      this.cSnap!.pushCol(0);
+      this.cDist!.pushCol(0);
+      this.cBox!.pushCol(0);
+      this.cBox!.pushCol(0);
+      this.cBox!.pushCol(0);
+      this.cBox!.pushCol(0);
       if (cnt >= 1) { this.keptCurves++; this.keptLines += cnt; }
       return;
     }
@@ -1028,7 +1096,7 @@ export class Builder {
     const runs = this.segRuns!;
     const last = runs.len - 2;
     if (runs.get(last) === from) runs.set(last + 1, k * 2 + 1);
-    else runs.push(from, k * 2 + 1);
+    else { runs.pushCol(from); runs.pushCol(k * 2 + 1); }
     this.physOpen = false;
     this.lazyEnd = this.vLen;
     this.lazyCurves++;
@@ -1054,7 +1122,38 @@ export class Builder {
     let ay = cy + uy * Math.cos(th0) + vy * Math.sin(th0);
     let d = dist0;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (let s = 0; s < cnt; s++) {
+    const last = pBase + cnt - 1;
+    if ((pBase >>> CHUNK_BITS) === (last >>> CHUNK_BITS) && ((pBase * 4) >>> CHUNK_BITS) === ((last * 4 + 3) >>> CHUNK_BITS)) {
+      // 速い道（D-135）：この式の線分がどの欄でも 1 つの区切りに収まるときは、区切りの配列をじかに読む。
+      // 比べる値・作り直す式・足す順は下の道とまったく同じ（1 ビットの確かめはそのまま）
+      const o1 = pBase & CHUNK_MASK, o4 = (pBase * 4) & CHUNK_MASK;
+      const PA = pos.chunkAt(pBase * 4), CA = col.chunkAt(pBase), LA = lay.chunkAt(pBase), SA = snp.chunkAt(pBase);
+      const EA = en.chunkAt(pBase), YA = sty.chunkAt(pBase), DA = dst.chunkAt(pBase);
+      for (let s = 0; s < cnt; s++) {
+        const q = o1 + s, q4 = o4 + s * 4;
+        if (EA[q] !== ent || CA[q] !== c0 || LA[q] !== l0 || YA[q] !== y0) return false;
+        const want = s === 0 ? sFirst : s === cnt - 1 ? sLast : sMid;
+        if (SA[q] !== want) return false;
+        const th = st + (sw * (s + 1)) / cnt;
+        const cs = Math.cos(th), sn = Math.sin(th);
+        const bx = cx + ux * cs + vx * sn;
+        const by = cy + uy * cs + vy * sn;
+        const fx1 = Math.fround(ax), fy1 = Math.fround(ay), fx2 = Math.fround(bx), fy2 = Math.fround(by);
+        if (!Object.is(PA[q4], fx1) || !Object.is(PA[q4 + 1], fy1) || !Object.is(PA[q4 + 2], fx2) || !Object.is(PA[q4 + 3], fy2)) return false;
+        if (!Object.is(DA[q], Math.fround(d))) return false;
+        d += Math.hypot(bx - ax, by - ay);
+        if (fx1 < minX) minX = fx1;
+        if (fx1 > maxX) maxX = fx1;
+        if (fy1 < minY) minY = fy1;
+        if (fy1 > maxY) maxY = fy1;
+        if (fx2 < minX) minX = fx2;
+        if (fx2 > maxX) maxX = fx2;
+        if (fy2 < minY) minY = fy2;
+        if (fy2 > maxY) maxY = fy2;
+        ax = bx;
+        ay = by;
+      }
+    } else for (let s = 0; s < cnt; s++) {
       const p = pBase + s;
       if (en.get(p) !== ent || col.get(p) !== c0 || lay.get(p) !== l0 || sty.get(p) !== y0) return false;
       const want = s === 0 ? sFirst : s === cnt - 1 ? sLast : sMid;
@@ -1079,17 +1178,18 @@ export class Builder {
       ax = bx;
       ay = by;
     }
-    this.cColor!.set(k, c0);
-    this.cLayer!.set(k, l0);
-    this.cStyle!.set(k, y0);
-    this.cSnap!.set(k * 3, sFirst);
-    this.cSnap!.set(k * 3 + 1, sMid);
-    this.cSnap!.set(k * 3 + 2, sLast);
-    this.cDist!.set(k, dist0);
-    this.cBox!.set(k * 4, minX);
-    this.cBox!.set(k * 4 + 1, minY);
-    this.cBox!.set(k * 4 + 2, maxX);
-    this.cBox!.set(k * 4 + 3, maxY);
+    // 曲線ごとの欄に入れる値（tryLazy が積む。破線の始まりは dist0 のまま）
+    const v = this.vc;
+    v[0] = c0;
+    v[1] = l0;
+    v[2] = y0;
+    v[3] = sFirst;
+    v[4] = sMid;
+    v[5] = sLast;
+    v[6] = minX;
+    v[7] = minY;
+    v[8] = maxX;
+    v[9] = maxY;
     return true;
   }
 
