@@ -4008,6 +4008,10 @@ class App {
       if (h) await h(at, no);
     };
     const ON: CheckMode = { lazyCurves: true, snapLevels: true, snapCurves: true };
+    // 後片付けの開き直しを始める前に、別の図面が開かれた（'other'）か、また裏へ回った（'hidden'）ので取りやめた
+    class CleanupSkip extends Error { constructor(readonly why: 'other' | 'hidden') { super(why); } }
+    // 後片付けの開き直しを決めたときの読み込みの回数（これが変わっていたら、利用者が別の図面を開いた）
+    let cleanSeq = -1;
     // 検査が始めた読み込み（終わったあと、その形の読み込みが残っていないかを見る）
     const toks: object[] = [];
     // 1 回開き直す（ふだんの道筋）。開き終わり（文字まで描き終えた）か、開けなかったまで待つ。
@@ -4018,7 +4022,12 @@ class App {
         indexMs: 0, gpuMs: 0, firstDrawMs: 0, commitMs: 0, sceneMB: 0, indexMB: 0, indexTempMB: 0, gpuMB: 0, prevKeptMB: 0, print: null,
       };
       // 止められていたら、それより先（読み出し・開き直し）へは進まない
-      const guard = (): void => { if (!cleanup && ctl.reason) throw new Stopped(); };
+      // 後片付けの開き直しは、別の図面が開かれていたら（利用者の操作を優先）、また裏へ回っていたら、始めない
+      const guard = (): void => {
+        if (!cleanup && ctl.reason) throw new Stopped();
+        if (cleanup && this.loadSeq !== cleanSeq) throw new CleanupSkip('other');
+        if (cleanup && document.visibilityState !== 'visible') throw new CleanupSkip('hidden');
+      };
       // 前の読み込みの片付け（文字を待つ 400 ms の「開き終わり」）が済むまで少し待ってから始める
       await sleep(700);
       guard();
@@ -4027,7 +4036,7 @@ class App {
       const tr = performance.now();
       const buffer = sample ? await fetchSample() : key ? await loadRecent(key) : null;
       r.readMs = Math.round(performance.now() - tr);
-      await hook('read', r.no);
+      await hook(cleanup ? 'clean-read' : 'read', r.no);
       // 読み出しているあいだに止められていたら、読んだ図面は開かない
       guard();
       if (!buffer) { r.error = '端末に取ってある図面が見つかりません'; return r; }
@@ -4206,28 +4215,43 @@ class App {
       if (!confirmed) notes.push('読み込みが終わるのを待ちきれなかった');
       let now = isNow();
       if (confirmed && (!now.scene || !now.index)) {
-        // 裏へ回ったまま開き直さない（前に戻ってから）。待つあいだに別の図面が開かれたら、それが終わるのを待って確かめ直す
-        while (document.visibilityState !== 'visible') await sleep(200);
-        confirmed = await idle(this.lcIdleMs);
-        now = isNow();
-        if (confirmed && (!now.scene || !now.index)) {
+        // 利用者の操作を優先する：ここから後に別の図面が開かれたら、後片付けで前の図面を開き直さない。
+        // 裏へ回っているあいだは開き直さない（前に戻ってから）。開き直しの前にまた裏へ回ったら、そこでは始めずに、前に戻ってからやり直す（3 回まで）
+        const seqAtStop = this.loadSeq;
+        let userOpened = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          while (document.visibilityState !== 'visible') await sleep(200);
+          if (this.loadSeq !== seqAtStop) userOpened = true;
+          confirmed = await idle(this.lcIdleMs);
+          if (!confirmed) { notes.push('読み込みが終わるのを待ちきれなかった'); break; }
+          if (this.loadSeq !== seqAtStop) userOpened = true;
+          now = isNow();
+          if (userOpened || (now.scene && now.index)) break;
           const key = this.shownKey, sample = this.shownSample, name = this.info?.name ?? targetName;
           if (!key && !sample) {
             notes.push('表示中の図面が端末に取ってないので、今の形で開き直せなかった');
-          } else {
-            progress('後片付け：今の形で開き直しています');
-            try {
-              const rr = await openOnce(key, sample, name, false, false, true);
-              rep.after.reloaded = rr.ok;
-              if (!rr.ok) notes.push(`今の形で開き直せなかった（${rr.error ?? ''}）`);
-            } catch (e) {
-              notes.push(`今の形で開き直せなかった（${String((e as Error)?.message ?? e).slice(0, 80)}）`);
-            }
-            setStageListener(null);
-            confirmed = await idle(this.lcIdleMs);
-            if (!confirmed) notes.push('開き直しが終わるのを待ちきれなかった');
+            break;
           }
+          progress('後片付け：今の形で開き直しています');
+          cleanSeq = this.loadSeq;
+          let again = false;
+          try {
+            const rr = await openOnce(key, sample, name, false, false, true);
+            rep.after.reloaded = rr.ok;
+            if (!rr.ok && rr.error === '別の図面を開いた') userOpened = true;
+            else if (!rr.ok) notes.push(`今の形で開き直せなかった（${rr.error ?? ''}）`);
+          } catch (e) {
+            if (e instanceof CleanupSkip && e.why === 'other') userOpened = true;
+            else if (e instanceof CleanupSkip) { notes.push('開き直す前にまた裏へ回ったので、そこでは開き直さなかった'); again = true; }
+            else notes.push(`今の形で開き直せなかった（${String((e as Error)?.message ?? e).slice(0, 80)}）`);
+          }
+          setStageListener(null);
+          if (again) continue;
+          confirmed = await idle(this.lcIdleMs);
+          if (!confirmed) notes.push('開き直しが終わるのを待ちきれなかった');
+          break;
         }
+        if (userOpened) notes.push('後片付けの途中で別の図面が開かれたので、前の図面は開き直さなかった（利用者の操作を優先）');
       }
       const after = isNow();
       const s5 = stage5();
@@ -4259,7 +4283,8 @@ class App {
     if (r.stopped) return `止めました：${r.stopped}${tail}`;
     const head = vd.v === 'same' ? `比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）`
       : vd.v === 'diff' ? `比べ終わりました（今の形と違った所 ${vd.diff}）`
-        : `比べ終わりました（未検証あり ${vd.unverified.length} 項目：合格ではありません）`;
+        : vd.v === 'cleanup' ? `比べ終わりました（比べた所は同じですが、後片付けを${c === false ? '終えられなかった' : '確かめられなかった'}ので合格ではありません）`
+          : `比べ終わりました（未検証あり ${vd.unverified.length} 項目：合格ではありません）`;
     return `${head}${tail}。「開き方の比べの結果をコピー」を押してください`;
   }
 

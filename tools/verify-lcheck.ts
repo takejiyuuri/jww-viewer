@@ -69,6 +69,18 @@ const three = (d: ReturnType<typeof comparePrints>): LoadCheckReport['diffs'] =>
   check('7 違いがあれば「違いあり」、止めた・失敗は「検査失敗」（合格としない）', v.v === 'diff' && f.v === 'failed' && e.v === 'failed' && /合格とはしない/.test(f.text), { v: v.text, f: f.text, e: e.text });
 }
 
+// 8. 比べた所がすべて同じでも、後片付けを確かめられなかった・終えられなかったら、検査全体は合格としない（段階5-16 修正版の審査 2）
+{
+  const d = comparePrints(print(), print());
+  const base = report(three(d));
+  const vNull = loadVerdict({ ...base, after: { ...base.after, cleanupOk: null } });
+  const vFalse = loadVerdict({ ...base, after: { ...base.after, cleanupOk: false } });
+  const vOk = loadVerdict(base);
+  check('8 比べは同じでも後片付けが未確認・失敗なら「合格としない」、確かめたときだけ「同じ」',
+    vNull.v === 'cleanup' && vFalse.v === 'cleanup' && /合格としない/.test(vNull.text) && /確かめられなかった/.test(vNull.text) && /終えられなかった/.test(vFalse.text)
+    && !/判定：同じ/.test(vNull.text + vFalse.text) && vOk.v === 'same' && /後片付けも確かめた/.test(vOk.text), { vNull: vNull.text, vFalse: vFalse.text, vOk: vOk.text });
+}
+
 const failed = results.filter((r) => !r.ok);
 console.log(JSON.stringify({ results, 失敗: failed.length }, null, 2));
 process.exit(failed.length ? 1 : 0);

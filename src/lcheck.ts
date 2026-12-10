@@ -377,11 +377,12 @@ export function diffCount(d: PrintDiff): number {
     + (d.texts ? 0 : 1) + (d.layers ? 0 : 1) + (d.scales ? 0 : 1) + (d.segments ? 0 : 1) + (d.entities ? 0 : 1);
 }
 
-export type LoadVerdict = 'same' | 'diff' | 'unverified' | 'failed';
+export type LoadVerdict = 'same' | 'diff' | 'unverified' | 'cleanup' | 'failed';
 
 /**
  * 検査ぜんたいの判定。必要な比べがすべて行えて、どこも違わなかったときだけ 'same'。
- * 止めた・失敗した → 'failed'、比べの組が足りない・比べられなかった項目がある → 'unverified'（違いがあれば 'diff' を先に出す）
+ * 止めた・失敗した → 'failed'、比べの組が足りない・比べられなかった項目がある → 'unverified'（違いがあれば 'diff' を先に出す）。
+ * 比べた所がすべて同じでも、後片付けを確かめられなかった・終えられなかったときは 'cleanup'（検査全体は合格としない）
  */
 export function loadVerdict(r: LoadCheckReport): { v: LoadVerdict; diff: number; unverified: string[]; text: string } {
   const diff = r.diffs.reduce((a, x) => a + diffCount(x.d), 0);
@@ -394,7 +395,11 @@ export function loadVerdict(r: LoadCheckReport): { v: LoadVerdict; diff: number;
   }
   if (diff > 0) return { v: 'diff', diff, unverified, text: `判定：違いあり（${diff} か所${unverified.length ? `。ほかに未検証 ${unverified.length} 項目` : ''}）` };
   if (unverified.length) return { v: 'unverified', diff, unverified, text: `判定：未検証あり（${unverified.length} 項目。比べられた所に違いはないが、合格とはしない）` };
-  return { v: 'same', diff, unverified, text: `判定：同じ（必要な比べ ${need} 組をすべて行い、違い 0）` };
+  const c = r.after.cleanupOk;
+  if (c !== true) {
+    return { v: 'cleanup', diff, unverified, text: `判定：合格としない（比べた ${need} 組は同じ・違い 0。ただし後片付けを${c === false ? '終えられなかった（今の形に戻っていない）' : '確かめられなかった'}）` };
+  }
+  return { v: 'same', diff, unverified, text: `判定：同じ（必要な比べ ${need} 組をすべて行い、違い 0。後片付けも確かめた）` };
 }
 
 const med = (v: number[]): number => {

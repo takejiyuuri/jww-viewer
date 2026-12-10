@@ -139,7 +139,7 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
   const diffs = text.split('\n').filter((l) => /^- \d 回目（.+）と 1 回目（今の形）/.test(l));
   check('L1 ふだんの開き方で比べる：今の形→本命→本命→今の形の 4 回、どれも開けて、必要な比べ 3 組をすべて行い違い 0、後片付けを確かめた',
     /比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）（後片付け 今の形に戻っています）/.test(s) && runs.length === 4 && diffs.length === 3
-    && /判定：同じ（必要な比べ 3 組をすべて行い、違い 0）/.test(text) && !/未検証/.test(text) && /後片付け：今の形に戻ったことを確かめた/.test(text), { s, runs: runs.length, diffs: diffs.length });
+    && /判定：同じ（必要な比べ 3 組をすべて行い、違い 0。後片付けも確かめた）/.test(text) && !/未検証/.test(text) && /後片付け：今の形に戻ったことを確かめた/.test(text), { s, runs: runs.length, diffs: diffs.length });
   check('L1 本命の回は円の線分を持たない（持たない円 > 0）・何段かの升目の索引、今の形の回はどちらもなし',
     on.length === 2 && lazy.every((x) => x > 0) && /今の形 [\d.]+ MB.*\n.*持たない円 0・索引 今の 1 段の升目/.test(text) && /何段かの升目/.test(text), { lazy });
   check('L1 結果に段階ごとの時間（端末から読む・解析・吸着の索引・GPU・最初の描画）と数えた量・吸着の時間・まとめ・同じかの比べが入り、図面の名前は入らない',
@@ -402,6 +402,97 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   check('L12 前の図面の中身が実際に 150MB 以上なら、読み出したあと開かずに止める（表示は今の形のまま）',
     /調べられませんでした：1 回目を開けませんでした（大きい図面（150 MB）なので開き直しませんでした（150MB 以上の図面では行いません））（後片付け 今の形に戻っています）/.test(s2)
     && a2.includes('lc-step') && !a2.includes('open') && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow, { s2, a2: a2.join(' '), st });
+}
+
+// ---------- L13. 後片付けの開き直しより、利用者の操作を優先する（段階5-16 修正版の審査 1）----------
+// (a) 後片付けの読み出し中に別の図面を開いた → 前の図面を開き直さない
+{
+  await ensureB();
+  await page.evaluate(() => { window.__pauseAt = 'clean-read'; window.__pauseHit = 1; window.__hits = 0; window.__paused = false; });
+  await page.click('#btn-check-load');
+  await waitOnStage('shown');
+  const mark = await markNow();
+  await clickStop();
+  await page.waitForFunction(() => window.__paused === true, null, { timeout: 120000 });
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  await page.evaluate(() => window.__resume());
+  await doneSay('btn-check-load');
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => { window.__pauseAt = null; });
+  const s = await say();
+  const text = await copy('btn-check-load-copy');
+  const st = await nowState();
+  const after = (await since(mark)).map((e) => e.s);
+  check('L13a 後片付けの読み出し中に別の図面を開いた：前の図面を開き直さず、開いた図面はふだんの形のまま',
+    st.title === 'a-ruishin.jww' && st.sceneNow && st.indexNow && after.filter((x) => x === 'open').length === 1 && after.filter((x) => x === 'lc-clean').length === 1
+    && /利用者の操作を優先/.test(text) && /止めました：中止を押した（後片付け 今の形に戻っています）/.test(s), { s, st, after: after.join(' '), line: text.split('\n').find((l) => /^後片付け/.test(l)) });
+}
+// (b) 後片付けを待っている間（裏にいる間）に別の図面を開いた → 前に戻っても前の図面を開き直さない
+{
+  await ensureB();
+  await page.click('#btn-check-load');
+  await waitOnStage('shown');
+  const mark = await markNow();
+  await setHidden(true);
+  await page.waitForTimeout(800);
+  await page.setInputFiles('#file', fileA);
+  await opened('a-ruishin.jww');
+  await setHidden(false);
+  await doneSay('btn-check-load');
+  await page.waitForTimeout(1500);
+  const s = await say();
+  const text = await copy('btn-check-load-copy');
+  const st = await nowState();
+  const after = (await since(mark)).map((e) => e.s);
+  check('L13b 後片付けを待っている間に別の図面を開いた：前に戻っても前の図面を開き直さない',
+    st.title === 'a-ruishin.jww' && st.sceneNow && st.indexNow && after.filter((x) => x === 'open').length === 1 && !after.includes('lc-clean')
+    && /利用者の操作を優先/.test(text) && /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s), { s, st, after: after.join(' ') });
+}
+// (c) 後片付けの開き直しの前にまた裏へ回った → 裏にいる間は始めず、前に戻ってから 1 回だけ開き直す
+{
+  await ensureB();
+  await page.evaluate(() => { window.__pauseAt = 'clean-read'; window.__pauseHit = 1; window.__hits = 0; window.__paused = false; });
+  await page.click('#btn-check-load');
+  await waitOnStage('shown');
+  const mark = await markNow();
+  await clickStop();
+  await page.waitForFunction(() => window.__paused === true, null, { timeout: 120000 });
+  await setHidden(true);
+  await page.evaluate(() => window.__resume());
+  await page.waitForTimeout(1500);
+  const hiddenOpens = (await since(mark)).filter((e) => e.s === 'open').length;
+  await setHidden(false);
+  await doneSay('btn-check-load');
+  await page.evaluate(() => { window.__pauseAt = null; });
+  const s = await say();
+  const text = await copy('btn-check-load-copy');
+  const st = await nowState();
+  const after = (await since(mark)).map((e) => e.s);
+  check('L13c 後片付けの開き直しの前にまた裏へ回った：裏にいる間は何も開かず、前に戻ってから 1 回だけ今の形で開き直す',
+    hiddenOpens === 0 && after.filter((x) => x === 'open').length === 1 && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow
+    && /また裏へ回った/.test(text) && /止めました：中止を押した（後片付け 今の形に戻っています）/.test(s), { s, st, hiddenOpens, after: after.join(' ') });
+}
+
+// ---------- L14. 比べは同じでも、後片付けを終えられなかったら検査全体を合格と見せない（段階5-16 修正版の審査 2）----------
+{
+  await ensureB();
+  await page.click('#btn-check-load');
+  await page.waitForFunction(() => {
+    const a = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]');
+    const k = a.map((e) => e.s).lastIndexOf('lc');
+    return k >= 0 && a.slice(k).some((e) => e.s === 'lc-step');
+  }, null, { timeout: 120000 });
+  // 開発用の記録を検査の途中で書き換える（切り替えは何も変えない空の記録）→ 終わったあと「前と同じ」でなくなる＝後片付けを終えられなかった扱い
+  await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', '{}'));
+  await doneSay('btn-check-load');
+  await page.evaluate(() => localStorage.removeItem('jww-viewer:dev-stage5'));
+  const s = await say();
+  const text = await copy('btn-check-load-copy');
+  check('L14 比べた所はすべて同じでも、後片付けを終えられなかったら「合格ではありません」「判定：合格としない」と出し、「同じ」「戻っています」とは出さない',
+    /比べ終わりました（比べた所は同じですが、後片付けを終えられなかったので合格ではありません）（後片付け 今の形に戻っていません（要確認））/.test(s)
+    && /判定：合格としない（比べた 3 組は同じ・違い 0。ただし後片付けを終えられなかった/.test(text) && !/判定：同じ/.test(text) && !/今の形と同じ/.test(s),
+    { s, v: text.split('\n').filter((l) => /判定|後片付け/.test(l)).join(' / ') });
 }
 
 // ---------- L6. 計測の記録があるときは、消してよいか聞く（いいえなら比べない）----------
