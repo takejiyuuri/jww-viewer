@@ -602,6 +602,16 @@ export class Buf<T extends Typed> {
   }
 }
 
+/**
+ * 配列を後ろから取り消して n 個にする（中身は「length = n」と同じ）。
+ * iPhone と同じ JavaScriptCore では、大きな配列に「length = n」で縮めると、そのたびに配列の作り直しに近い重い処理が走り、
+ * 上限のあとで「積んでは取り消す」をくり返す図面で読み込みがとても遅くなることがあった（D-139 2。PC の jsc で 1 回約 1ms）。
+ * 取り消すのは 1 回に数個なので、後ろから 1 つずつ外す
+ */
+function shrinkTo(a: number[], n: number): void {
+  while (a.length > n) a.pop();
+}
+
 const f32 = (n: number) => new Float32Array(n);
 const u8 = (n: number) => new Uint8Array(n);
 const u16 = (n: number) => new Uint16Array(n);
@@ -842,8 +852,8 @@ export class Builder {
       this.snapPointLayer.truncate(this.curSnap / 2);
       this.snapPointColor.truncate(this.curSnap / 2);
       this.snapPointEntity.truncate(this.curSnap / 2);
-      this.curves.length = this.curCurves;
-      this.curveLines.length = this.curCurveLines;
+      shrinkTo(this.curves, this.curCurves);
+      shrinkTo(this.curveLines, this.curCurveLines);
       if (this.lazy) {
         const k = this.curCurves / CURVE_STRIDE;
         this.cColor!.truncate(k);
