@@ -167,13 +167,21 @@ export function fitScene(scene: Scene, visible: (color: number, layer: number) =
   }
   if (!Number.isFinite(minX)) return scene.paper ?? scene.bounds;
   const box = scene.curveBox;
+  const LP = scene.linePos;
   const eachSeg: FitSource['eachSeg'] = (fn, skip) => {
     for (let r = 0; r < ranges.length; r += 3) {
       const ent = ranges[r + 2];
       g.eachRun(ranges[r], ranges[r] + ranges[r + 1], (lo, hi, k) => {
         // 持たない円は、範囲の箱で数えないと分かれば作らずに飛ばす
         if (k >= 0 && box && skip(box[k * 4], box[k * 4 + 1], box[k * 4 + 2], box[k * 4 + 3])) return;
-        // まとめて読む（1 本ずつ読むのと同じ値。持たない円は区切りごとに作る。fn は窓口を呼ばない）
+        // まとめて読む（1 本ずつ読むのと同じ値。fn は窓口を呼ばない）。
+        // 配列にそのまま入っている線分は配列をじかに読む。図形ごとに部分配列を作ると、iPhone の JavaScriptCore では
+        // それだけで遅くなる（D-138 の調べ：散らばった図面で図形 190 万個ぶん作っていた）。持たない円は区切りごとに作る
+        if (k < 0) {
+          const q = g.physIndex(lo);
+          for (let j = q * 4, m = (q + hi - lo) * 4; j < m; j += 4) fn(LP[j], LP[j + 1], LP[j + 2], LP[j + 3], ent);
+          return;
+        }
         const p = g.posRange(lo, hi - lo);
         for (let j = 0, m = (hi - lo) * 4; j < m; j += 4) fn(p[j], p[j + 1], p[j + 2], p[j + 3], ent);
       });

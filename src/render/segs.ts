@@ -353,6 +353,18 @@ export class SegReader {
     return out;
   }
 
+  /**
+   * 線分 i が線分の配列にそのまま入っているとき、その配列の中の番号（linePos では 4 倍した所から）。
+   * 持たない円の線分なら -1。同じひと続きの区切りの中では番号も続いているので、eachRun の k が -1 の範囲 [lo, hi) は
+   * physIndex(lo) から hi - lo 本続けて読める（D-138：まとめて読むのに部分配列を作らないため。値は x1 などと同じ）
+   */
+  physIndex(i: number): number {
+    if (!this.lazy) return i;
+    this.seek(i);
+    const code = this.rCode;
+    return code & 1 ? -1 : (code >>> 1) + (i - this.rLo);
+  }
+
   /** 線分 [from, from + n) の位置の写し（取っておいてよい） */
   slicePos(from: number, n: number): Float32Array {
     if (!this.lazy) return this.pos.slice(from * 4, (from + n) * 4);
