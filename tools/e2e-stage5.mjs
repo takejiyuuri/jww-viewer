@@ -763,7 +763,7 @@ await setDev(null);
   check('A3 比べ：中止すると途中で止めて後片付けする。150MB 以上の図面では調べない（検査用のデータを作らない）',
     a3.stop.stopped === '中止を押した' && a3.stop.released && a3.stop.liveAfter === 0 && /150MB 以上/.test(a3.big.stopped ?? '') && a3.big.glMade === 0 && a3.log.includes('a3-stop'),
     { stop: a3.stop.stopped, big: a3.big.stopped });
-  // 吸着の索引の比べ（確かめ用）：今の索引と答えが同じ、切り替えを元に戻す、設定に書かない、止められる、150MB 以上では調べない、100MB 以上ではもう一度読まない
+  // 吸着の索引の比べ（確かめ用）：従来の索引と答えが同じ、切り替えを元に戻す、設定に書かない、止められる、150MB 以上では調べない、100MB 以上ではもう一度読まない
   const sc = await page.evaluate(async () => {
     const m = await import('/src/scheck.ts');
     const k = await import('/src/kcheck2.ts');
@@ -782,7 +782,7 @@ await setDev(null);
     return { ok, stop, mid, big, table: { ...sn.snapTable }, devBefore, devAfter: localStorage.getItem('jww-viewer:dev-stage5'), text: m.snapReportText(ok, false), log,
       kept: window.__jww.scene === sc && !!window.__jww.snapIndex };
   });
-  check('S1 吸着の索引の比べ：5 つの索引（今・3-1・第2段階・第2段階＋3-1・第2段階＋3-1＋3-2）で今の索引と答えが同じ（違った答え 0）、円を 1 件にした索引がある',
+  check('S1 吸着の索引の比べ：5 つの索引（今・3-1・第2段階・第2段階＋3-1・第2段階＋3-1＋3-2）で従来の索引と答えが同じ（違った答え 0）、円を 1 件にした索引がある',
     !sc.ok.error && !sc.ok.stopped && sc.ok.indexes.length === 5 && sc.ok.indexes.slice(1).every((x) => x.diff === 0 && x.compared > 0) && sc.ok.indexes[4].curveItems > 0 && sc.ok.lazyCurves > 0 && /■ 吸着の索引の比べ/.test(sc.text),
     { indexes: sc.ok.indexes.map((x) => [x.label, x.diff, x.compared, x.curveItems]), skipped: sc.ok.skippedLazy, error: sc.ok.error });
   check('S1 吸着の索引の比べ：円を何度作り直しても同じ値で、今の形の線分とも同じ',
@@ -893,7 +893,7 @@ await setDev(null);
     await page.waitForFunction((m) => window.__copied.length > m, n0, { timeout: 10000 }).catch(() => {});
     const copied = await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
     check(id === 'snap' ? 'S2 吸着の比べ：ボタンで比べ、違った答え 0、結果をコピーでき、図面の名前は入らない' : 'D2 描き方の比べ：ボタンで比べ、今と違う画素 0・古い絵を使ってしまった所 0・後片付け済み、結果をコピーでき、図面の名前は入らない',
-      (id === 'snap' ? /比べ終わりました（今の索引と違った答え 0・/.test(say) : /今と違う画素 0・古い絵を使ってしまった所 0・後片付け 済み/.test(say)) && copied.includes(head) && /版: /.test(copied) && !/ruishin|synth|\.jww/.test(copied),
+      (id === 'snap' ? /比べ終わりました（従来の索引と違った答え 0・/.test(say) : /今と違う画素 0・古い絵を使ってしまった所 0・後片付け 済み/.test(say)) && copied.includes(head) && /版: /.test(copied) && !/ruishin|synth|\.jww/.test(copied),
       { say, head: copied.slice(0, 300) });
   }
   await page.click('#btn-info-close');

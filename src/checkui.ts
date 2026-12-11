@@ -4,11 +4,11 @@
  * main.ts から、確かめ用の版のときだけ import() で読み込む。ふだんの版（CHECK_BUILD = false）の本番ビルドでは
  * 読み込む所ごと消えるので、配布用の束に入らない（D-142）
  */
-import type { App, CheckMode } from './main.ts';
+import type { App } from './main.ts';
 import type { Scene } from './render/geometry.ts';
 import { segsOf } from './render/segs.ts';
 import { BACKGROUND_RGB, buildPalette } from './render/theme.ts';
-import { stage5, stage5DevRaw } from './stage5.ts';
+import { CPU_OFF, CPU_ON, cpuMode, sameCpuMode, stage5, stage5DevRaw } from './stage5.ts';
 import { loadRecent } from './storage.ts';
 import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -18,7 +18,7 @@ import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, kDrawReportText, runKDrawCheck }
 import { runShaderCheck, shaderReportText } from './kshader.ts';
 import { a3ReportText, runA3Check } from './acheck.ts';
 import { drawReportText, runDrawCheck } from './dcheck.ts';
-import { runSnapCheck, snapReportText } from './scheck.ts';
+import { parseCopy, runSnapCheck, snapReportText } from './scheck.ts';
 import { comparePrints, loadReportText, loadVerdict, takePrint, type LoadCheckReport, type LoadRun } from './lcheck.ts';
 import { lastLaunchEndedInCheck, mb, setStageListener, stage, stageEntries, stageLogText } from './stagelog.ts';
 
@@ -48,7 +48,7 @@ export function addCheckTools(app: App): void {
     '<button type="button" class="chip small" id="btn-check-k2-stop" hidden>比べるのを中止</button>',
     '<button type="button" class="chip small" id="btn-check-all">まとめて比べる（吸着・描き方・ふだんの開き方）</button>',
     '<button type="button" class="chip small" id="btn-check-all-copy" hidden>まとめて比べた結果をコピー</button>',
-    '<button type="button" class="chip small" id="btn-check-load">ふだんの開き方で比べる（今の形・本命）</button>',
+    '<button type="button" class="chip small" id="btn-check-load">ふだんの開き方で比べる（従来の形・本命）</button>',
     '<button type="button" class="chip small" id="btn-check-chain">続けて開いて比べる（前の図面→この図面）</button>',
     '<button type="button" class="chip small" id="btn-check-load-copy" hidden>開き方の比べの結果をコピー</button>',
     '<button type="button" class="chip small" id="btn-check-stage">強制終了の記録をコピー</button>',
@@ -166,8 +166,10 @@ export function addCheckTools(app: App): void {
     app.k2Ctl = ctl;
     k2Buttons();
     k2Say('比べています…（数秒〜数十秒。終わるまで画面に触らずにお待ちください）');
+    void baseScene(app, ctl, k2Say).then((base) => {
+    const scene = base.scene;
     const { style, dist } = app.renderer.styleFor(scene);
-    void runKDrawCheck({
+    return runKDrawCheck({
       scene, style, dist,
       palette: buildPalette(scene.colors, scene.colorGroup, app.hiddenGroups, app.display),
       layers: app.layers.mask(),
@@ -176,14 +178,15 @@ export function addCheckTools(app: App): void {
       fileBytes: app.info?.fileBytes ?? app.shownSize,
       study,
     }, ctl, (text) => k2Say(`比べています：${text}`)).then((r) => {
-      app.k2Text = [kDrawReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+      app.k2Text = [...noteLine(base), kDrawReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
       const worse = r.views.filter((v) => v.pullVsRef > v.nowVsRef).length;
       const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
       k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
         : r.method === '今' && !r.study ? `今の描き方にしました：${r.fallback ?? ''}（${tidy}）。「比べた結果をコピー」を押してください`
         : r.stopped ? `止めました：${r.stopped}（${tidy}）`
           : `比べ終わりました（見本に今より遠い所 ${worse} か所・${tidy}）。「比べた結果をコピー」を押してください`);
-    }).finally(() => {
+    });
+    }).catch((e: unknown) => k2Say(baseFail(e, ctl))).finally(() => {
       app.k2Ctl = null;
       k2Buttons();
     });
@@ -220,8 +223,10 @@ export function addCheckTools(app: App): void {
     app.k2Ctl = ctl;
     k2Buttons();
     k2Say('A3 を比べています…（数十秒〜数分。終わるまで画面に触らずにお待ちください）');
+    void baseScene(app, ctl, k2Say).then((base) => {
+    const scene = base.scene;
     const { style, dist } = app.renderer.styleFor(scene);
-    void runA3Check({
+    return runA3Check({
       scene, style, dist,
       palette: buildPalette(scene.colors, scene.colorGroup, app.hiddenGroups, app.display),
       layers: app.layers.mask(),
@@ -229,19 +234,20 @@ export function addCheckTools(app: App): void {
       width: Math.round(app.cssW * app.dpr), height: Math.round(app.cssH * app.dpr), dpr: app.dpr,
       fileBytes: app.info?.fileBytes ?? app.shownSize,
     }, ctl, (text) => k2Say(`A3 を比べています：${text}`)).then((r) => {
-      a3Text = [a3ReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+      a3Text = [...noteLine(base), a3ReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
       const diff = r.gestures.reduce((a, g) => a + g.diff, 0) + r.magnifier.diff;
       const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
       k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
         : r.stopped ? `止めました：${r.stopped}（${tidy}）`
           : `比べ終わりました（今と違う画素 ${diff}・${tidy}）。「A3 の結果をコピー」を押してください`);
-    }).finally(() => {
+    });
+    }).catch((e: unknown) => k2Say(baseFail(e, ctl))).finally(() => {
       app.k2Ctl = null;
       k2Buttons();
     });
   });
   box.querySelector('#btn-check-a3-copy')!.addEventListener('click', () => app.copyText(a3Text, 'A3 の比べの結果をコピーしました'));
-  // 吸着の索引の比べ（第2段階・3-1・3-2）：検査の中だけで索引を 1 つずつ作って今の索引と比べ、終わったら捨てる。
+  // 吸着の索引の比べ（第2段階・3-1・3-2）：検査の中だけで索引を 1 つずつ作って従来の索引と比べ、終わったら捨てる。
   // ふだんの吸着の索引と設定には触らない（切り替えは作る間だけ入れて戻し、どこにも書かない）
   box.querySelector('#btn-check-snap')!.addEventListener('click', () => {
     const scene = app.scene;
@@ -252,16 +258,16 @@ export function addCheckTools(app: App): void {
     k2Buttons();
     k2Say('吸着の索引を比べています…（数十秒〜数分。終わるまで画面に触らずにお待ちください）');
     const key = app.shownKey, sample = app.shownSample;
-    void runSnapCheck({
-      scene, fileBytes: app.info?.fileBytes ?? app.shownSize,
+    void baseScene(app, ctl, k2Say).then((base) => runSnapCheck({
+      scene: base.scene, lazyScene: base.shown ?? undefined, fileBytes: app.info?.fileBytes ?? app.shownSize,
       readFile: async () => (sample ? fetchSample() : key ? loadRecent(key) : null),
     }, ctl, (text) => k2Say(`吸着の索引を比べています：${text}`)).then((r) => {
-      snapText = [snapReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+      snapText = [...noteLine(base), snapReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
       const diff = r.indexes.reduce((a, x) => a + x.diff, 0);
       k2Say(r.error ? `調べられませんでした：${r.error}`
         : r.stopped ? `止めました：${r.stopped}（検査の索引は捨てました）`
-          : `比べ終わりました（今の索引と違った答え ${diff}・円の作り直しで違った値 ${r.regen ? r.regen.unstable + r.regen.vsStored + r.regen.viaPoint : '調べず'}）。「吸着の比べの結果をコピー」を押してください`);
-    }).finally(() => {
+          : `比べ終わりました（従来の索引と違った答え ${diff}・円の作り直しで違った値 ${r.regen ? r.regen.unstable + r.regen.vsStored + r.regen.viaPoint : '調べず'}）。「吸着の比べの結果をコピー」を押してください`);
+    })).catch((e: unknown) => k2Say(baseFail(e, ctl))).finally(() => {
       app.k2Ctl = null;
       k2Buttons();
     });
@@ -276,8 +282,10 @@ export function addCheckTools(app: App): void {
     app.k2Ctl = ctl;
     k2Buttons();
     k2Say('描き方を比べています…（数十秒〜数分。終わるまで画面に触らずにお待ちください）');
+    void baseScene(app, ctl, k2Say).then((base) => {
+    const scene = base.scene;
     const { style, dist } = app.renderer.styleFor(scene);
-    void runDrawCheck({
+    return runDrawCheck({
       scene, style, dist,
       palette: buildPalette(scene.colors, scene.colorGroup, app.hiddenGroups, app.display),
       layers: app.layers.mask(),
@@ -287,7 +295,7 @@ export function addCheckTools(app: App): void {
       // D-139 2：今の分けて作る形（A）と D 方式も比べる
       variants: ['A', 'D'],
     }, ctl, (text) => k2Say(`描き方を比べています：${text}`)).then((r) => {
-      drawText = [drawReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+      drawText = [...noteLine(base), drawReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
       const diff = r.gestures.reduce((a, g) => a + g.a3.diff + g.copy.diff + g.select.diff + (g.sliced ? g.sliced.diff + g.sliced.stop.diff : 0), 0) + r.magnifier.diff + r.magnifierSliced.diff
         + (r.sliceStale?.ran ? r.sliceStale.finalDiff : 0) + (r.full ? r.full.diff + r.full.changes.reduce((a, c) => a + c.diff, 0) : 0)
         + (r.variants ?? []).reduce((a, g) => a + g.list.reduce((b, v) => b + v.method.diff + v.usedDiff + v.stop.diff, 0), 0) + (r.magnifierSplit?.diff ?? 0);
@@ -300,7 +308,8 @@ export function addCheckTools(app: App): void {
       k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
         : r.stopped ? `止めました：${r.stopped}（${tidy}）`
           : `比べ終わりました（今と違う画素 ${diff}・古い絵を使ってしまった所 ${reuse}・${tidy}）。「描き方の比べの結果をコピー」を押してください`);
-    }).finally(() => {
+    });
+    }).catch((e: unknown) => k2Say(baseFail(e, ctl))).finally(() => {
       app.k2Ctl = null;
       k2Buttons();
     });
@@ -311,9 +320,10 @@ export function addCheckTools(app: App): void {
 
 /**
  * 確かめ用：「ふだんの開き方で比べる」（D-131、段階5-16 の審査で直した形）。端末に取ってある図面を、ふだんと同じ道筋で開き直して、
- * 今の形と本命（第2段階＋3-1＋3-2）を比べる。
- * - kind 'one'：いまの図面を 今の形 → 本命 → 本命 → 今の形 の順に 4 回開き直す（順番の偏りを打ち消すため。最後は今の形）
- * - kind 'chain'：最近の一覧の 1 つ前の図面 → いまの図面 を、本命・今の形の順に続けて開く（続けて開いたときの量。最後は今の形）
+ * 従来の形（3 つとも切る）と本命（第2段階＋3-1＋3-2）を比べる。どちらの形も、検査が始めたその 1 回の読み込みだけに渡す。
+ * - kind 'one'：いまの図面を A → B → B → A の順に 4 回開き直す（順番の偏りを打ち消すため。A はふだんの形の反対、最後はふだんの形）
+ *   ふだんの形が従来の形なら 従来 → 本命 → 本命 → 従来、本命（既定 ON）なら 本命 → 従来 → 従来 → 本命
+ * - kind 'chain'：最近の一覧の 1 つ前の図面 → いまの図面 を、ふだんの形でない方・ふだんの形の順に続けて開く（続けて開いたときの量）
  * - どれも同じ図面を端末から読むので、保存の状態（仮保存を書くか）がそろう
  * - 本命の形は、検査が始めたその 1 回の読み込みに引数で渡すだけ（どこにも置かない）。ほかの読み込み（別の図面を開く・
  *   前の図面の出し直し・起動時の復元）はいつもふだんの形
@@ -330,6 +340,10 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     after: { override: true, flags: true, devSame: true, sceneNow: true, indexNow: true, reloaded: false, cleanupOk: null }, totalMs: 0,
   };
   const devBefore = stage5DevRaw();
+  // ふだんの形（既定と開発用の記録で決まる）。比べる 2 つの形（従来の形・本命）はどちらも、検査が始めたその 1 回の読み込みだけに渡す
+  const usual = cpuMode(stage5());
+  const usualOn = sameCpuMode(usual, CPU_ON);
+  rep.usualOn = usualOn;
   const targetKey = app.shownKey;
   const targetSample = app.shownSample;
   const targetName = app.info?.name ?? '';
@@ -351,11 +365,15 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     for (const v of Object.values(sc.entities ?? {})) if (ArrayBuffer.isView(v)) n += v.byteLength;
     return n;
   };
+  // 表示中の図面と吸着の索引が、ふだんの形で開いたものか（どの形で開いたかの記録と、従来の形なら中身でも確かめる）
   const isNow = (): { scene: boolean; index: boolean } => {
     const sc = app.scene;
-    const scene = !sc || sc.linePos.length / 4 === segsOf(sc).count;
+    const m = app.shownMode;
+    const scene = !sc || (!!m && m.lazyCurves === usual.lazyCurves && (usual.lazyCurves || sc.linePos.length / 4 === segsOf(sc).count));
     const ix = app.snapIndex as unknown as { levelMode?: boolean; curveCount?: number } | null;
-    return { scene, index: !ix || (!ix.levelMode && !ix.curveCount) };
+    const index = !ix || (!!m && m.snapLevels === usual.snapLevels && m.snapCurves === usual.snapCurves
+      && (usual.snapLevels || (!ix.levelMode && !ix.curveCount)));
+    return { scene, index };
   };
   // 進めている読み込み（取りやめた読み込みの手じまい・前の図面の出し直し・別に開いた図面）が終わるまで待つ。終われば true
   const idle = async (ms: number): Promise<boolean> => {
@@ -371,7 +389,6 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     const h = (window as unknown as { __lcHook?: (at: string, no: number) => unknown }).__lcHook;
     if (h) await h(at, no);
   };
-  const ON: CheckMode = { lazyCurves: true, snapLevels: true, snapCurves: true };
   // 後片付けの開き直しを始める前に、別の図面が開かれた（'other'）か、また裏へ回った（'hidden'）ので取りやめた
   class CleanupSkip extends Error { constructor(readonly why: 'other' | 'hidden') { super(why); } }
   // 後片付けの開き直しを決めたときの読み込みの回数（これが変わっていたら、利用者が別の図面を開いた）
@@ -432,7 +449,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     try {
       // load はまず読み込みの回数を 1 つ進める（それがこの回の番号）
       mySeq = app.loadSeq + 1;
-      settled = app.load(buffer, name, !sample, undefined, on ? ON : undefined);
+      settled = app.load(buffer, name, !sample, undefined, cleanup ? undefined : on ? { ...CPU_ON } : { ...CPU_OFF });
       tok = app.lastMe;
     } finally {
       app.lcLoading = false;
@@ -520,7 +537,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
         return { w, h, data: pixels };
       },
       cssW: app.cssW, cssH: app.cssH,
-      tick: (text) => tick(`${r.no} 回目（${r.on ? '本命' : '今の形'}）：${text}`),
+      tick: (text) => tick(`${r.no} 回目（${r.on ? '本命' : '従来の形'}）：${text}`),
     });
     app.requestDraw(true);
   };
@@ -535,8 +552,9 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     type Step = { key: string | null; sample: boolean; name: string; on: boolean; target: boolean };
     const T = (on: boolean): Step => ({ key: targetKey, sample: targetSample, name: targetName, on, target: true });
     let plan: Step[];
+    // 順番の偏りを打ち消すため A → B → B → A。最後はふだんの形にして、後片付けの開き直しを要らなくする
     if (kind === 'one') {
-      plan = [T(false), T(true), T(true), T(false)];
+      plan = usualOn ? [T(true), T(false), T(false), T(true)] : [T(false), T(true), T(true), T(false)];
     } else {
       await app.refreshRecent();
       const prev = app.recent.find((x) => x.key !== targetKey);
@@ -547,22 +565,22 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
         return rep;
       }
       const P = (on: boolean): Step => ({ key: prev.key, sample: false, name: prev.name, on, target: false });
-      plan = [P(true), T(true), P(false), T(false)];
+      plan = [P(!usualOn), T(!usualOn), P(usualOn), T(usualOn)];
     }
     for (const st of plan) {
-      await tick(`${step + 1}/${plan.length} 回目を${st.on ? '本命' : '今の形'}で開き直しています`);
+      await tick(`${step + 1}/${plan.length} 回目を${st.on ? '本命' : '従来の形'}で開き直しています`);
       const r = await openOnce(st.key, st.sample, st.name, st.on, st.target);
       rep.runs.push(r);
       if (!r.ok) throw new Error(`${r.no} 回目を開けませんでした（${r.error}）`);
       await print(r);
     }
-    // 今の形の 1 回目を基準に、ほかの比べる図面の回と比べる
+    // 従来の形の 1 回目を基準に、ほかの比べる図面の回と比べる
     const tg = rep.runs.filter((x) => x.target && x.print);
     const base = tg.find((x) => !x.on);
     if (base) {
       for (const x of tg) {
         if (x === base) continue;
-        rep.diffs.push({ label: `${x.no} 回目（${x.on ? '本命' : '今の形'}）と ${base.no} 回目（今の形）`, d: comparePrints(base.print!, x.print!) });
+        rep.diffs.push({ label: `${x.no} 回目（${x.on ? '本命' : '従来の形'}）と ${base.no} 回目（従来の形）`, d: comparePrints(base.print!, x.print!) });
       }
     }
     stage('lc-ok', run);
@@ -576,7 +594,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     stage('lc-stop', K2_STOP[ctl.reason ?? 'error'], step);
   } finally {
     // 後片付け：検査が始めた読み込みが残っていれば取りやめ、進めている読み込みが終わるのを待つ。
-    // 表示中の図面が本命の形のままなら、画面が前に出ているときに今の形で 1 回だけ開き直す
+    // 表示中の図面がふだんの形でなければ、画面が前に出ているときにふだんの形で 1 回だけ開き直す
     setStageListener(null);
     pixels = null;
     app.cancelLoad(app.lcTok);
@@ -600,21 +618,21 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
         if (userOpened || (now.scene && now.index)) break;
         const key = app.shownKey, sample = app.shownSample, name = app.info?.name ?? targetName;
         if (!key && !sample) {
-          notes.push('表示中の図面が端末に取ってないので、今の形で開き直せなかった');
+          notes.push('表示中の図面が端末に取ってないので、ふだんの形で開き直せなかった');
           break;
         }
-        progress('後片付け：今の形で開き直しています');
+        progress('後片付け：ふだんの形で開き直しています');
         cleanSeq = app.loadSeq;
         let again = false;
         try {
           const rr = await openOnce(key, sample, name, false, false, true);
           rep.after.reloaded = rr.ok;
           if (!rr.ok && rr.error === '別の図面を開いた') userOpened = true;
-          else if (!rr.ok) notes.push(`今の形で開き直せなかった（${rr.error ?? ''}）`);
+          else if (!rr.ok) notes.push(`ふだんの形で開き直せなかった（${rr.error ?? ''}）`);
         } catch (e) {
           if (e instanceof CleanupSkip && e.why === 'other') userOpened = true;
           else if (e instanceof CleanupSkip) { notes.push('開き直す前にまた裏へ回ったので、そこでは開き直さなかった'); again = true; }
-          else notes.push(`今の形で開き直せなかった（${String((e as Error)?.message ?? e).slice(0, 80)}）`);
+          else notes.push(`ふだんの形で開き直せなかった（${String((e as Error)?.message ?? e).slice(0, 80)}）`);
         }
         setStageListener(null);
         if (again) continue;
@@ -627,7 +645,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     const after = isNow();
     const s5 = stage5();
     const override = !toks.includes(app.active as object);
-    const flags = !s5.lazyCurves && !s5.snapLevels && !s5.snapCurves;
+    const flags = sameCpuMode(cpuMode(s5), usual);
     const devSame = stage5DevRaw() === devBefore;
     const ok = override && flags && devSame && after.scene && after.index;
     rep.after = {
@@ -645,15 +663,57 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
   return rep;
 }
 
+/** 図面に持たない円があるか（本命の形で開いた図面で、円・円弧があるとき） */
+const hasLazy = (sc: Scene): boolean => sc.linePos.length / 4 !== segsOf(sc).count;
+
+/** 比べる検査の土台。scene＝従来の形（円の線分を持つ形）の図面、shown＝表示中の図面が持たない円のある形ならそれ（吸着の比べで使う） */
+interface BaseScene { scene: Scene; shown: Scene | null; note: string }
+
+/**
+ * 比べる検査（円の描き方・A3・描き方・吸着の索引）の土台にする、従来の形の図面。
+ * これらの検査は従来の形（円の線分をすべて持つ形）の図面と比べる作りなので、
+ * - 表示中の図面に持たない円がなければ、表示中の図面をそのまま使う（従来の形で開いた図面・円の無い図面）
+ * - あれば（本命の形で開いた図面）、端末に取ってある同じ図面を、検査の中だけで従来の形でもう一度読む。
+ *   ふだんの図面には触らない。検査が終われば捨てる。150MB 以上の図面では行わない
+ */
+async function baseScene(app: App, ctl: K2Control, say: (t: string) => void): Promise<BaseScene> {
+  const sc = app.scene;
+  if (!sc) throw new Error('図面が開かれていません');
+  if (!hasLazy(sc)) return { scene: sc, shown: null, note: '' };
+  const fileBytes = app.info?.fileBytes ?? app.shownSize;
+  if (fileBytes >= K2_MAX_FILE_BYTES) throw new Error(`大きい図面（${Math.round(mb(fileBytes))} MB）なので調べませんでした（150MB 以上の図面では行いません）`);
+  const key = app.shownKey, sample = app.shownSample;
+  say('比べるために、従来の形（円の線分を持つ形）の写しを検査の中だけで読んでいます');
+  const buf = sample ? await fetchSample() : key ? await loadRecent(key) : null;
+  if (!buf) throw new Error('表示中の図面は本命の形で、端末に取ってないので、比べる土台（従来の形の写し）を読めませんでした');
+  if (ctl.reason) throw new Error('止めました');
+  const t = performance.now();
+  const copy = await parseCopy(buf, false, ctl);
+  if (segsOf(copy).count !== segsOf(sc).count || hasLazy(copy)) throw new Error('従来の形の写しの線分の数が、表示中の図面と合いません');
+  stage('base-copy', Math.round(performance.now() - t));
+  return {
+    scene: copy, shown: sc,
+    note: `比べる土台：表示中の図面は本命の形（持たない円あり）なので、従来の形の写しを検査の中だけで読んで使った（${Math.round(performance.now() - t)} ms。検査のあと捨てる）`,
+  };
+}
+
+const noteLine = (b: BaseScene): string[] => (b.note ? [b.note] : []);
+
+/** 土台を用意できなかったときの知らせ */
+function baseFail(e: unknown, ctl: K2Control): string {
+  if (ctl.reason) return '止めました（検査用のデータは捨てました）';
+  return `調べられませんでした：${String((e as Error)?.message ?? e).slice(0, 200)}`;
+}
+
 /** ふだんの開き方の比べの結果を、確かめ用の欄に出す短い文にする（未検証・後片付けを確かめられないときは「同じ」と出さない） */
 function loadSummary(r: LoadCheckReport): string {
   const vd = loadVerdict(r);
   const c = r.after.cleanupOk;
-  const tail = `（後片付け ${c === true ? '今の形に戻っています' : c === false ? '今の形に戻っていません（要確認）' : '確かめられませんでした（要確認）'}）`;
+  const tail = `（後片付け ${c === true ? 'ふだんの形に戻っています' : c === false ? 'ふだんの形に戻っていません（要確認）' : '確かめられませんでした（要確認）'}）`;
   if (r.error) return `調べられませんでした：${r.error}${tail}`;
   if (r.stopped) return `止めました：${r.stopped}${tail}`;
-  const head = vd.v === 'same' ? `比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）`
-    : vd.v === 'diff' ? `比べ終わりました（今の形と違った所 ${vd.diff}）`
+  const head = vd.v === 'same' ? `比べ終わりました（従来の形と同じ：必要な比べをすべて行い、違った所 0）`
+    : vd.v === 'diff' ? `比べ終わりました（従来の形と違った所 ${vd.diff}）`
       : vd.v === 'cleanup' ? `比べ終わりました（比べた所は同じですが、後片付けを${c === false ? '終えられなかった' : '確かめられなかった'}ので合格ではありません）`
         : `比べ終わりました（未検証あり ${vd.unverified.length} 項目：合格ではありません）`;
   return `${head}${tail}。「開き方の比べの結果をコピー」を押してください`;
@@ -679,11 +739,20 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
     say('まとめて比べています（1/3 吸着の索引）…（数分。終わるまで画面に触らずにお待ちください）');
     const key = app.shownKey, sample = app.shownSample;
     try {
+      let base: BaseScene;
+      try {
+        base = await baseScene(app, ctl, (text) => say(`まとめて比べています（1/3 吸着の索引）：${text}`));
+      } catch (e) {
+        parts.push(`■ 吸着の索引の比べ：${baseFail(e, ctl)}`);
+        finish('（1/3 で止まりました）');
+        say(`止めました：${baseFail(e, ctl)}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`);
+        return;
+      }
       const r = await runSnapCheck({
-        scene, fileBytes: app.info?.fileBytes ?? app.shownSize,
+        scene: base.scene, lazyScene: base.shown ?? undefined, fileBytes: app.info?.fileBytes ?? app.shownSize,
         readFile: async () => (sample ? fetchSample() : key ? loadRecent(key) : null),
       }, ctl, (text) => say(`まとめて比べています（1/3 吸着の索引）：${text}`));
-      parts.push(snapReportText(r, lastLaunchEndedInCheck()));
+      parts.push([...noteLine(base), snapReportText(r, lastLaunchEndedInCheck())].join('\n'));
       if (r.stopped || r.error) { finish('（1/3 で止まりました）'); say(`止めました：${r.stopped ?? r.error}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`); return; }
     } finally {
       app.k2Ctl = null;
@@ -695,8 +764,18 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
   {
     const ctl = new K2Control();
     app.k2Ctl = ctl;
-    const { style, dist } = app.renderer.styleFor(scene);
     try {
+      let base: BaseScene;
+      try {
+        base = await baseScene(app, ctl, (text) => say(`まとめて比べています（2/3 描き方）：${text}`));
+      } catch (e) {
+        parts.push(`■ 描き方の比べ：${baseFail(e, ctl)}`);
+        finish('（2/3 で止まりました）');
+        say(`止めました：${baseFail(e, ctl)}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`);
+        return;
+      }
+      scene = base.scene;
+      const { style, dist } = app.renderer.styleFor(scene);
       const r = await runDrawCheck({
         scene, style, dist,
         palette: buildPalette(scene.colors, scene.colorGroup, app.hiddenGroups, app.display),
@@ -706,7 +785,7 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
         fileBytes: app.info?.fileBytes ?? app.shownSize,
         variants: ['A', 'D'],
       }, ctl, (text) => say(`まとめて比べています（2/3 描き方）：${text}`));
-      parts.push(drawReportText(r, lastLaunchEndedInCheck()));
+      parts.push([...noteLine(base), drawReportText(r, lastLaunchEndedInCheck())].join('\n'));
       if (r.stopped || r.error) { finish('（2/3 で止まりました）'); say(`止めました：${r.stopped ?? r.error}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`); return; }
     } finally {
       app.k2Ctl = null;

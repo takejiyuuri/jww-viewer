@@ -6,9 +6,16 @@
  * - release（G改）：次の図面を解析する前に、いまの図面のデータを手放す（開けなかったら端末の写しから出し直す）
  * - compactStyle（エ）：線種と破線の位置を GPU へ送ったあと、出し直しに要る分だけ詰めて持つ
  * - compactTable（ウ）：図形ごとの属性の表を詰めて持つ（線分の範囲は持たずに求め、まばらな欄は別の小さな表に）
- * - lazyCurves（段階5-6 第2段階）：円・円弧の線分を持たず、要る所で元の式から作る。確かめてから入れるので、既定は切っておく
- * - snapLevels（段階5-6 第3段階 3-1）：吸着の索引を何段かの升目にする（長い線を毎回ぜんぶ調べない）。確かめてから入れるので、既定は切っておく
- * - snapCurves（段階5-6 第3段階 3-2）：snapLevels と lazyCurves の両方が入っているとき、持たない円・円弧を吸着の索引に 1 件で入れる。既定は切っておく
+ * - lazyCurves（段階5-6 第2段階）：円・円弧の線分を持たず、要る所で元の式から作る
+ * - snapLevels（段階5-6 第3段階 3-1）：吸着の索引を何段かの升目にする（長い線を毎回ぜんぶ調べない）
+ * - snapCurves（段階5-6 第3段階 3-2）：snapLevels と lazyCurves の両方が入っているとき、持たない円・円弧を吸着の索引に 1 件で入れる
+ *
+ * lazyCurves・snapLevels・snapCurves の 3 つ（CPU 本命）は、D-142 で既定 ON にした（それまでは既定 OFF で確かめていた）。
+ * 従来の形へ戻す手段：
+ * - その端末だけ：開発用の記録（localStorage の jww-viewer:dev-stage5）に {"lazyCurves":false,"snapLevels":false,"snapCurves":false}
+ * - 自動検査をまとめて従来の形で流す：環境変数 VITE_STAGE5_BASE=off を付けて開発サーバー・ビルドを動かす
+ * - 全員：次の版で下の STAGE5_BASE_ON を false にする（保存しているのは図面のファイルなので、データの移しかえは要らない）
+ * 円ごとに 1 ビットでも作り直しが合わない円や、上限で途中まで切れた円は、ON でもその円だけ従来の形（線分を持つ）になる
  */
 export interface Stage5 {
   pending: boolean;
@@ -26,14 +33,17 @@ export interface Stage5 {
 
 const DEV_KEY = 'jww-viewer:dev-stage5';
 
+/** CPU 本命（lazyCurves・snapLevels・snapCurves）の既定。自動検査で VITE_STAGE5_BASE=off のときだけ従来の形にする */
+const STAGE5_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_STAGE5_BASE !== 'off';
+
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
   release: true,
   compactStyle: true,
   compactTable: true,
-  lazyCurves: false,
-  snapLevels: false,
-  snapCurves: false,
+  lazyCurves: STAGE5_BASE_ON,
+  snapLevels: STAGE5_BASE_ON,
+  snapCurves: STAGE5_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -64,4 +74,19 @@ function readDev(s: Stage5): void {
   } catch {
     // 読めなければ既定のまま
   }
+}
+
+/** CPU 本命の 3 つ（第2段階・3-1・3-2）だけを取り出した形。読み込み 1 回ごとに、どちらの形で開いたかを見分けるのに使う */
+export type CpuMode = Pick<Stage5, 'lazyCurves' | 'snapLevels' | 'snapCurves'>;
+/** 従来の形（3 つとも切る） */
+export const CPU_OFF: Readonly<CpuMode> = { lazyCurves: false, snapLevels: false, snapCurves: false };
+/** 本命（3 つとも入れる） */
+export const CPU_ON: Readonly<CpuMode> = { lazyCurves: true, snapLevels: true, snapCurves: true };
+
+export function cpuMode(s: CpuMode): CpuMode {
+  return { lazyCurves: s.lazyCurves, snapLevels: s.snapLevels, snapCurves: s.snapCurves };
+}
+
+export function sameCpuMode(a: CpuMode | null, b: CpuMode | null): boolean {
+  return !!a && !!b && a.lazyCurves === b.lazyCurves && a.snapLevels === b.snapLevels && a.snapCurves === b.snapCurves;
 }

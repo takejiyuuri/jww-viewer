@@ -15,7 +15,7 @@ import {
   commitPending, discardPending, isStored, stagePending,
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
 } from './storage.ts';
-import { stage5, type Stage5 } from './stage5.ts';
+import { cpuMode, stage5, type CpuMode, type Stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
 import { mb, stage, stageLaunch } from './stagelog.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -425,7 +425,7 @@ function nextPaint(): Promise<void> {
  * 確かめ用の「ふだんの開き方で比べる」が、その 1 回の読み込みだけに渡す形（本命＝第2段階＋3-1＋3-2）。
  * どこにも置いておかない（読み込み 1 回ごとの引数だけ）ので、ほかの読み込みには届かない
  */
-export type CheckMode = Pick<Stage5, 'lazyCurves' | 'snapLevels' | 'snapCurves'>;
+export type CheckMode = CpuMode;
 
 /**
  * 確かめ用の比べる検査が始めた読み込みだけの止め所（自動検査が、解析の前・吸着の索引の前後で止めて、中止や別の図面を試すため）。
@@ -569,6 +569,8 @@ export class App {
   /** いちばん最近、画面側で「全体」の範囲を求め直した時間（ms。確かめ用の検査で表示完了までの内訳を出すため。D-138） */
   lastFitMs = 0;
   lcRuns = 0;
+  /** 表示中の図面を、CPU 本命の切り替えをどの形にして開いたか（確かめ用の比べの後片付けで、ふだんの形に戻ったかを見る） */
+  shownMode: CpuMode | null = null;
   allStopped = false;
   /** 次に記録するときの番号 */
   private nextRecordNo = 1;
@@ -1059,6 +1061,7 @@ export class App {
     this.active = null;
     try {
       this.onLoaded(res.scene, res.info, key, index);
+      this.shownMode = cpuMode(s5);
     } catch {
       showFailed();
       return;
@@ -1158,6 +1161,7 @@ export class App {
     this.scene = null;
     this.info = null;
     this.snapIndex = null;
+    this.shownMode = null;
     this.renderer.clearScene();
     this.textLayer.setTexts([]);
     this.textLayer.render(this.view);
@@ -1257,6 +1261,7 @@ export class App {
     this.scene = scene;
     this.info = r.info;
     this.snapIndex = index;
+    this.shownMode = cpuMode(stage5());
     this.shownKey = r.key;
     this.shownSize = r.size;
     this.shownSample = r.sample;

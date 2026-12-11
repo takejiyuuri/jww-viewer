@@ -1,7 +1,7 @@
 /**
  * 確かめ用ビルドだけの検査：「ふだんの開き方で比べる」。
  * いま開いている図面を、ふだんと同じ道筋（端末に取ってある図面を読み、開く処理を通す）で開き直し、
- * 今の形（切り替え OFF）と本命（第2段階＋3-1＋3-2 を、その 1 回の開き直しの間だけ ON）を比べる。
+ * 従来の形（切り替え OFF）と本命（第2段階＋3-1＋3-2 を、その 1 回の開き直しの間だけ ON）を比べる。
  *
  * - この file は、開き直した図面から「指紋」（数と、比べるための短い印）を取る部分と、結果の文を作る部分。
  *   開き直しの流れ（順番・中止・後片付け）は main.ts の runLoadCheck
@@ -357,14 +357,16 @@ export interface LoadCheckReport {
   kind: 'one' | 'chain';
   error?: string;
   stopped?: string;
+  /** ふだんの形が本命（CPU 本命を既定 ON にした版）なら true。開き直す順番と、後片付けで戻す形がこれで決まる */
+  usualOn?: boolean;
   runs: LoadRun[];
-  /** 本命と今の形の指紋の比べ（同じ図面どうし、今の形の 1 回目を基準に） */
+  /** 本命と従来の形の指紋の比べ（同じ図面どうし、従来の形の 1 回目を基準に） */
   diffs: { label: string; d: PrintDiff }[];
   /**
-   * 終わったあと：今の形に戻っているか。
-   * override＝検査の形で開いている途中の読み込みが残っていない、flags＝ふだんの切り替えが今の形、devSame＝開発用の記録が前と同じ、
-   * sceneNow・indexNow＝表示中の図面と吸着の索引が今の形、reloaded＝後片付けで今の形に開き直した。
-   * cleanupOk：true＝後片付けが済んだと確かめた、false＝今の形に戻っていない、null＝確かめられなかった（成功とは表示しない）
+   * 終わったあと：ふだんの形に戻っているか。
+   * override＝検査の形で開いている途中の読み込みが残っていない、flags＝ふだんの切り替えが検査の前と同じ、devSame＝開発用の記録が前と同じ、
+   * sceneNow・indexNow＝表示中の図面と吸着の索引がふだんの形、reloaded＝後片付けでふだんの形に開き直した。
+   * cleanupOk：true＝後片付けが済んだと確かめた、false＝ふだんの形に戻っていない、null＝確かめられなかった（成功とは表示しない）
    */
   after: {
     override: boolean; flags: boolean; devSame: boolean; sceneNow: boolean; indexNow: boolean; reloaded: boolean;
@@ -373,7 +375,7 @@ export interface LoadCheckReport {
   totalMs: number;
 }
 
-/** 比べの組の数（この数がそろわなければ「同じ」と言わない）：1 枚は今の形の 1 回目を基準に 3 組、続けて開くは 1 組 */
+/** 比べの組の数（この数がそろわなければ「同じ」と言わない）：1 枚は従来の形の 1 回目を基準に 3 組、続けて開くは 1 組 */
 export function expectedDiffs(kind: LoadCheckReport['kind']): number {
   return kind === 'one' ? 3 : 1;
 }
@@ -404,7 +406,7 @@ export function loadVerdict(r: LoadCheckReport): { v: LoadVerdict; diff: number;
   if (unverified.length) return { v: 'unverified', diff, unverified, text: `判定：未検証あり（${unverified.length} 項目。比べられた所に違いはないが、合格とはしない）` };
   const c = r.after.cleanupOk;
   if (c !== true) {
-    return { v: 'cleanup', diff, unverified, text: `判定：合格としない（比べた ${need} 組は同じ・違い 0。ただし後片付けを${c === false ? '終えられなかった（今の形に戻っていない）' : '確かめられなかった'}）` };
+    return { v: 'cleanup', diff, unverified, text: `判定：合格としない（比べた ${need} 組は同じ・違い 0。ただし後片付けを${c === false ? '終えられなかった（ふだんの形に戻っていない）' : '確かめられなかった'}）` };
   }
   return { v: 'same', diff, unverified, text: `判定：同じ（必要な比べ ${need} 組をすべて行い、違い 0。後片付けも確かめた）` };
 }
@@ -421,14 +423,14 @@ const p95 = (v: number[]): number => {
 };
 
 function runLine(r: LoadRun): string {
-  const how = r.on ? '本命' : '今の形';
+  const how = r.on ? '本命' : '従来の形';
   const which = r.target ? '' : '（前に開く図面）';
   if (!r.ok) return `- ${r.no} 回目 ${how}${which}：開けませんでした（${r.error ?? ''}）`;
   const p = r.print;
   const snap = p ? `・吸着 1 回 中央 ${r2(med(p.snapMs))}／95% ${r2(p95(p.snapMs))}／最大 ${r2(Math.max(0, ...p.snapMs))} ms` : '';
   return `- ${r.no} 回目 ${how}${which} ${r.fileMB} MB：端末から読む ${r.readMs}・開き始め〜表示完了 ${r.totalMs}（前の図面を手放す ${r.releaseMs}・仮保存 ${r.pendingMs}・解析 ${r.parseMs}［読む ${r.stepReadMs}・作る ${r.stepBuildMs}・全体の範囲 ${r.stepFitMs}］・画面側の全体の範囲 ${r.mainFitMs}・吸着の索引 ${r.indexMs}・GPU へ送る ${r.gpuMs}・最初の描画まで ${r.firstDrawMs}）・正式保存 ${r.commitMs} ms・起動から ${r.sinceLaunchS} 秒${snap}`
     + `\n  持っている量：図面のデータ ${r.sceneMB}・吸着の索引 ${r.indexMB}（作る間の一時 ${r.indexTempMB}）・GPU へ送った ${r.gpuMB} MB・前の図面 ${r.releasedMB > 0 ? `手放した ${r.releasedMB} MB` : r.prevKeptMB > 0 ? `持ったまま ${r.prevKeptMB} MB` : 'なし'}`
-    + (p ? `・線分 ${p.segments}・図形 ${p.entities}・持たない円 ${p.lazyCurves}・索引 ${p.indexLevels ? `何段かの升目（${p.indexLevels} 段、円 1 件 ${p.indexCurves}）` : '今の 1 段の升目'}` : '');
+    + (p ? `・線分 ${p.segments}・図形 ${p.entities}・持たない円 ${p.lazyCurves}・索引 ${p.indexLevels ? `何段かの升目（${p.indexLevels} 段、円 1 件 ${p.indexCurves}）` : '従来の 1 段の升目'}` : '');
 }
 
 function diffLine(label: string, d: PrintDiff): string {
@@ -441,36 +443,37 @@ function diffLine(label: string, d: PrintDiff): string {
 }
 
 export function loadReportText(r: LoadCheckReport, lastEndedInCheck: boolean): string {
-  const title = r.kind === 'one' ? 'ふだんの開き方で比べる（今の形 → 本命 → 本命 → 今の形）' : '続けて開いて比べる（前の図面→この図面 を 本命 と 今の形 で）';
+  const [a1, b1] = r.usualOn ? ['本命', '従来の形'] : ['従来の形', '本命'];
+  const title = r.kind === 'one' ? `ふだんの開き方で比べる（${a1} → ${b1} → ${b1} → ${a1}）` : `続けて開いて比べる（前の図面→この図面 を ${b1} と ${a1} で）`;
   const lines = [`■ ${title}・この起動で ${r.run} 回目`];
   if (r.stopped) lines.push(`途中で止めました：${r.stopped}`);
   if (r.error) lines.push(`調べられませんでした：${r.error}`);
   lines.push(`前回の起動は確かめ用の検査の途中で終わった：${lastEndedInCheck ? 'はい' : 'いいえ'}`);
-  lines.push('どれも端末に取ってある同じ図面を、ふだんと同じ道筋で開き直したもの（保存の状態をそろえている）。本命は第2段階＋3-1＋3-2 を、その 1 回の開き直しの間だけ入れた');
+  lines.push(`どれも端末に取ってある同じ図面を、ふだんと同じ道筋で開き直したもの（保存の状態をそろえている）。本命は第2段階＋3-1＋3-2 を入れた形、従来の形は 3 つとも切った形で、どちらもその 1 回の開き直しの間だけ。ふだんの形は${r.usualOn ? '本命（既定 ON）' : '従来の形（既定 OFF）'}`);
   lines.push('時間は ms。開き始め〜表示完了は、文字を描くのを待つ 400 ms を除いたもの。量は MB で、数えた量（端末の実メモリではない。実メモリは iPhone のアプリの中からは測れない）');
   for (const run of r.runs) lines.push(runLine(run));
   const tg = r.runs.filter((x) => x.ok && x.target);
   const sum = (on: boolean, f: (x: LoadRun) => number): number => r1(med(tg.filter((x) => x.on === on).map(f)));
   if (tg.some((x) => x.on) && tg.some((x) => !x.on)) {
-    lines.push(`まとめ（比べる図面の中央値 今の形 → 本命）：表示完了 ${sum(false, (x) => x.totalMs)} → ${sum(true, (x) => x.totalMs)}・解析 ${sum(false, (x) => x.parseMs)} → ${sum(true, (x) => x.parseMs)}`
+    lines.push(`まとめ（比べる図面の中央値 従来の形 → 本命）：表示完了 ${sum(false, (x) => x.totalMs)} → ${sum(true, (x) => x.totalMs)}・解析 ${sum(false, (x) => x.parseMs)} → ${sum(true, (x) => x.parseMs)}`
       + `・吸着の索引 ${sum(false, (x) => x.indexMs)} → ${sum(true, (x) => x.indexMs)} ms・図面のデータ ${sum(false, (x) => x.sceneMB)} → ${sum(true, (x) => x.sceneMB)}`
       + `・吸着の索引 ${sum(false, (x) => x.indexMB)} → ${sum(true, (x) => x.indexMB)} MB`);
-    lines.push(`  解析の中と画面側（中央値 今の形 → 本命 ms）：読む ${sum(false, (x) => x.stepReadMs)} → ${sum(true, (x) => x.stepReadMs)}`
+    lines.push(`  解析の中と画面側（中央値 従来の形 → 本命 ms）：読む ${sum(false, (x) => x.stepReadMs)} → ${sum(true, (x) => x.stepReadMs)}`
       + `・作る ${sum(false, (x) => x.stepBuildMs)} → ${sum(true, (x) => x.stepBuildMs)}・全体の範囲 ${sum(false, (x) => x.stepFitMs)} → ${sum(true, (x) => x.stepFitMs)}`
       + `・画面側の全体の範囲 ${sum(false, (x) => x.mainFitMs)} → ${sum(true, (x) => x.mainFitMs)}`);
     const onSnap = tg.filter((x) => x.on && x.print).flatMap((x) => x.print!.snapMs);
     const offSnap = tg.filter((x) => !x.on && x.print).flatMap((x) => x.print!.snapMs);
-    lines.push(`  吸着 1 回（中央／95%／最大 ms）：今の形 ${r2(med(offSnap))}／${r2(p95(offSnap))}／${r2(Math.max(0, ...offSnap))} → 本命 ${r2(med(onSnap))}／${r2(p95(onSnap))}／${r2(Math.max(0, ...onSnap))}`);
+    lines.push(`  吸着 1 回（中央／95%／最大 ms）：従来の形 ${r2(med(offSnap))}／${r2(p95(offSnap))}／${r2(Math.max(0, ...offSnap))} → 本命 ${r2(med(onSnap))}／${r2(p95(onSnap))}／${r2(Math.max(0, ...onSnap))}`);
   }
-  lines.push('同じか（今の形の 1 回目を基準に）：');
+  lines.push('同じか（従来の形の 1 回目を基準に）：');
   for (const x of r.diffs) lines.push(diffLine(x.label, x.d));
   if (!r.diffs.length) lines.push('- 比べられた組がありません');
   const vd = loadVerdict(r);
   lines.push(vd.text);
   if (vd.unverified.length) lines.push(`  未検証の項目：${vd.unverified.join('／')}`);
   const a = r.after;
-  lines.push(`後片付け：${a.cleanupOk === true ? '今の形に戻ったことを確かめた' : a.cleanupOk === false ? '今の形に戻っていない（要確認）' : '確かめられなかった（要確認）'}${a.note ? `（${a.note}）` : ''}`);
-  lines.push(`終わったあと：検査の形で開いている途中の読み込み ${a.override ? '残っていない' : '残っている（要確認）'}・切り替え ${a.flags ? '今の形' : '本命のまま（要確認）'}・開発用の記録 ${a.devSame ? '前と同じ' : '変わった（要確認）'}`
-    + `・表示中の図面 ${a.sceneNow ? '今の形' : '持たない円あり（要確認）'}・吸着の索引 ${a.indexNow ? '今の形' : '何段かの升目（要確認）'}${a.reloaded ? '・後片付けで今の形に開き直した' : ''}・全体 ${r.totalMs} ms`);
+  lines.push(`後片付け：${a.cleanupOk === true ? 'ふだんの形に戻ったことを確かめた' : a.cleanupOk === false ? 'ふだんの形に戻っていない（要確認）' : '確かめられなかった（要確認）'}${a.note ? `（${a.note}）` : ''}`);
+  lines.push(`終わったあと：検査の形で開いている途中の読み込み ${a.override ? '残っていない' : '残っている（要確認）'}・切り替え ${a.flags ? 'ふだんのまま' : '変わった（要確認）'}・開発用の記録 ${a.devSame ? '前と同じ' : '変わった（要確認）'}`
+    + `・表示中の図面 ${a.sceneNow ? 'ふだんの形' : 'ふだんの形でない（要確認）'}・吸着の索引 ${a.indexNow ? 'ふだんの形' : 'ふだんの形でない（要確認）'}${a.reloaded ? '・後片付けでふだんの形に開き直した' : ''}・全体 ${r.totalMs} ms`);
   return lines.join('\n');
 }

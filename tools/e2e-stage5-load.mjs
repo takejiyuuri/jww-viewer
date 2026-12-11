@@ -1,12 +1,16 @@
 // 確かめ用ビルドの「ふだんの開き方で比べる」（D-131）と、描き方の比べの追加（切り替えの目安・全体表示のまま動かす）の検査。
-// - いまの図面をふだんの道筋で 4 回開き直し（今の形 → 本命 → 本命 → 今の形）、時間・数えた量・画素・吸着・計測・累進・属性・レイヤを比べる
-// - 本命の切り替えはその開き直しの間だけ。終わり・中止・裏へ回る・途中で終わる、のどれでも今の形に戻り、端末には何も残さない
+// - いまの図面をふだんの道筋で 4 回開き直し（ふだんの形の反対 → ふだんの形 の順に A → B → B → A）、時間・数えた量・画素・吸着・計測・累進・属性・レイヤを比べる
+// - 比べる形はその開き直しの間だけ。終わり・中止・裏へ回る・途中で終わる、のどれでもふだんの形に戻り、端末には何も残さない
+// - ふだんの形は既定 ON（D-142）なら本命、VITE_STAGE5_BASE=off で動かしたときは従来の形。どちらでも同じ検査が通ること
 // - 続けて開く比べ（前の図面 → この図面）と、まとめて比べる（吸着・描き方・ふだんの開き方を続けて、コピーは 1 回）
 // - 段階5-16 の審査：本命の形はその 1 回の読み込みだけ（端末から読み出し中・解析の前・解析中・索引の前後で、中止・裏へ回る・別の図面を開く）、
 //   時間切れで読み込みが残らない、後片付けを確かめられなければ成功と出さない、画素を読めないときは「未検証」、150MB 以上（前の図面も）は開き直さない
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
 import { startServer, projectRoot as root } from './serve.mjs';
+
+/** ふだんの形が本命か（VITE_STAGE5_BASE=off のときだけ従来の形） */
+const USUAL_ON = process.env.VITE_STAGE5_BASE !== 'off';
 
 const srv = await startServer({ port: 5331, host: false, quiet: true });
 const fileA = path.join(root, 'samples', 'a-ruishin.jww');
@@ -35,19 +39,21 @@ const copy = async (id) => {
   await page.waitForFunction((m) => window.__copied.length > m, n0, { timeout: 10000 }).catch(() => {});
   return page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
 };
-/** 表示中の図面と索引・切り替えが今の形か、端末に何か残っていないか */
-const nowState = () => page.evaluate(() => {
+/** 表示中の図面と索引・切り替えがふだんの形（既定 ON なら本命、VITE_STAGE5_BASE=off なら従来の形）か、端末に何か残っていないか */
+const nowState = () => page.evaluate((on) => {
   const a = window.__jww;
   const sc = a.scene;
+  const m = a.shownMode;
   return {
     title: document.getElementById('title').textContent,
-    sceneNow: !!sc && sc.linePos.length / 4 === sc.lineColor.length,
-    indexNow: !!a.snapIndex && !a.snapIndex.levelMode && !a.snapIndex.curveCount,
+    sceneNow: !!sc && !!m && m.lazyCurves === on && (on ? sc.linePos.length / 4 < sc.segCount : sc.linePos.length / 4 === sc.lineColor.length),
+    indexNow: !!a.snapIndex && !!m && m.snapLevels === on && m.snapCurves === on
+      && (on ? !!a.snapIndex.levelMode && a.snapIndex.curveCount > 0 : !a.snapIndex.levelMode && !a.snapIndex.curveCount),
     dev: localStorage.getItem('jww-viewer:dev-stage5'),
     keys: Object.keys(localStorage).filter((k) => /stage5|override|lcheck/i.test(k)),
     busy: !!a.lcCtl || !!a.k2Ctl || a.allRunning,
   };
-});
+}, USUAL_ON);
 const openInfo = async () => {
   if (!(await page.isVisible('#btn-check-load').catch(() => false))) await page.click('#btn-info');
   await page.waitForSelector('#btn-check-load', { state: 'visible' });
@@ -67,13 +73,14 @@ const setHidden = (hidden) => page.evaluate((h) => {
 }, hidden);
 const clickStop = () => page.evaluate(() => document.getElementById('btn-check-k2-stop').click());
 /** 本命の回（lc-step の b=1）の段階 s が、いちばん新しい比べで記録されるまで待つ */
-const waitOnStage = (s) => page.waitForFunction((x) => {
+// ふだんの形でない方（既定 ON なら従来の形、OFF なら本命）で開き直す最初の回の、その段階まで待つ（そこで止めると後片付けの開き直しが要る）
+const waitOnStage = (s) => page.waitForFunction(([x, b]) => {
   const a = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]');
   const k = a.map((e) => e.s).lastIndexOf('lc');
-  const on = a.findIndex((e, i) => i > k && e.s === 'lc-step' && e.b === 1);
+  const on = a.findIndex((e, i) => i > k && e.s === 'lc-step' && e.b === b);
   return k >= 0 && on > k && a.slice(on).some((e) => e.s === x);
-}, s, { timeout: 120000 });
-/** b-synth を今の形で表示し、図面情報を開いておく */
+}, [s, USUAL_ON ? 0 : 1], { timeout: 120000 });
+/** b-synth を従来の形で表示し、図面情報を開いておく */
 const ensureB = async () => {
   await page.click('#btn-info-close').catch(() => {});
   if ((await page.evaluate(() => document.getElementById('title')?.textContent)) !== 'b-synth.jww') {
@@ -120,7 +127,7 @@ await page.evaluate(() => localStorage.clear());
 await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
 await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); }; });
 
-// ---------- L1. ふだんの開き方で比べる：4 回開き直して、どれも同じ。終わったら今の形 ----------
+// ---------- L1. ふだんの開き方で比べる：4 回開き直して、どれも同じ。終わったら従来の形 ----------
 {
   await page.setInputFiles('#file', fileB);
   await opened('b-synth.jww');
@@ -136,15 +143,15 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
   const L = text.split('\n');
   const on = runs.filter((l) => /^- \d 回目 本命 /.test(l));
   const lazy = on.map((l) => Number((L[L.indexOf(l) + 1].match(/持たない円 (\d+)/) ?? [])[1] ?? -1));
-  const diffs = text.split('\n').filter((l) => /^- \d 回目（.+）と 1 回目（今の形）/.test(l));
-  check('L1 ふだんの開き方で比べる：今の形→本命→本命→今の形の 4 回、どれも開けて、必要な比べ 3 組をすべて行い違い 0、後片付けを確かめた',
-    /比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）（後片付け 今の形に戻っています）/.test(s) && runs.length === 4 && diffs.length === 3
-    && /判定：同じ（必要な比べ 3 組をすべて行い、違い 0。後片付けも確かめた）/.test(text) && !/未検証/.test(text) && /後片付け：今の形に戻ったことを確かめた/.test(text), { s, runs: runs.length, diffs: diffs.length });
-  check('L1 本命の回は円の線分を持たない（持たない円 > 0）・何段かの升目の索引、今の形の回はどちらもなし',
-    on.length === 2 && lazy.every((x) => x > 0) && /今の形 [\d.]+ MB.*\n.*持たない円 0・索引 今の 1 段の升目/.test(text) && /何段かの升目/.test(text), { lazy });
+  const diffs = text.split('\n').filter((l) => new RegExp(`^- \\d 回目（.+）と ${USUAL_ON ? 2 : 1} 回目（従来の形）`).test(l));
+  check('L1 ふだんの開き方で比べる：従来の形→本命→本命→従来の形の 4 回、どれも開けて、必要な比べ 3 組をすべて行い違い 0、後片付けを確かめた',
+    /比べ終わりました（従来の形と同じ：必要な比べをすべて行い、違った所 0）（後片付け ふだんの形に戻っています）/.test(s) && runs.length === 4 && diffs.length === 3
+    && /判定：同じ（必要な比べ 3 組をすべて行い、違い 0。後片付けも確かめた）/.test(text) && !/未検証/.test(text) && /後片付け：ふだんの形に戻ったことを確かめた/.test(text), { s, runs: runs.length, diffs: diffs.length });
+  check('L1 本命の回は円の線分を持たない（持たない円 > 0）・何段かの升目の索引、従来の形の回はどちらもなし',
+    on.length === 2 && lazy.every((x) => x > 0) && /従来の形 [\d.]+ MB.*\n.*持たない円 0・索引 従来の 1 段の升目/.test(text) && /何段かの升目/.test(text), { lazy });
   check('L1 結果に段階ごとの時間（端末から読む・解析・吸着の索引・GPU・最初の描画）と数えた量・吸着の時間・まとめ・同じかの比べが入り、図面の名前は入らない',
     /端末から読む \d+・開き始め〜表示完了 \d+（前の図面を手放す \d+・仮保存 \d+・解析 \d+［読む \d+・作る \d+・全体の範囲 \d+］・画面側の全体の範囲 \d+・吸着の索引 \d+・GPU へ送る \d+・最初の描画まで \d+）・正式保存 \d+ ms・起動から \d+ 秒/.test(text)
-    && /持っている量：図面のデータ [\d.]+・吸着の索引 [\d.]+/.test(text) && /まとめ（比べる図面の中央値 今の形 → 本命）/.test(text) && /吸着 1 回（中央／95%／最大 ms）/.test(text)
+    && /持っている量：図面のデータ [\d.]+・吸着の索引 [\d.]+/.test(text) && /まとめ（比べる図面の中央値 従来の形 → 本命）/.test(text) && /吸着 1 回（中央／95%／最大 ms）/.test(text)
     && /吸着の答え 違い 0／\d+/.test(text) && /計測 違い 0／\d+/.test(text) && /累進 違い 0/.test(text) && /属性 違い 0／\d+/.test(text) && /画素（32×32 画素のます目で違った数）：全体表示 0・4 倍 0・16 倍 0・64 倍 0/.test(text)
     && !/b-synth|\.jww/.test(text) && /版: /.test(text), { head: text.slice(0, 1600) });
   // D-138：解析の中の内訳（読む・作る・全体の範囲）と画面側の全体の範囲が、本当に測れている（0 でない）こと
@@ -152,10 +159,10 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
     const steps = [...text.matchAll(/解析 (\d+)［読む (\d+)・作る (\d+)・全体の範囲 (\d+)］・画面側の全体の範囲 (\d+)/g)].map((m) => m.slice(1).map(Number));
     check('L1a 解析の中の内訳と画面側の全体の範囲が 4 回とも入り、内訳の合計は解析の時間を超えない',
       steps.length === 4 && steps.every(([p, r, b, f, mf]) => r + b + f <= p + 2 && r + b + f > 0 && f >= 0 && mf >= 0)
-      && /解析の中と画面側（中央値 今の形 → 本命 ms）：読む [\d.]+ → [\d.]+・作る [\d.]+ → [\d.]+・全体の範囲 [\d.]+ → [\d.]+・画面側の全体の範囲 [\d.]+ → [\d.]+/.test(text), { steps });
+      && /解析の中と画面側（中央値 従来の形 → 本命 ms）：読む [\d.]+ → [\d.]+・作る [\d.]+ → [\d.]+・全体の範囲 [\d.]+ → [\d.]+・画面側の全体の範囲 [\d.]+ → [\d.]+/.test(text), { steps });
   }
-  check('L1 終わったあと：検査の形の読み込みは残らない・開発用の記録は空・表示中の図面と索引は今の形・端末に切り替えを残さない',
-    /終わったあと：検査の形で開いている途中の読み込み 残っていない・切り替え 今の形・開発用の記録 前と同じ・表示中の図面 今の形・吸着の索引 今の形/.test(text)
+  check('L1 終わったあと：検査の形の読み込みは残らない・開発用の記録は空・表示中の図面と索引は従来の形・端末に切り替えを残さない',
+    /終わったあと：検査の形で開いている途中の読み込み 残っていない・切り替え ふだんのまま・開発用の記録 前と同じ・表示中の図面 ふだんの形・吸着の索引 ふだんの形/.test(text)
     && st.sceneNow && st.indexNow && st.dev === null && st.keys.length === 0 && !st.busy && st.title === 'b-synth.jww', { st, tail: text.split('\n').slice(-3).join(' / ') });
   const seq = (await stageTail(120)).map((e) => e.s);
   const from = seq.lastIndexOf('lc');
@@ -165,7 +172,7 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
     && part.includes('lc-ok') && part[part.length - 1] === 'lc-free' || part.slice(-3).includes('lc-free'), { part: part.join(' ') });
 }
 
-// ---------- L2. 本命で開き終えて調べている途中で中止：止まり、後片付けで今の形に 1 回だけ開き直す ----------
+// ---------- L2. 本命で開き終えて調べている途中で中止：止まり、後片付けで従来の形に 1 回だけ開き直す ----------
 {
   await ensureB();
   await page.click('#btn-check-load');
@@ -177,15 +184,15 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
   const st = await nowState();
   const text = await copy('btn-check-load-copy');
   const after = (await since(mark)).map((e) => e.s);
-  check('L2 本命で開き終えたあと中止：止まり、後片付けで今の形に開き直し、表示と索引は今の形',
-    /止めました：中止を押した（後片付け 今の形に戻っています）/.test(s) && /後片付けで今の形に開き直した/.test(text) && /判定：検査失敗/.test(text)
+  check('L2 本命で開き終えたあと中止：止まり、後片付けで従来の形に開き直し、表示と索引は従来の形',
+    /止めました：中止を押した（後片付け ふだんの形に戻っています）/.test(s) && /後片付けでふだんの形に開き直した/.test(text) && /判定：検査失敗/.test(text)
     && st.sceneNow && st.indexNow && st.dev === null && !st.busy, { s, st, tail: text.split('\n').slice(-3).join(' / ') });
   check('L2 止めたあとは比べの開き直し（lc-step）を始めず、開くのは後片付けの 1 回（lc-clean）だけ、後片付けの記録は a=1',
     !after.includes('lc-step') && after.filter((x) => x === 'lc-clean').length === 1 && after.filter((x) => x === 'open').length === 1
     && (await stageTail(10)).filter((e) => e.s === 'lc-free').pop()?.a === 1, { after: after.join(' ') });
 }
 
-// ---------- L3. 本命で開き終えたあと裏へ回る：止まり、裏にいるあいだは開き直さず、前に戻ってから今の形に戻す ----------
+// ---------- L3. 本命で開き終えたあと裏へ回る：止まり、裏にいるあいだは開き直さず、前に戻ってから従来の形に戻す ----------
 {
   await ensureB();
   await page.click('#btn-check-load');
@@ -199,12 +206,12 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
   const s = await say();
   const st = await nowState();
   const after = (await since(mark)).map((e) => e.s);
-  check('L3 裏へ回ったら止まり、裏にいるあいだは何も開かず、前に戻ってから今の形に 1 回だけ開き直す',
-    /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s) && hiddenOpens === 0 && !after.includes('lc-step')
+  check('L3 裏へ回ったら止まり、裏にいるあいだは何も開かず、前に戻ってから従来の形に 1 回だけ開き直す',
+    /止めました：アプリが裏へ回った（後片付け ふだんの形に戻っています）/.test(s) && hiddenOpens === 0 && !after.includes('lc-step')
     && after.filter((x) => x === 'open').length === 1 && st.sceneNow && st.indexNow && st.dev === null, { s, st, hiddenOpens, after: after.join(' ') });
 }
 
-// ---------- L4. 続けて開く比べ（前の図面 → この図面 を 本命・今の形で）----------
+// ---------- L4. 続けて開く比べ（前の図面 → この図面 を 本命・従来の形で）----------
 {
   await page.click('#btn-info-close').catch(() => {});
   await page.setInputFiles('#file', fileA);
@@ -218,10 +225,12 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
   const text = await copy('btn-check-load-copy');
   const st = await nowState();
   const runs = text.split('\n').filter((l) => /^- \d 回目 /.test(l));
-  check('L4 続けて開く比べ：前の図面（本命）→この図面（本命）→前の図面（今の形）→この図面（今の形）、この図面どうしは同じ、最後はこの図面を今の形で表示',
-    /比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）/.test(s) && runs.length === 4 && /続けて開いて比べる/.test(text) && /判定：同じ（必要な比べ 1 組/.test(text)
-    && /^- 1 回目 本命（前に開く図面）/.test(runs[0]) && /^- 2 回目 本命 /.test(runs[1]) && /^- 3 回目 今の形（前に開く図面）/.test(runs[2]) && /^- 4 回目 今の形 /.test(runs[3])
-    && /^- 2 回目（本命）と 4 回目（今の形）/m.test(text) && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && st.dev === null,
+  check('L4 続けて開く比べ：前の図面（本命）→この図面（本命）→前の図面（従来の形）→この図面（従来の形）、この図面どうしは同じ、最後はこの図面を従来の形で表示',
+    /比べ終わりました（従来の形と同じ：必要な比べをすべて行い、違った所 0）/.test(s) && runs.length === 4 && /続けて開いて比べる/.test(text) && /判定：同じ（必要な比べ 1 組/.test(text)
+    && (USUAL_ON
+      ? /^- 1 回目 従来の形（前に開く図面）/.test(runs[0]) && /^- 2 回目 従来の形 /.test(runs[1]) && /^- 3 回目 本命（前に開く図面）/.test(runs[2]) && /^- 4 回目 本命 /.test(runs[3])
+      : /^- 1 回目 本命（前に開く図面）/.test(runs[0]) && /^- 2 回目 本命 /.test(runs[1]) && /^- 3 回目 従来の形（前に開く図面）/.test(runs[2]) && /^- 4 回目 従来の形 /.test(runs[3]))
+    && (USUAL_ON ? /^- 4 回目（本命）と 2 回目（従来の形）/m : /^- 2 回目（本命）と 4 回目（従来の形）/m).test(text) && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && st.dev === null,
     { s, runs, st });
   check('L4 続けて開いたときは、前の図面を手放したか・持ったままかが分かる', /前の図面 (手放した [\d.]+ MB|持ったまま [\d.]+ MB)/.test(runs.join('\n') + text), {});
 }
@@ -238,8 +247,8 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
   const s = await say();
   const text = await copy('btn-check-all-copy');
   const st = await nowState();
-  check('L5 まとめて比べる：3 つを続けて行い、1 回のコピーに 3 つの結果（吸着の索引・描き方・ふだんの開き方）と版が入る。違い 0、今の形に戻る',
-    /まとめて比べ終わりました。比べ終わりました（今の形と同じ：必要な比べをすべて行い、違った所 0）/.test(s) && /■ まとめて比べる/.test(text) && /■ 吸着の索引の比べ/.test(text)
+  check('L5 まとめて比べる：3 つを続けて行い、1 回のコピーに 3 つの結果（吸着の索引・描き方・ふだんの開き方）と版が入る。違い 0、従来の形に戻る',
+    /まとめて比べ終わりました。比べ終わりました（従来の形と同じ：必要な比べをすべて行い、違った所 0）/.test(s) && /■ まとめて比べる/.test(text) && /■ 吸着の索引の比べ/.test(text)
     && /■ 描き方の使い分けと全体表示の作り置き/.test(text) && /■ ふだんの開き方で比べる/.test(text) && /版: /.test(text) && !/b-synth|\.jww/.test(text)
     && st.sceneNow && st.indexNow && st.dev === null && !st.busy, { s, head: text.slice(0, 300) });
   check('D3 描き方の比べに、切り替えの目安（0.5% は暫定）と、全体表示の作り置きの「同じ表示に戻ったとき」「全体表示のまま動かしたとき」が分けて入る',
@@ -285,10 +294,10 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     const free = all.filter((e) => e.s === 'lc-free').pop();
     // 止めたあと：比べの開き直しを始めない。開くのは「別の図面を開く」の 1 回だけ（中止・裏へ回るでは 0）。本命の形の図面は一度も表示されない
     const opens = after.filter((x) => x === 'open').length;
-    const ok = new RegExp(`止めました：${why}（後片付け 今の形に戻っています）`).test(s) && st.title === title && st.sceneNow && st.indexNow && st.dev === null && !st.busy
+    const ok = new RegExp(`止めました：${why}（後片付け ふだんの形に戻っています）`).test(s) && st.title === title && st.sceneNow && st.indexNow && st.dev === null && !st.busy
       && !after.includes('lc-step') && !after.includes('lc-clean') && opens === (act === 'other' ? 1 : 0) && onShown === (act === 'other' ? 1 : 0)
       && free?.a === 1 && (at === 'read' || act === 'other' || after.includes('lc-cancel'));
-    check(`L8 ${{ read: '端末から読み出し中', 'before-parse': '解析の前', parse: '解析中', 'before-index': '吸着の索引を作る前', 'after-index': '吸着の索引を作った後' }[at]}に${{ stop: '中止', hidden: '裏へ回る', other: '別の図面を開く' }[act]}：止まり、新しい読み込みを始めず、本命の形は表示されず、${act === 'other' ? '別の図面はふだんの形で開く' : '表示は今の形のまま'}`,
+    check(`L8 ${{ read: '端末から読み出し中', 'before-parse': '解析の前', parse: '解析中', 'before-index': '吸着の索引を作る前', 'after-index': '吸着の索引を作った後' }[at]}に${{ stop: '中止', hidden: '裏へ回る', other: '別の図面を開く' }[act]}：止まり、新しい読み込みを始めず、本命の形は表示されず、${act === 'other' ? '別の図面はふだんの形で開く' : '表示は従来の形のまま'}`,
       ok, ok ? undefined : { s, st, after: after.join(' '), onShown, free });
   }
 }
@@ -311,9 +320,9 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const st = await nowState();
   const part = (await lcPart()).map((e) => e.s);
   check('L9 時間切れ：時間切れを記録し、その開き直しを取りやめ（作業場を閉じる）、結果は「時間切れ」で合格にしない',
-    /調べられませんでした：2 回目を開けませんでした（時間切れ（開き直しを取りやめた））（後片付け 今の形に戻っています）/.test(s) && part.includes('lc-time') && part.includes('lc-cancel')
+    /調べられませんでした：2 回目を開けませんでした（時間切れ（開き直しを取りやめた））（後片付け ふだんの形に戻っています）/.test(s) && part.includes('lc-time') && part.includes('lc-cancel')
     && /判定：検査失敗/.test(text), { s, part: part.join(' ') });
-  check('L9 時間切れのあと：読み込みは残らず（解析の返事を放しても何も開かない）、本命の形は出てこない、表示と索引は今の形',
+  check('L9 時間切れのあと：読み込みは残らず（解析の返事を放しても何も開かない）、本命の形は出てこない、表示と索引は従来の形',
     !later.includes('open') && !later.includes('shown') && !later.includes('parse-ok') && st.sceneNow && st.indexNow && !st.busy
     && await page.evaluate(() => window.__jww.active === null), { later: later.join(' '), st });
   await page.evaluate(() => { window.__jww.lcTimeoutMs = 180000; window.__pauseAt = null; });
@@ -335,7 +344,7 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const text = await copy('btn-check-load-copy');
   const free = (await stageAll()).filter((e) => e.s === 'lc-free').pop();
   check('L10 後片付けを確かめられない（別の図面の読み込みが終わらない）：「確かめられませんでした（要確認）」と出し、「戻っています」とは出さない',
-    /止めました：別の図面を開いた（後片付け 確かめられませんでした（要確認））/.test(s) && !/今の形に戻っています/.test(s)
+    /止めました：別の図面を開いた（後片付け 確かめられませんでした（要確認））/.test(s) && !/ふだんの形に戻っています/.test(s)
     && /後片付け：確かめられなかった（要確認）（読み込みが終わるのを待ちきれなかった）/.test(text) && free?.a === 2, { s, free, line: text.split('\n').find((l) => /^後片付け/.test(l)) });
   await page.evaluate(() => window.__release());
   await opened('a-ruishin.jww');
@@ -406,8 +415,8 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const a2 = (await since(mark2)).map((e) => e.s);
   await page.evaluate(() => { IDBObjectStore.prototype.get = window.__origGet; window.__bigBuf = null; });
   const st = await nowState();
-  check('L12 前の図面の中身が実際に 150MB 以上なら、読み出したあと開かずに止める（表示は今の形のまま）',
-    /調べられませんでした：1 回目を開けませんでした（大きい図面（150 MB）なので開き直しませんでした（150MB 以上の図面では行いません））（後片付け 今の形に戻っています）/.test(s2)
+  check('L12 前の図面の中身が実際に 150MB 以上なら、読み出したあと開かずに止める（表示は従来の形のまま）',
+    /調べられませんでした：1 回目を開けませんでした（大きい図面（150 MB）なので開き直しませんでした（150MB 以上の図面では行いません））（後片付け ふだんの形に戻っています）/.test(s2)
     && a2.includes('lc-step') && !a2.includes('open') && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow, { s2, a2: a2.join(' '), st });
 }
 
@@ -433,7 +442,7 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const after = (await since(mark)).map((e) => e.s);
   check('L13a 後片付けの読み出し中に別の図面を開いた：前の図面を開き直さず、開いた図面はふだんの形のまま',
     st.title === 'a-ruishin.jww' && st.sceneNow && st.indexNow && after.filter((x) => x === 'open').length === 1 && after.filter((x) => x === 'lc-clean').length === 1
-    && /利用者の操作を優先/.test(text) && /止めました：中止を押した（後片付け 今の形に戻っています）/.test(s), { s, st, after: after.join(' '), line: text.split('\n').find((l) => /^後片付け/.test(l)) });
+    && /利用者の操作を優先/.test(text) && /止めました：中止を押した（後片付け ふだんの形に戻っています）/.test(s), { s, st, after: after.join(' '), line: text.split('\n').find((l) => /^後片付け/.test(l)) });
 }
 // (b) 後片付けを待っている間（裏にいる間）に別の図面を開いた → 前に戻っても前の図面を開き直さない
 {
@@ -454,7 +463,7 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const after = (await since(mark)).map((e) => e.s);
   check('L13b 後片付けを待っている間に別の図面を開いた：前に戻っても前の図面を開き直さない',
     st.title === 'a-ruishin.jww' && st.sceneNow && st.indexNow && after.filter((x) => x === 'open').length === 1 && !after.includes('lc-clean')
-    && /利用者の操作を優先/.test(text) && /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s), { s, st, after: after.join(' ') });
+    && /利用者の操作を優先/.test(text) && /止めました：アプリが裏へ回った（後片付け ふだんの形に戻っています）/.test(s), { s, st, after: after.join(' ') });
 }
 // (c) 後片付けの開き直しの前にまた裏へ回った → 裏にいる間は始めず、前に戻ってから 1 回だけ開き直す
 {
@@ -476,9 +485,9 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const text = await copy('btn-check-load-copy');
   const st = await nowState();
   const after = (await since(mark)).map((e) => e.s);
-  check('L13c 後片付けの開き直しの前にまた裏へ回った：裏にいる間は何も開かず、前に戻ってから 1 回だけ今の形で開き直す',
+  check('L13c 後片付けの開き直しの前にまた裏へ回った：裏にいる間は何も開かず、前に戻ってから 1 回だけ従来の形で開き直す',
     hiddenOpens === 0 && after.filter((x) => x === 'open').length === 1 && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow
-    && /また裏へ回った/.test(text) && /止めました：中止を押した（後片付け 今の形に戻っています）/.test(s), { s, st, hiddenOpens, after: after.join(' ') });
+    && /また裏へ回った/.test(text) && /止めました：中止を押した（後片付け ふだんの形に戻っています）/.test(s), { s, st, hiddenOpens, after: after.join(' ') });
 }
 
 // ---------- L14. 比べは同じでも、後片付けを終えられなかったら検査全体を合格と見せない（段階5-16 修正版の審査 2）----------
@@ -497,8 +506,8 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   const s = await say();
   const text = await copy('btn-check-load-copy');
   check('L14 比べた所はすべて同じでも、後片付けを終えられなかったら「合格ではありません」「判定：合格としない」と出し、「同じ」「戻っています」とは出さない',
-    /比べ終わりました（比べた所は同じですが、後片付けを終えられなかったので合格ではありません）（後片付け 今の形に戻っていません（要確認））/.test(s)
-    && /判定：合格としない（比べた 3 組は同じ・違い 0。ただし後片付けを終えられなかった/.test(text) && !/判定：同じ/.test(text) && !/今の形と同じ/.test(s),
+    /比べ終わりました（比べた所は同じですが、後片付けを終えられなかったので合格ではありません）（後片付け ふだんの形に戻っていません（要確認））/.test(s)
+    && /判定：合格としない（比べた 3 組は同じ・違い 0。ただし後片付けを終えられなかった/.test(text) && !/判定：同じ/.test(text) && !/従来の形と同じ/.test(s),
     { s, v: text.split('\n').filter((l) => /判定|後片付け/.test(l)).join(' / ') });
 }
 
@@ -550,7 +559,7 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     window.__failGet = 0;
     window.__failHidden = false;
   });
-  /** 比べの 1 回目（今の形）の解析中に裏へ回す。返すのは裏へ回した所の印 */
+  /** 比べの 1 回目（従来の形）の解析中に裏へ回す。返すのは裏へ回した所の印 */
   const hideInParse = async () => {
     await ensureB();
     await arm();
@@ -585,9 +594,9 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     await disarm();
     const ok = hiddenPart.includes('restore') && hiddenPart.includes('restore-wait') && !hiddenPart.includes('restore-read') && !hiddenPart.includes('restore-fail') && getsHidden === 0
       && after.filter((x) => x === 'restore-read').length === 1 && after.includes('restore-ok') && !after.includes('restore-retry') && !after.includes('restore-fail')
-      && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && !st.busy && /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s)
+      && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && !st.busy && /止めました：アプリが裏へ回った（後片付け ふだんの形に戻っています）/.test(s)
       && all.filter((e) => e.s === 'lc-free').pop()?.a === 1;
-    check('L15a 比べの解析中に裏へ回った：裏にいる間は前の図面を読み出さず（読み出し 0 回）、前に戻ってから 1 回で出し直し、表示は今の形', ok,
+    check('L15a 比べの解析中に裏へ回った：裏にいる間は前の図面を読み出さず（読み出し 0 回）、前に戻ってから 1 回で出し直し、表示は従来の形', ok,
       ok ? undefined : { s, st, hiddenPart: hiddenPart.join(' '), after: after.join(' '), getsHidden });
   }
   // (b) 前に戻ってからの読み出しが 1 回失敗 → 前にいることを確かめて 1 回だけやり直し、出し直せる
@@ -604,7 +613,7 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     const after = (await since(mark)).map((e) => e.s);
     await disarm();
     const ok = after.filter((x) => x === 'restore-retry').length === 1 && after.filter((x) => x === 'restore-read').length === 1 && after.includes('restore-ok') && !after.includes('restore-fail')
-      && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && /止めました：アプリが裏へ回った（後片付け 今の形に戻っています）/.test(s);
+      && st.title === 'b-synth.jww' && st.sceneNow && st.indexNow && /止めました：アプリが裏へ回った（後片付け ふだんの形に戻っています）/.test(s);
     check('L15b 前に戻ってからの読み出しが 1 回失敗：1 回だけやり直して前の図面に戻る', ok, ok ? undefined : { s, st, after: after.join(' ') });
   }
   // (c) やり直しも失敗 → それ以上は読まず、最初の画面で知らせる。保存した図面は残り、手で開き直せる
@@ -691,7 +700,7 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     return { k2: list.some((e) => e.s === 'launch-k2' && e.l === lastLaunch.l), dev: localStorage.getItem('jww-viewer:dev-stage5') };
   });
   const st = await nowState();
-  check('L7 開き直しの途中で終わると、次の起動で「検査中に終わった」と記録し、次の起動は今の形（切り替えは端末に残っていない）',
+  check('L7 開き直しの途中で終わると、次の起動で「検査中に終わった」と記録し、次の起動は従来の形（切り替えは端末に残っていない）',
     crash.k2 && crash.dev === null && (!st.title || st.sceneNow) && st.indexNow, { crash, st });
 }
 
