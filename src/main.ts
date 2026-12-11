@@ -574,6 +574,8 @@ class App {
   private checkSayText = '';
   /** 直近の読み込みで吸着の索引を作った時間（ms。確かめ用の比べで使う） */
   private lastIndexMs = 0;
+  /** いちばん最近、画面側で「全体」の範囲を求め直した時間（ms。確かめ用の検査で表示完了までの内訳を出すため。D-138） */
+  private lastFitMs = 0;
   private lcRuns = 0;
   private allStopped = false;
   /** 次に記録するときの番号 */
@@ -1622,6 +1624,7 @@ class App {
     this.layerSaved = null;
     this.invertOrigin = null;
     this.fitCache.clear();
+    this.lastFitMs = 0;
     this.viewBeforeFit = null;
     this.backRect = null;
     this.fittedView = null;
@@ -1731,7 +1734,9 @@ class App {
       // 使ったものを新しい側へ
       this.fitCache.delete(key);
     } else {
+      const tf = performance.now();
       bounds = fitScene(scene, (color, layer) => this.colorVisible[color] === 1 && this.layerMask[layer] === 1);
+      this.lastFitMs = performance.now() - tf;
       if (this.fitCache.size >= 4) this.fitCache.delete(this.fitCache.keys().next().value!);
     }
     this.fitCache.set(key, bounds);
@@ -4045,7 +4050,7 @@ class App {
     const openOnce = async (key: string | null, sample: boolean, name: string, on: boolean, target: boolean, cleanup = false): Promise<LoadRun> => {
       const r: LoadRun = {
         no: ++step, on, target, fileMB: 0, ok: false, readMs: 0, totalMs: 0, releaseMs: 0, releasedMB: 0, pendingMs: 0, parseMs: 0,
-        indexMs: 0, gpuMs: 0, firstDrawMs: 0, commitMs: 0, sceneMB: 0, indexMB: 0, indexTempMB: 0, gpuMB: 0, prevKeptMB: 0, print: null,
+        indexMs: 0, gpuMs: 0, firstDrawMs: 0, commitMs: 0, stepReadMs: 0, stepBuildMs: 0, stepFitMs: 0, mainFitMs: 0, sinceLaunchS: 0, sceneMB: 0, indexMB: 0, indexTempMB: 0, gpuMB: 0, prevKeptMB: 0, print: null,
       };
       // 止められていたら、それより先（読み出し・開き直し）へは進まない
       // 後片付けの開き直しは、別の図面が開かれていたら（利用者の操作を優先）、また裏へ回っていたら、始めない
@@ -4138,6 +4143,13 @@ class App {
       r.pendingMs = span('pending', ['pending-ok', 'pending-fail']);
       r.parseMs = span('parse', 'parse-ok');
       r.indexMs = Math.round(this.lastIndexMs);
+      // D-138：解析の中の内訳と、画面側で全体の範囲を求め直した時間、起動からの時間（順番や続けての実行の影響を分けて見るため）
+      const st = this.info?.steps;
+      r.stepReadMs = Math.round(st?.readMs ?? 0);
+      r.stepBuildMs = Math.round(st?.buildMs ?? 0);
+      r.stepFitMs = Math.round(st?.fitMs ?? 0);
+      r.mainFitMs = Math.round(this.lastFitMs);
+      r.sinceLaunchS = Math.round(open / 1000);
       r.gpuMs = span('gpu', 'gpu-ok');
       r.gpuMB = Math.round((ev.find((e) => e.s === 'gpu')?.a ?? 0) * 10) / 10;
       r.firstDrawMs = at('draw1') !== undefined ? Math.round(at('draw1')! - open) : 0;

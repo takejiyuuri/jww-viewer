@@ -335,6 +335,13 @@ export interface LoadRun {
   gpuMs: number;
   firstDrawMs: number;
   commitMs: number;
+  /** 解析の中の内訳（ファイルを読む・図形を作る・全体の範囲）と、画面側で全体の範囲を求め直した時間（ms。D-138） */
+  stepReadMs: number;
+  stepBuildMs: number;
+  stepFitMs: number;
+  mainFitMs: number;
+  /** アプリを起動してから開き始めるまでの秒数（続けての実行・順番の影響を見るため） */
+  sinceLaunchS: number;
   /** 持っている量（数えた量。端末の実測ではない） */
   sceneMB: number;
   indexMB: number;
@@ -419,7 +426,7 @@ function runLine(r: LoadRun): string {
   if (!r.ok) return `- ${r.no} 回目 ${how}${which}：開けませんでした（${r.error ?? ''}）`;
   const p = r.print;
   const snap = p ? `・吸着 1 回 中央 ${r2(med(p.snapMs))}／95% ${r2(p95(p.snapMs))}／最大 ${r2(Math.max(0, ...p.snapMs))} ms` : '';
-  return `- ${r.no} 回目 ${how}${which} ${r.fileMB} MB：端末から読む ${r.readMs}・開き始め〜表示完了 ${r.totalMs}（前の図面を手放す ${r.releaseMs}・仮保存 ${r.pendingMs}・解析 ${r.parseMs}・吸着の索引 ${r.indexMs}・GPU へ送る ${r.gpuMs}・最初の描画まで ${r.firstDrawMs}）・正式保存 ${r.commitMs} ms${snap}`
+  return `- ${r.no} 回目 ${how}${which} ${r.fileMB} MB：端末から読む ${r.readMs}・開き始め〜表示完了 ${r.totalMs}（前の図面を手放す ${r.releaseMs}・仮保存 ${r.pendingMs}・解析 ${r.parseMs}［読む ${r.stepReadMs}・作る ${r.stepBuildMs}・全体の範囲 ${r.stepFitMs}］・画面側の全体の範囲 ${r.mainFitMs}・吸着の索引 ${r.indexMs}・GPU へ送る ${r.gpuMs}・最初の描画まで ${r.firstDrawMs}）・正式保存 ${r.commitMs} ms・起動から ${r.sinceLaunchS} 秒${snap}`
     + `\n  持っている量：図面のデータ ${r.sceneMB}・吸着の索引 ${r.indexMB}（作る間の一時 ${r.indexTempMB}）・GPU へ送った ${r.gpuMB} MB・前の図面 ${r.releasedMB > 0 ? `手放した ${r.releasedMB} MB` : r.prevKeptMB > 0 ? `持ったまま ${r.prevKeptMB} MB` : 'なし'}`
     + (p ? `・線分 ${p.segments}・図形 ${p.entities}・持たない円 ${p.lazyCurves}・索引 ${p.indexLevels ? `何段かの升目（${p.indexLevels} 段、円 1 件 ${p.indexCurves}）` : '今の 1 段の升目'}` : '');
 }
@@ -448,6 +455,9 @@ export function loadReportText(r: LoadCheckReport, lastEndedInCheck: boolean): s
     lines.push(`まとめ（比べる図面の中央値 今の形 → 本命）：表示完了 ${sum(false, (x) => x.totalMs)} → ${sum(true, (x) => x.totalMs)}・解析 ${sum(false, (x) => x.parseMs)} → ${sum(true, (x) => x.parseMs)}`
       + `・吸着の索引 ${sum(false, (x) => x.indexMs)} → ${sum(true, (x) => x.indexMs)} ms・図面のデータ ${sum(false, (x) => x.sceneMB)} → ${sum(true, (x) => x.sceneMB)}`
       + `・吸着の索引 ${sum(false, (x) => x.indexMB)} → ${sum(true, (x) => x.indexMB)} MB`);
+    lines.push(`  解析の中と画面側（中央値 今の形 → 本命 ms）：読む ${sum(false, (x) => x.stepReadMs)} → ${sum(true, (x) => x.stepReadMs)}`
+      + `・作る ${sum(false, (x) => x.stepBuildMs)} → ${sum(true, (x) => x.stepBuildMs)}・全体の範囲 ${sum(false, (x) => x.stepFitMs)} → ${sum(true, (x) => x.stepFitMs)}`
+      + `・画面側の全体の範囲 ${sum(false, (x) => x.mainFitMs)} → ${sum(true, (x) => x.mainFitMs)}`);
     const onSnap = tg.filter((x) => x.on && x.print).flatMap((x) => x.print!.snapMs);
     const offSnap = tg.filter((x) => !x.on && x.print).flatMap((x) => x.print!.snapMs);
     lines.push(`  吸着 1 回（中央／95%／最大 ms）：今の形 ${r2(med(offSnap))}／${r2(p95(offSnap))}／${r2(Math.max(0, ...offSnap))} → 本命 ${r2(med(onSnap))}／${r2(p95(onSnap))}／${r2(Math.max(0, ...onSnap))}`);

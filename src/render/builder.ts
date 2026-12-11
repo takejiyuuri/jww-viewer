@@ -1417,6 +1417,11 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
   scene.placements = b.placed;
   const lostDims = b.lostDimLines();
   if (lostDims) scene.lostDims = lostDims;
+  const tf = performance.now();
   scene.fitBounds = fitScene(scene, () => true);
+  finishTimes.fitMs = performance.now() - tf;
   return scene;
 }
+
+/** いちばん最近 finishScene で「全体」の範囲を求めた時間（ms）。確かめ用の検査で解析の中の内訳を出すため（D-138） */
+export const finishTimes = { fitMs: 0 };

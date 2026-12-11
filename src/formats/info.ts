@@ -70,5 +70,10 @@ export interface LoadedInfo {
   /** SXF 線種の名前（線種番号 30 から順）。属性の表示に使う */
   sxfLineTypeNames: string[];
   parseMs: number;
+  /**
+   * 解析の中の内訳（ms。JWW だけ。D-138 の確かめ用）：ファイルを読む・図形を作る（全体の範囲を除く）・全体の範囲を求める。
+   * 表示や保存には使わない
+   */
+  steps?: { readMs: number; buildMs: number; fitMs: number };
   warnings: string[];
 }
