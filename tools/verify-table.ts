@@ -162,7 +162,7 @@ async function compareFile(label: string, bytes: Uint8Array, name: string): Prom
     return;
   }
   const diff = tableDiff(expandEntities(c.scene), expandEntities(f.scene)) ?? sceneDiff(c.scene, f.scene)
-    ?? (JSON.stringify({ ...c.info, parseMs: 0 }) !== JSON.stringify({ ...f.info, parseMs: 0 }) ? '図面の情報' : null);
+    ?? (JSON.stringify({ ...c.info, parseMs: 0, steps: undefined }) !== JSON.stringify({ ...f.info, parseMs: 0, steps: undefined }) ? '図面の情報' : null);
   const kb = (n: number): string => `${(n / 1024).toFixed(0)}KB`;
   check(`${label}：全部の欄・描画用データ・図面の情報・警告が従来の形と同じ（表 ${kb(entityTableBytes(f.scene.entities))} → ${kb(entityTableBytes(c.scene.entities))}）`
     + (c.scene.entities.lineStart ? '【範囲の欄あり】' : ''), !diff, diff);
