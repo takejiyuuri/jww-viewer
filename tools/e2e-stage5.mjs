@@ -804,8 +804,11 @@ await setDev(null);
     const c2 = new k.K2Control(); c2.stop('user');
     const stop = await m.runDrawCheck(inp(1000), c2);
     const big = await m.runDrawCheck(inp(200 * 1024 * 1024), new k.K2Control());
+    // D-139：確かめ用の画面と同じに、今の分けて作る形（A）と D も比べる（C は渡しても比べない）
+    const vr = await m.runDrawCheck({ ...inp(1000), variants: ['A', 'C', 'D'] }, new k.K2Control());
+    const vtext = m.drawReportText(vr, false);
     const log = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').slice(-60).map((e) => e.s);
-    return { ok, stop, big, text: m.drawReportText(ok, false), log, drawn: !!window.__jww.scene && !window.__jww.renderer.isLost && window.__jww.renderer.lineHook === null,
+    return { ok, stop, big, vr, vtext, text: m.drawReportText(ok, false), log, drawn: !!window.__jww.scene && !window.__jww.renderer.isLost && window.__jww.renderer.lineHook === null,
       dev: localStorage.getItem('jww-viewer:dev-stage5') };
   });
   check('D1 描き方の比べ：9 つの操作で A3・詰めた写し・使い分け・分けて作る（D-135 の試作）が今の描き方と画素が同じ、拡大鏡も同じ',
@@ -820,6 +823,12 @@ await setDev(null);
     !!dc.ok.sliceStale && dc.ok.sliceStale.ran && dc.ok.sliceStale.firstCovers && dc.ok.sliceStale.oldRefused && dc.ok.sliceStale.pendingRefused && dc.ok.sliceStale.cancelRefused
       && dc.ok.sliceStale.finalCovers && dc.ok.sliceStale.finalDiff === 0 && dc.ok.sliceStale.counts.starts === 3 && dc.ok.sliceStale.counts.done === 2 && dc.ok.sliceStale.counts.cancels === 1,
     { stale: dc.ok.sliceStale });
+  check('D1v 確かめ用の画面の描き方の比べ（D-139）：ふだんの比べに加えて、操作ごとに A（今の分けて作る形）と D を比べ（C は比べない）、画素が同じ・作りかけや古い写しを使わない・止めたら出来上がる・拡大鏡も同じ、結果に回数・無駄・止めてからの時間・表の量が出る',
+    !dc.vr.error && !dc.vr.stopped && dc.vr.gestures.length === 9 && dc.vr.variants?.length === 9
+      && dc.vr.variants.every((g) => g.list.map((v) => v.key).join() === 'A,D' && g.list.every((v) => v.method.diff === 0 && v.method.compared > 0 && v.usedDiff === 0 && v.stale === 0 && v.stop.diff === 0 && (!v.stop.pending || v.stop.done) && v.starts >= v.done))
+      && dc.vr.magnifierSplit?.diff === 0 && dc.vr.magnifierSplit.compared >= 4 && dc.vr.released && dc.vr.liveAfter === 0 && dc.vr.glMade === dc.vr.glFreed
+      && /D-139：A＝今の分けて作る形/.test(dc.vtext) && /取りやめで無駄になった作業/.test(dc.vtext) && /KB、数えた量/.test(dc.vtext) && /止めたあと/.test(dc.vtext) && !/ C 範囲も分ける＋広めに作る/.test(dc.vtext),
+    { variants: dc.vr.variants?.map((g) => [g.label, g.list.map((v) => [v.key, v.method.diff, v.usedDiff, v.stale, v.stop])]), mag: dc.vr.magnifierSplit, err: dc.vr.error, stopped: dc.vr.stopped });
   check('D1 全体表示の作り置き：同じ表示なら今と同じ絵。位置・倍率・レイヤ・線色・画面の大きさ・背景・図面が変わったら古い絵を使わない、手放したあとも使わない',
     dc.ok.full && dc.ok.full.diff === 0 && dc.ok.full.blitError === 0 && dc.ok.full.changes.length === 7 && dc.ok.full.changes.every((c) => c.refused && c.diff === 0) && dc.ok.full.releasedRefused,
     { full: dc.ok.full && { diff: dc.ok.full.diff, changes: dc.ok.full.changes, rel: dc.ok.full.releasedRefused } });

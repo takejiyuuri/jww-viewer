@@ -36,9 +36,11 @@ export interface DrawCheckInput {
   frames?: number;
   /**
    * 分けて作る形の比べ（D-138 3 の独立試作）：操作ごとに、今の分けて作る形と、範囲を選ぶ所も分ける形・広めに作る・落ち着いてから作る、を比べる。
-   * PC の作業用（確かめ用の画面のボタンからは使わない）。true のときは、操作ごとの今／A3／写し／使い分けの比べは行わない
+   * true は PC の作業用（A〜D の 4 通り。操作ごとの今／A3／写し／使い分けの比べは行わない）。
+   * 形の名前の並び（例 ['A', 'D']）は確かめ用の画面から（D-139 2：今の分けて作る形と D 方式を iPhone で比べる）。
+   * このときは、ふだんの比べもしたうえで、名前の形だけを操作ごとに順番を入れ替えて比べる（先にしたほうが有利にならないように）
    */
-  variants?: boolean;
+  variants?: boolean | readonly string[];
 }
 
 /** 分けて作る形の 1 通り（D-138 3） */
@@ -510,7 +512,7 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       none();
       return { frames: stats(tt), rebuilt, rebuild: stats(tr), rebuildFrame: stats(tf), packed, direct, diff, compared, how, share: r1((drawn / views.length / Math.max(1, n)) * 100) };
     };
-    // ---------- 分けて作る形の比べ（D-138 3 の独立試作。PC の作業用） ----------
+    // ---------- 分けて作る形の比べ（D-138 3 の独立試作。D-139 で A（今）と D を確かめ用の画面からも） ----------
     type VCfg = { key: string; label: string; split: boolean; pad: number; settle: boolean };
     const VARIANTS: VCfg[] = [
       { key: 'A', label: '今の分けて作る（範囲を選ぶ所は作り始めるこまで）', split: false, pad: 1, settle: false },
@@ -599,14 +601,22 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
         splitFail: sp.fail, wastedMs: r1(wasted), selectMax: r1(selMax), used, usedDiff, usedCompared, stale: vStale, runsMax, stop,
       };
     };
-    if (input.variants) {
+    // C（広めに作る）は D-139 で不採用。PC の作業用の 4 通りの比べにだけ残す（記録のため）
+    const vList = input.variants === true ? VARIANTS
+      : Array.isArray(input.variants) ? VARIANTS.filter((c) => (input.variants as readonly string[]).includes(c.key) && c.key !== 'C') : [];
+    const vSwap = Array.isArray(input.variants);
+    if (vList.length) {
       rep.variants = [];
+      let gi = 0;
       for (const [label, views] of gestures) {
         const list: SliceVariant[] = [];
-        for (const cfg of VARIANTS) {
+        // 確かめ用の画面からのときは、操作ごとに順番を入れ替える（1 つめの操作は A→D、2 つめは D→A …）。結果は A・D の順に並べる
+        const order = vSwap && gi++ % 2 ? [...vList].reverse() : vList;
+        for (const cfg of order) {
           await tick(`${label}：分けて作る形 ${cfg.key}`);
           list.push(await runVariant(label, views, cfg));
         }
+        list.sort((a, b) => vList.findIndex((c) => c.key === a.key) - vList.findIndex((c) => c.key === b.key));
         rep.variants.push({ label, list });
       }
       // 範囲を選ぶ所も分ける形で、拡大鏡の 4 か所を今と比べる（1 こまめと出来上がったこま）
@@ -635,7 +645,7 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       rep.magnifierSplit = ms;
     }
     for (const [label, views] of gestures) {
-      if (input.variants) break;
+      if (input.variants === true) break;
       await tick(`${label}：今の描き方`);
       const now = await measure(`${label}：今`, views, () => { none(); return { drawn: n, how: '今', rebuilt: false, packed: false, ms: 0 }; }, () => {}, false);
       await tick(`${label}：A3`);
@@ -879,7 +889,7 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
   const ms = r.magnifierSliced;
   if (ms) lines.push(`拡大鏡（分けて作る）：今と違う画素 ${ms.diff}（比べたこま ${ms.compared}・写しが出来上がった所 ${ms.finished}／4）`);
   if (r.variants?.length) {
-    lines.push('分けて作る形の比べ（D-138 の独立試作。こま・作る作業は ms の 平均／95%／最大）');
+    lines.push('分けて作る形の比べ（D-139：A＝今の分けて作る形・D＝範囲も分けて落ち着いてから作り始める形。操作ごとに先にする形を入れ替え。こま・作る作業は ms の 平均／95%／最大）');
     for (const g of r.variants) {
       lines.push(`- ${g.label}`);
       for (const v of g.list) {
@@ -887,7 +897,7 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
         const rate = v.starts ? Math.round((v.done / v.starts) * 100) : 0;
         lines.push(`  ${v.key} ${v.label}：こま ${fr(m.frames)}・作る作業をしたこま ${m.rebuilt}（作る作業 ${fr(m.rebuild)}／そのこま全体 ${fr(m.rebuildFrame)}）`
           + `・範囲を選ぶ 1 こまの最大 ${v.selectMax}・始めた ${v.starts}・出来上がった ${v.done}（${rate}%）・取りやめた ${v.cancels}・写す形で作れた ${v.copyDone}・選んで作れなかった ${v.splitFail}`
-          + `・取りやめで無駄になった作業 ${v.wastedMs}・ひと続きの表の最大 ${v.runsMax}`
+          + `・取りやめで無駄になった作業 ${v.wastedMs}・ひと続きの表の最大 ${v.runsMax}（約 ${Math.ceil((v.runsMax * 8) / 1024)} KB、数えた量）`
           + `・出来上がった写しを使ったこま ${v.used}（違う画素 ${v.usedDiff}・${v.usedCompared}）・作りかけや古い写しを使ったこま ${v.stale}・今と違う画素 ${m.diff}（${m.compared}）`
           + `・止めたあと ${v.stop.pending || v.stop.frames ? `${v.stop.done ? '出来上がった' : '出来上がらなかった'}（${v.stop.frames} こま・${v.stop.ms} ms・違う画素 ${v.stop.diff}）` : '作りかけなし'}`);
       }
