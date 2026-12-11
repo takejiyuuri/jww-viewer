@@ -14,7 +14,7 @@ import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
 import { isNative } from './native.ts';
 import { kReportText, runKCheck } from './kcheck.ts';
-import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
+import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, STOP_TEXT, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
 import { runShaderCheck, shaderReportText } from './kshader.ts';
 import { a3ReportText, runA3Check } from './acheck.ts';
 import { drawPoints, drawReportText, drawTotals, runDrawCheck } from './dcheck.ts';
@@ -734,7 +734,8 @@ const noteLine = (b: BaseScene): string[] => (b.note ? [b.note] : []);
 
 /** 土台を用意できなかったときの知らせ */
 function baseFail(e: unknown, ctl: K2Control): string {
-  if (ctl.reason) return '止めました（検査用のデータは捨てました）';
+  // 写しを用意している間に止めた：描画面などはまだ作っていない（写しは捨てた）ので、後片付けは済んでいる
+  if (ctl.reason) return `止めました：${STOP_TEXT[ctl.reason]}（後片付け 済み）`;
   return `調べられませんでした：${String((e as Error)?.message ?? e).slice(0, 200)}`;
 }
 

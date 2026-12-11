@@ -44,7 +44,7 @@ export const K2_MAX_FILE_BYTES = 150 * 1024 * 1024;
 /** 止める理由（段階の記録の a の番号） */
 export const K2_STOP = { user: 1, hidden: 2, other: 3, lost: 4, error: 5 } as const;
 export type K2StopReason = keyof typeof K2_STOP;
-const STOP_TEXT: Record<K2StopReason, string> = {
+export const STOP_TEXT: Record<K2StopReason, string> = {
   user: '中止を押した', hidden: 'アプリが裏へ回った', other: '別の図面を開いた', lost: 'GPU の描画を取り上げられた', error: '途中で失敗した',
 };
 
