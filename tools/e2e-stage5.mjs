@@ -17,6 +17,8 @@ const bytesB = fs.readFileSync(fileB);
 /** 形式は JWW に見えるが、途中で切れていて解析できない図面 */
 const broken = { name: 'broken.jww', mimeType: 'application/octet-stream', buffer: bytesB.subarray(0, 4000) };
 const sha = (b) => createHash('sha256').update(b).digest('hex');
+/** ふだんの形が本命（既定 ON。VITE_STAGE5_BASE=off なら従来の形） */
+const USUAL_ON = process.env.VITE_STAGE5_BASE !== 'off';
 
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const context = await browser.newContext({ ...devices['iPhone 14 Pro'], hasTouch: true });
@@ -642,6 +644,19 @@ await setDev(null);
   // 円の描き方の比べ（K2）：円のある図面で。調べたあと別の描画面は閉じ、図面の表示と普段の描画はそのまま
   await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
   await opened('b-synth.jww');
+  // 確かめ用の画面と同じに、比べる検査には従来の形の写し（円の線分を持つ形）を渡す（表示中の図面が本命の形のとき。D-142）
+  const baseInfo = await page.evaluate(async () => {
+    const shown = window.__jww.scene;
+    const st = await import('/src/storage.ts');
+    const sc = await import('/src/scheck.ts');
+    const k = await import('/src/kcheck2.ts');
+    const sg = await import('/src/render/segs.ts');
+    const lazy = shown.linePos.length / 4 !== sg.segsOf(shown).count;
+    window.__baseSc = lazy ? await sc.parseCopy(await st.loadRecent(window.__jww.shownKey), false, new k.K2Control()) : shown;
+    return { lazy, segs: sg.segsOf(window.__baseSc).count, shownSegs: sg.segsOf(shown).count, baseLazy: window.__baseSc.linePos.length / 4 !== sg.segsOf(window.__baseSc).count };
+  });
+  check('K2 比べる検査の土台：表示中の図面がふだんの形（既定 ON なら円の線分を持たない形）で、検査には線分の数が同じ従来の形の写しを渡す',
+    baseInfo.lazy === USUAL_ON && baseInfo.segs === baseInfo.shownSegs && !baseInfo.baseLazy, { baseInfo });
   const k2Before = await page.evaluate(() => ({ style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
@@ -699,7 +714,7 @@ await setDev(null);
     const orig = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function () { return null; };
     try {
-      const sc = window.__jww.scene;
+      const sc = window.__baseSc;
       const r = await m.runKDrawCheck({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000 }, new m.K2Control());
       return { error: r.error, live: r.liveAfter };
     } finally { HTMLCanvasElement.prototype.getContext = orig; }
@@ -707,7 +722,7 @@ await setDev(null);
   check('K2 途中で失敗しても、結果に失敗と出て、閉じていない検査の描画面は残らない', !!failRep.error && failRep.live === 0, { failRep });
   const big = await page.evaluate(async () => {
     const m = await import('/src/kcheck2.ts');
-    const sc = window.__jww.scene;
+    const sc = window.__baseSc;
     const r = await m.runKDrawCheck({ scene: sc, style: new Uint8Array(0), dist: new Float32Array(0), palette: new Uint8Array(0), layers: new Uint8Array(0), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 195 * 1024 * 1024 }, new m.K2Control());
     return { stopped: r.stopped, segs: r.views.length };
   });
@@ -717,7 +732,7 @@ await setDev(null);
     const kp = await import('/src/proto/kpull2.ts');
     const at = (v) => kp.kFarCheck({ bounds: { minX: 0, minY: 0, maxX: 10, maxY: 10, ...v } }).far;
     const m = await import('/src/kcheck2.ts');
-    const sc = window.__jww.scene;
+    const sc = window.__baseSc;
     const run = async (shift, study = false) => {
       const b = sc.bounds;
       const r = await m.runKDrawCheck({ scene: { ...sc, bounds: { ...b, minX: b.minX + shift, maxX: b.maxX + shift } }, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 200, height: 200, dpr: 1, fileBytes: 1000, study }, new m.K2Control());
@@ -747,7 +762,7 @@ await setDev(null);
   const a3 = await page.evaluate(async () => {
     const m = await import('/src/acheck.ts');
     const k = await import('/src/kcheck2.ts');
-    const sc = window.__jww.scene;
+    const sc = window.__baseSc;
     const inp = (bytes) => ({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4).fill(255), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 240, height: 320, dpr: 2, fileBytes: bytes, frames: 4 });
     const ok = await m.runA3Check(inp(1000), new k.K2Control());
     const c2 = new k.K2Control(); c2.stop('user');
@@ -769,18 +784,21 @@ await setDev(null);
     const k = await import('/src/kcheck2.ts');
     const st = await import('/src/storage.ts');
     const sn = await import('/src/measure/snap.ts');
-    const sc = window.__jww.scene;
+    const sc = window.__baseSc;
     const recents = await st.listRecent();
     const readFile = async () => st.loadRecent(recents[0].key);
     const devBefore = localStorage.getItem('jww-viewer:dev-stage5');
+    const shown = window.__jww.scene;
     const ok = await m.runSnapCheck({ scene: sc, fileBytes: 1000, readFile, points: 12, repeats: 20 }, new k.K2Control());
+    // 表示中の図面が本命の形なら、確かめ用の画面と同じにそれをそのまま使う形も（もう一度読まない）
+    const okShown = shown !== sc ? await m.runSnapCheck({ scene: sc, lazyScene: shown, fileBytes: 1000, readFile, points: 12, repeats: 20 }, new k.K2Control()) : null;
     const c2 = new k.K2Control(); c2.stop('user');
     const stop = await m.runSnapCheck({ scene: sc, fileBytes: 1000, readFile, points: 12, repeats: 20 }, c2);
     const mid = await m.runSnapCheck({ scene: sc, fileBytes: 120 * 1024 * 1024, readFile, points: 12, repeats: 20 }, new k.K2Control());
     const big = await m.runSnapCheck({ scene: sc, fileBytes: 200 * 1024 * 1024, readFile, points: 12, repeats: 20 }, new k.K2Control());
     const log = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').slice(-60).map((e) => e.s);
     return { ok, stop, mid, big, table: { ...sn.snapTable }, devBefore, devAfter: localStorage.getItem('jww-viewer:dev-stage5'), text: m.snapReportText(ok, false), log,
-      kept: window.__jww.scene === sc && !!window.__jww.snapIndex };
+      kept: window.__jww.scene === shown && !!window.__jww.snapIndex, okShown, shownLazy: shown !== sc };
   });
   check('S1 吸着の索引の比べ：5 つの索引（今・3-1・第2段階・第2段階＋3-1・第2段階＋3-1＋3-2）で従来の索引と答えが同じ（違った答え 0）、円を 1 件にした索引がある',
     !sc.ok.error && !sc.ok.stopped && sc.ok.indexes.length === 5 && sc.ok.indexes.slice(1).every((x) => x.diff === 0 && x.compared > 0) && sc.ok.indexes[4].curveItems > 0 && sc.ok.lazyCurves > 0 && /■ 吸着の索引の比べ/.test(sc.text),
@@ -788,7 +806,10 @@ await setDev(null);
   check('S1 吸着の索引の比べ：円を何度作り直しても同じ値で、今の形の線分とも同じ',
     sc.ok.regen && sc.ok.regen.curves > 0 && sc.ok.regen.unstable === 0 && sc.ok.regen.vsStored === 0 && sc.ok.regen.viaPoint === 0, { regen: sc.ok.regen });
   check('S1 吸着の索引の比べのあと、ふだんの吸着の切り替えは元のまま・開発用の設定に何も書かない・図面と索引はそのまま',
-    sc.ok.restored && sc.stop.restored && sc.mid.restored && !sc.table.levels && !sc.table.curves && sc.devBefore === null && sc.devAfter === null && sc.kept, { table: sc.table, dev: [sc.devBefore, sc.devAfter] });
+    sc.ok.restored && sc.stop.restored && sc.mid.restored && sc.table.levels === USUAL_ON && sc.table.curves === USUAL_ON && sc.devBefore === null && sc.devAfter === null && sc.kept, { table: sc.table, dev: [sc.devBefore, sc.devAfter] });
+  check('S1 表示中の図面が本命の形なら、それをそのまま使って比べ（もう一度読まない）、答えは同じ',
+    USUAL_ON ? !!sc.okShown && !sc.okShown.error && sc.okShown.lazyFromShown && sc.okShown.indexes.length === 5 && sc.okShown.indexes.slice(1).every((x) => x.diff === 0 && x.compared > 0) && !!sc.okShown.regen && sc.okShown.regen.vsStored === 0
+      : sc.okShown === null, { shown: sc.okShown && { from: sc.okShown.lazyFromShown, idx: sc.okShown.indexes.map((x) => [x.label, x.diff, x.compared]), err: sc.okShown.error } });
   check('S1 中止すると止める。100MB 以上はもう一度読む比べをしない。150MB 以上の図面では調べない',
     sc.stop.stopped === '中止を押した' && sc.mid.indexes.length === 2 && /100MB 未満だけ/.test(sc.mid.skippedLazy ?? '') && /150MB 以上/.test(sc.big.stopped ?? '') && sc.big.indexes.length === 0,
     { stop: sc.stop.stopped, mid: [sc.mid.indexes.length, sc.mid.skippedLazy], big: sc.big.stopped });
@@ -798,7 +819,7 @@ await setDev(null);
   const dc = await page.evaluate(async () => {
     const m = await import('/src/dcheck.ts');
     const k = await import('/src/kcheck2.ts');
-    const sc = window.__jww.scene;
+    const sc = window.__baseSc;
     const inp = (bytes) => ({ scene: sc, style: new Uint8Array(sc.lineColor.length), dist: new Float32Array(sc.lineColor.length), palette: new Uint8Array(256 * 4).fill(255), layers: new Uint8Array(256).fill(1), background: [0, 0, 0], width: 240, height: 320, dpr: 2, fileBytes: bytes, frames: 4 });
     const ok = await m.runDrawCheck(inp(1000), new k.K2Control());
     const c2 = new k.K2Control(); c2.stop('user');
@@ -851,7 +872,7 @@ await setDev(null);
   // 途中で切れた円（線分の上限で途中までしか入らなかった円）は線分のまま描き、その数を数える
   const part = await page.evaluate(async () => {
     const kp = await import('/src/proto/kpull2.ts');
-    const sc = window.__jww.scene;
+    const sc = window.__baseSc;
     const full = kp.packPull(sc, { bigRadius: 1e9, minSegs: 4, anchorL: 100, smallR: 0 });
     const cl = Uint32Array.from(sc.curveLines);
     let k = -1;

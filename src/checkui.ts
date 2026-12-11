@@ -352,7 +352,7 @@ export function addCheckTools(app: App): void {
 /**
  * 確かめ用：「ふだんの開き方で比べる」（D-131、段階5-16 の審査で直した形）。端末に取ってある図面を、ふだんと同じ道筋で開き直して、
  * 従来の形（3 つとも切る）と本命（第2段階＋3-1＋3-2）を比べる。どちらの形も、検査が始めたその 1 回の読み込みだけに渡す。
- * - kind 'one'：いまの図面を A → B → B → A の順に 4 回開き直す（順番の偏りを打ち消すため。A はふだんの形の反対、最後はふだんの形）
+ * - kind 'one'：いまの図面を A → B → B → A の順に 4 回開き直す（順番の偏りを打ち消すため。A はふだんの形、B はその反対）
  *   ふだんの形が従来の形なら 従来 → 本命 → 本命 → 従来、本命（既定 ON）なら 本命 → 従来 → 従来 → 本命
  * - kind 'chain'：最近の一覧の 1 つ前の図面 → いまの図面 を、ふだんの形でない方・ふだんの形の順に続けて開く（続けて開いたときの量）
  * - どれも同じ図面を端末から読むので、保存の状態（仮保存を書くか）がそろう
@@ -480,7 +480,9 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     try {
       // load はまず読み込みの回数を 1 つ進める（それがこの回の番号）
       mySeq = app.loadSeq + 1;
-      settled = app.load(buffer, name, !sample, undefined, cleanup ? undefined : on ? { ...CPU_ON } : { ...CPU_OFF });
+      // 形を渡すのは、ふだんの形と違う回だけ（ふだんの形の回は、ふだんの読み込みそのまま。改善前と同じ扱い）
+      const want = on ? CPU_ON : CPU_OFF;
+      settled = app.load(buffer, name, !sample, undefined, cleanup || sameCpuMode(usual, want) ? undefined : { ...want });
       tok = app.lastMe;
     } finally {
       app.lcLoading = false;

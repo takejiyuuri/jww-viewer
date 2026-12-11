@@ -11,6 +11,8 @@ import { startServer, projectRoot as root } from './serve.mjs';
 
 /** ふだんの形が本命か（VITE_STAGE5_BASE=off のときだけ従来の形） */
 const USUAL_ON = process.env.VITE_STAGE5_BASE !== 'off';
+/** ふだんの形でない方（検査が形を渡す回）の lc-step の b（既定 ON なら従来の形＝0、OFF なら本命＝1） */
+const NB = USUAL_ON ? 0 : 1;
 
 const srv = await startServer({ port: 5331, host: false, quiet: true });
 const fileA = path.join(root, 'samples', 'a-ruishin.jww');
@@ -315,17 +317,17 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
     const all = await stageAll();
     const after = (await since(mark)).map((e) => e.s);
     const part = all.slice(all.map((e) => e.s).lastIndexOf('lc'));
-    const onAt = part.findIndex((e) => e.s === 'lc-step' && e.b === 1);
+    const onAt = part.findIndex((e) => e.s === 'lc-step' && e.b === NB);
     const onShown = part.slice(onAt).filter((e) => e.s === 'shown').length;
     const why = { stop: '中止を押した', hidden: 'アプリが裏へ回った', other: '別の図面を開いた' }[act];
     const title = act === 'other' ? 'a-ruishin.jww' : 'b-synth.jww';
     const free = all.filter((e) => e.s === 'lc-free').pop();
-    // 止めたあと：比べの開き直しを始めない。開くのは「別の図面を開く」の 1 回だけ（中止・裏へ回るでは 0）。本命の形の図面は一度も表示されない
+    // 止めたあと：比べの開き直しを始めない。開くのは「別の図面を開く」の 1 回だけ（中止・裏へ回るでは 0）。検査の形（ふだんの形でない方）の図面は一度も表示されない
     const opens = after.filter((x) => x === 'open').length;
     const ok = new RegExp(`止めました：${why}（後片付け ふだんの形に戻っています）`).test(s) && st.title === title && st.sceneNow && st.indexNow && st.dev === null && !st.busy
       && !after.includes('lc-step') && !after.includes('lc-clean') && opens === (act === 'other' ? 1 : 0) && onShown === (act === 'other' ? 1 : 0)
       && free?.a === 1 && (at === 'read' || act === 'other' || after.includes('lc-cancel'));
-    check(`L8 ${{ read: '端末から読み出し中', 'before-parse': '解析の前', parse: '解析中', 'before-index': '吸着の索引を作る前', 'after-index': '吸着の索引を作った後' }[at]}に${{ stop: '中止', hidden: '裏へ回る', other: '別の図面を開く' }[act]}：止まり、新しい読み込みを始めず、本命の形は表示されず、${act === 'other' ? '別の図面はふだんの形で開く' : '表示は従来の形のまま'}`,
+    check(`L8 ${{ read: '端末から読み出し中', 'before-parse': '解析の前', parse: '解析中', 'before-index': '吸着の索引を作る前', 'after-index': '吸着の索引を作った後' }[at]}に${{ stop: '中止', hidden: '裏へ回る', other: '別の図面を開く' }[act]}：止まり、新しい読み込みを始めず、検査の形（ふだんの形でない方）は表示されず、${act === 'other' ? '別の図面はふだんの形で開く' : '表示はふだんの形のまま'}`,
       ok, ok ? undefined : { s, st, after: after.join(' '), onShown, free });
   }
 }
@@ -713,11 +715,11 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
   if (!(await page.evaluate(() => !!window.__jww.scene))) { await page.setInputFiles('#file', fileB); await opened('b-synth.jww'); }
   await openInfo();
   await page.click('#btn-check-load');
-  await page.waitForFunction(() => {
+  await page.waitForFunction((nb) => {
     const a = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]');
     const k = a.map((x) => x.s).lastIndexOf('lc');
-    return k >= 0 && a.slice(k).some((e) => e.s === 'lc-step' && e.b === 1);
-  }, null, { timeout: 120000 });
+    return k >= 0 && a.slice(k).some((e) => e.s === 'lc-step' && e.b === nb);
+  }, NB, { timeout: 120000 });
   // 強制終了の代わり：裏へ回った知らせを届けずに読み込み直す（落ちたときは知らせが来ない。知らせが来れば検査は止まって後片付けまで記録する）
   await page.evaluate(() => window.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true));
   await page.goto(`${srv.url}?check`, { waitUntil: 'networkidle' });
