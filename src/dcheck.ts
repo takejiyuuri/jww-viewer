@@ -34,6 +34,39 @@ export interface DrawCheckInput {
   fileBytes: number;
   /** 1 回の操作のこま数（既定 16） */
   frames?: number;
+  /**
+   * 分けて作る形の比べ（D-138 3 の独立試作）：操作ごとに、今の分けて作る形と、範囲を選ぶ所も分ける形・広めに作る・落ち着いてから作る、を比べる。
+   * PC の作業用（確かめ用の画面のボタンからは使わない）。true のときは、操作ごとの今／A3／写し／使い分けの比べは行わない
+   */
+  variants?: boolean;
+}
+
+/** 分けて作る形の 1 通り（D-138 3） */
+export interface SliceVariant {
+  key: string;
+  label: string;
+  /** こまの時間・作る作業をしたこまの作る時間（rebuild）など */
+  method: DrawMethod;
+  /** 始めた・出来上がった・取りやめた、範囲を選び終えて写す形で作れた回数、選んだ結果作れなかった回数 */
+  starts: number;
+  done: number;
+  cancels: number;
+  copyDone: number;
+  splitFail: number;
+  /** 取りやめた作りかけにそれまで使った時間の合計（ms。無駄になった分） */
+  wastedMs: number;
+  /** 範囲を選ぶ所に使った 1 こまのいちばん長い時間（ms。分けない形は作り始めるこまの選ぶ時間） */
+  selectMax: number;
+  /** 出来上がった写しを使ったこまと、その今と違う画素（毎こま比べる） */
+  used: number;
+  usedDiff: number;
+  usedCompared: number;
+  /** 作りかけ・古い写しを使ったこま（0 のはず） */
+  stale: number;
+  /** 作りかけが持つ、ひと続きの表のいちばん大きい長さ（数。1 つ 8 バイト） */
+  runsMax: number;
+  /** 動きを止めたあと */
+  stop: { pending: boolean; done: boolean; frames: number; ms: number; diff: number };
 }
 
 interface Frames { avg: number; p95: number; max: number }
@@ -145,6 +178,10 @@ export interface DrawReport {
   magnifierSliced: { diff: number; compared: number; finished: number };
   sliceStale: SliceStaleCheck | null;
   full: FullViewResult | null;
+  /** 分けて作る形の比べ（D-138 3。variants のときだけ）：操作ごと */
+  variants?: { label: string; list: SliceVariant[] }[];
+  /** 範囲を選ぶ所も分ける形の拡大鏡の比べ（variants のときだけ） */
+  magnifierSplit?: { diff: number; compared: number; finished: number };
   glMade: number;
   glFreed: number;
   released: boolean;
@@ -473,7 +510,132 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
       none();
       return { frames: stats(tt), rebuilt, rebuild: stats(tr), rebuildFrame: stats(tf), packed, direct, diff, compared, how, share: r1((drawn / views.length / Math.max(1, n)) * 100) };
     };
+    // ---------- 分けて作る形の比べ（D-138 3 の独立試作。PC の作業用） ----------
+    type VCfg = { key: string; label: string; split: boolean; pad: number; settle: boolean };
+    const VARIANTS: VCfg[] = [
+      { key: 'A', label: '今の分けて作る（範囲を選ぶ所は作り始めるこまで）', split: false, pad: 1, settle: false },
+      { key: 'B', label: '範囲を選ぶ所も分ける', split: true, pad: 1, settle: false },
+      { key: 'C', label: '範囲も分ける＋広めに作る（画面の 5 倍の幅）', split: true, pad: 2, settle: false },
+      { key: 'D', label: '範囲も分ける＋落ち着いてから作り始める', split: true, pad: 1, settle: true },
+    ];
+    const runVariant = async (label: string, views: View[], cfg: VCfg): Promise<SliceVariant> => {
+      C.reset(); C.cancelJob();
+      C.sliceCount = { starts: 0, done: 0, cancels: 0, copyDone: 0 }; C.splitCount = { copyDone: 0, fail: 0 };
+      let fail = 0, prev: View | null = null, wasted = 0, vStale = 0, selMax = 0, serialV = -1, runsMax = 0;
+      let last: View | null = null, lastHow = '';
+      const startFn = (p0: number, q0: number, p1: number, q1: number, zm: number): 'done' | 'started' | 'fail' =>
+        (cfg.split ? C.startSplit(p0, q0, p1, q1, zm, src, arr) : C.startSliced(p0, q0, p1, q1, zm, src, arr));
+      const cancel = (): void => { if (C.pending) { wasted += C.jobMs; C.cancelJob(); } };
+      const asCopy = (x0: number, y0: number, x1: number, y1: number, zoom: number, built: boolean, ms: number): Use => {
+        if (C.pending || !C.covers(x0, y0, x1, y1, zoom)) vStale++;
+        useCopy = true; runsSel = null; R.lineHook = hook;
+        return { drawn: C.count, how: '写し', rebuilt: built, packed: false, direct: built, ms, sliceCopy: C.serial === serialV };
+      };
+      // 作る作業を 1 こま分進める。出来上がれば写しで、まだなら A3（効かなければ今）で描く
+      const advance = (v: View, x0: number, y0: number, x1: number, y1: number, t: number): Use => {
+        const f0 = C.splitCount.fail;
+        const done = C.stepSliced(SLICE_MS);
+        runsMax = Math.max(runsMax, C.pendingRuns);
+        if (cfg.split) selMax = Math.max(selMax, C.lastSelectStep);
+        const ms = performance.now() - t;
+        if (done) { serialV = C.serial; return asCopy(x0, y0, x1, y1, v.zoom, true, ms); }
+        if (C.splitCount.fail > f0) fail = v.zoom;
+        return fallback(x0, y0, x1, y1, true, ms);
+      };
+      const useV = (v: View, ws = 1, w = W, h = H): Use => {
+        const [x0, y0, x1, y1] = rectOf(v, 0, ws, w, h);
+        if (v === last) {
+          if (lastHow === '写し') return asCopy(x0, y0, x1, y1, v.zoom, false, 0);
+          if (lastHow === 'A3') return fallback(x0, y0, x1, y1, false, 0);
+          none(); return { drawn: n, how: '今', rebuilt: false, packed: false, ms: 0 };
+        }
+        const settled = !prev || (Math.abs(v.cx - prev.cx) * v.zoom < w * 0.1 && Math.abs(v.cy - prev.cy) * v.zoom < h * 0.1
+          && Math.max(v.zoom / prev.zoom, prev.zoom / v.zoom) < 1.1);
+        prev = v;
+        const u = ((): Use => {
+          if (C.covers(x0, y0, x1, y1, v.zoom)) { cancel(); return asCopy(x0, y0, x1, y1, v.zoom, false, 0); }
+          if (C.pendingCovers(x0, y0, x1, y1, v.zoom)) return advance(v, x0, y0, x1, y1, performance.now());
+          cancel();
+          const q = cullR.query(x0, y0, x1, y1);
+          if (q) { runsSel = q; useCopy = false; R.lineHook = hook; return { drawn: sum(q), how: 'A3', rebuilt: false, packed: false, ms: 0 }; }
+          if ((x1 - x0) * (y1 - y0) * 16 < bw * bh && !(fail && v.zoom <= fail) && (!cfg.settle || settled)) {
+            const [p0, q0, p1, q1] = rectOf(v, cfg.pad, ws, w, h);
+            const t = performance.now();
+            const how = startFn(p0, q0, p1, q1, v.zoom);
+            selMax = Math.max(selMax, C.lastStart.select);
+            if (how === 'done') { serialV = C.serial; return asCopy(x0, y0, x1, y1, v.zoom, true, performance.now() - t); }
+            if (how === 'fail') fail = v.zoom;
+            else { fail = 0; return advance(v, x0, y0, x1, y1, t); }
+          }
+          none();
+          return { drawn: n, how: '今', rebuilt: false, packed: false, ms: 0 };
+        })();
+        last = v; lastHow = u.how;
+        return u;
+      };
+      const method = await measure(`${label}：${cfg.key}`, views, (v) => useV(v), () => {}, true);
+      const used = slUsed, usedDiff = slUsedDiff, usedCompared = slUsedCompared;
+      const sc = { ...C.sliceCount }, sp = { ...C.splitCount };
+      // 動きを止めたあと：最後の表示のまま、出来上がるまで（最大 400 こま）
+      const stop = { pending: C.pending, done: false, frames: 0, ms: 0, diff: 0 };
+      const lastV = views[views.length - 1];
+      if (stop.pending || !C.covers(...rectOf(lastV, 0), lastV.zoom)) {
+        const t = performance.now();
+        let u: Use | null = null;
+        for (let k = 0; k < 400; k++) {
+          const vv = { ...lastV };
+          u = useV(vv); R.draw(vv, dpr); sync();
+          stop.frames++;
+          if (!C.pending) break;
+          if (k % 16 === 15) await tick(`${label}：${cfg.key} 動きを止めたあと`);
+        }
+        stop.ms = r1(performance.now() - t);
+        stop.done = !C.pending && !!u && u.how === '写し';
+        read(BB); none(); R.draw(lastV, dpr); read(AA); stop.diff = differ(AA, BB);
+      }
+      cancel();
+      return {
+        key: cfg.key, label: cfg.label, method, starts: sc.starts, done: sc.done, cancels: sc.cancels, copyDone: sc.copyDone + sp.copyDone,
+        splitFail: sp.fail, wastedMs: r1(wasted), selectMax: r1(selMax), used, usedDiff, usedCompared, stale: vStale, runsMax, stop,
+      };
+    };
+    if (input.variants) {
+      rep.variants = [];
+      for (const [label, views] of gestures) {
+        const list: SliceVariant[] = [];
+        for (const cfg of VARIANTS) {
+          await tick(`${label}：分けて作る形 ${cfg.key}`);
+          list.push(await runVariant(label, views, cfg));
+        }
+        rep.variants.push({ label, list });
+      }
+      // 範囲を選ぶ所も分ける形で、拡大鏡の 4 か所を今と比べる（1 こまめと出来上がったこま）
+      await tick('拡大鏡で比べています（範囲も分ける）');
+      const size = Math.min(W, H) >> 1;
+      const ms = { diff: 0, compared: 0, finished: 0 };
+      for (let k = 0; k < 4; k++) {
+        const v: View = { cx: px + ((k - 1.5) * 40) / (fit * 16), cy: py + ((k % 2) * 30) / (fit * 16), zoom: fit * 16 * 4 };
+        g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT);
+        none(); R.drawInset(v, 0, 0, size, size, dpr); read(AA);
+        C.reset(); C.cancelJob();
+        const [x0, y0, x1, y1] = rectOf(v, 0, 1.6, size, size);
+        const [p0, q0, p1, q1] = rectOf(v, 1, 1.6, size, size);
+        let how = C.startSplit(p0, q0, p1, q1, v.zoom, src, arr);
+        for (let f = 0; f < 400; f++) {
+          g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT);
+          if (how === 'started' && C.stepSliced(SLICE_MS)) how = 'done';
+          if (how === 'done' && C.covers(x0, y0, x1, y1, v.zoom)) { useCopy = true; runsSel = null; R.lineHook = hook; } else fallback(x0, y0, x1, y1, false, 0);
+          R.drawInset(v, 0, 0, size, size, dpr); read(BB);
+          if (f === 0 || !C.pending) { ms.diff += differ(AA, BB); ms.compared++; }
+          if (!C.pending) break;
+        }
+        if (how === 'done') ms.finished++;
+        none();
+      }
+      rep.magnifierSplit = ms;
+    }
     for (const [label, views] of gestures) {
+      if (input.variants) break;
       await tick(`${label}：今の描き方`);
       const now = await measure(`${label}：今`, views, () => { none(); return { drawn: n, how: '今', rebuilt: false, packed: false, ms: 0 }; }, () => {}, false);
       await tick(`${label}：A3`);
@@ -716,6 +878,22 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
   lines.push(`拡大鏡（使い分け）：今と違う画素 ${r.magnifier.diff}（${r.magnifier.compared} か所）`);
   const ms = r.magnifierSliced;
   if (ms) lines.push(`拡大鏡（分けて作る）：今と違う画素 ${ms.diff}（比べたこま ${ms.compared}・写しが出来上がった所 ${ms.finished}／4）`);
+  if (r.variants?.length) {
+    lines.push('分けて作る形の比べ（D-138 の独立試作。こま・作る作業は ms の 平均／95%／最大）');
+    for (const g of r.variants) {
+      lines.push(`- ${g.label}`);
+      for (const v of g.list) {
+        const m = v.method;
+        const rate = v.starts ? Math.round((v.done / v.starts) * 100) : 0;
+        lines.push(`  ${v.key} ${v.label}：こま ${fr(m.frames)}・作る作業をしたこま ${m.rebuilt}（作る作業 ${fr(m.rebuild)}／そのこま全体 ${fr(m.rebuildFrame)}）`
+          + `・範囲を選ぶ 1 こまの最大 ${v.selectMax}・始めた ${v.starts}・出来上がった ${v.done}（${rate}%）・取りやめた ${v.cancels}・写す形で作れた ${v.copyDone}・選んで作れなかった ${v.splitFail}`
+          + `・取りやめで無駄になった作業 ${v.wastedMs}・ひと続きの表の最大 ${v.runsMax}`
+          + `・出来上がった写しを使ったこま ${v.used}（違う画素 ${v.usedDiff}・${v.usedCompared}）・作りかけや古い写しを使ったこま ${v.stale}・今と違う画素 ${m.diff}（${m.compared}）`
+          + `・止めたあと ${v.stop.pending || v.stop.frames ? `${v.stop.done ? '出来上がった' : '出来上がらなかった'}（${v.stop.frames} こま・${v.stop.ms} ms・違う画素 ${v.stop.diff}）` : '作りかけなし'}`);
+      }
+    }
+  }
+  if (r.magnifierSplit) lines.push(`拡大鏡（範囲も分ける）：今と違う画素 ${r.magnifierSplit.diff}（比べたこま ${r.magnifierSplit.compared}・写しが出来上がった所 ${r.magnifierSplit.finished}／4）`);
   const ss = r.sliceStale;
   if (ss) {
     lines.push(ss.ran

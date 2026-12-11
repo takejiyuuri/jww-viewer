@@ -886,6 +886,46 @@ export class SnapIndex {
     return marks;
   }
 
+  /**
+   * markRect を何回かに分けて進める形（D-138 3 の試作。描画の試作だけで使う）。cur は前回の続きの位置で、初めは null。
+   * 升の項目を maxItems 件ほど進めたら止め、続きの位置を返す（全部済んだら null）。付ける印は markRect とまったく同じ
+   * （印は「または」で付けるので、分けても結果は変わらない）
+   */
+  markRectStep(x0: number, y0: number, x1: number, y1: number, bits: Uint32Array,
+    cur: { L: number; gy: number; q: number } | null, maxItems: number): { L: number; gy: number; q: number } | null {
+    const cl = (v: number, m: number): number => (v < 0 ? 0 : v >= m ? m - 1 : v);
+    const lines = this.scene.curveLines;
+    const lv = [{ cell: this.cell, gw: this.gw, gh: this.gh, offsets: this.offsets, items: this.items }, ...this.upper];
+    let L = cur ? cur.L : 0, gy = cur ? cur.gy : -1, q = cur ? cur.q : -1, done = 0;
+    for (; L < lv.length; L++, gy = -1, q = -1) {
+      const u = lv[L], c = u.cell;
+      const ax = cl(Math.floor((x0 - this.minX) / c), u.gw), bx = cl(Math.floor((x1 - this.minX) / c), u.gw);
+      const ay = cl(Math.floor((y0 - this.minY) / c), u.gh), by = cl(Math.floor((y1 - this.minY) / c), u.gh);
+      if (gy < 0) gy = ay;
+      for (; gy <= by; gy++, q = -1) {
+        const row = gy * u.gw, e = u.offsets[row + bx + 1];
+        if (q < 0) q = u.offsets[row + ax];
+        for (; q < e; q++) {
+          if (done >= maxItems) return { L, gy, q };
+          const v = u.items[q];
+          if (v >= 0) {
+            const i = v & ITEM_MASK;
+            bits[i >>> 5] |= 1 << (i & 31);
+          } else {
+            const k = ~v & ITEM_MASK, lo = lines![k * 2], hi = lo + lines![k * 2 + 1];
+            let i = lo;
+            while (i < hi && (i & 31)) { bits[i >>> 5] |= 1 << (i & 31); i++; }
+            while (i + 32 <= hi) { bits[i >>> 5] = 0xffffffff; i += 32; }
+            while (i < hi) { bits[i >>> 5] |= 1 << (i & 31); i++; }
+            done += (hi - lo) >> 5;
+          }
+          done++;
+        }
+      }
+    }
+    return null;
+  }
+
   /** 段の数（今の作りなら 1） */
   get levels(): number {
     return this.upper.length + 1;

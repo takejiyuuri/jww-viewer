@@ -13,6 +13,9 @@ import { JOIN_MAX_TURN, NOT_JOINED, joinAt, joinTangentsRange, type Renderer, ty
 /** 詰めた写しが使う索引（第3段階の何段かの升目の索引の markRect） */
 export interface MarkIndex {
   markRect(x0: number, y0: number, x1: number, y1: number, bits: Uint32Array): number;
+  /** markRect を分けて進める形（D-138 3 の試作。無ければ範囲を選ぶ所は分けない） */
+  markRectStep?(x0: number, y0: number, x1: number, y1: number, bits: Uint32Array,
+    cur: { L: number; gy: number; q: number } | null, maxItems: number): { L: number; gy: number; q: number } | null;
 }
 
 export class CompactDraw {
@@ -311,7 +314,20 @@ export class CompactDraw {
   private job: {
     rect: [number, number, number, number]; zoom: number; w: number; at: number; used: number; prevI: number; prevJoin: number; total: number;
     arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array };
+    /**
+     * 範囲を選ぶ所も分けるとき（D-138 3）の段階：印を付ける（mark）→ ひと続きに直す（runs。gap 64、多すぎれば 16 でもう一度）→
+     * 詰める（direct）。startSliced で始めたときは初めから direct
+     */
+    phase: 'mark' | 'runs' | 'direct';
+    cur: { L: number; gy: number; q: number } | null;
+    src: WebGLBuffer[] | null; ratio: number; gap: number;
+    runs: number[]; rTotal: number; rs: number; re: number;
   } | null = null;
+  /** 範囲を選ぶ所も分けたときに、選び終えて GPU の中で写す形で作り切った回数・作れずにやめた回数（D-138 3） */
+  splitCount = { copyDone: 0, fail: 0 };
+  /** 直近の分けて作る 1 回で、範囲を選ぶ所（印・ひと続き）に使った時間の合計と、こまの数（D-138 3） */
+  jobSelectMs = 0;
+  jobSelectFrames = 0;
   /** 直近に分けて作った写しの、作り始めから出来上がりまでのこま数と、作るのに使った時間の合計（ms） */
   jobFrames = 0;
   jobMs = 0;
@@ -324,6 +340,12 @@ export class CompactDraw {
   serial = 0;
   /** 直近の startSliced の内訳（ms）：範囲を選ぶ（印を付ける・GPU の中で写す形を試す）・置き場を用意する（配列の確保） */
   lastStart = { select: 0, alloc: 0 };
+  /** 作りかけが持つ、ひと続きの表の長さ（範囲を選ぶ所も分けたときだけ。保持データ量を見るため） */
+  get pendingRuns(): number {
+    return this.job ? this.job.runs.length : 0;
+  }
+  /** 直近の stepSliced で、範囲を選ぶ所に使った時間（ms。選ぶ段階でなければ 0） */
+  lastSelectStep = 0;
   /** 作りかけがあるか */
   get pending(): boolean {
     return this.job !== null;
@@ -374,12 +396,118 @@ export class CompactDraw {
     // 作りかけの間は写しを使わない（範囲を消す。置き場の中身は作り直しで上書きされる）
     this.reset();
     this.lastStart.alloc = performance.now() - ta;
-    this.job = { rect: [x0, y0, x1, y1], zoom, w: 0, at: 0, used: 0, prevI: -2, prevJoin: NOT_JOINED, total, arr };
+    this.job = {
+      rect: [x0, y0, x1, y1], zoom, w: 0, at: 0, used: 0, prevI: -2, prevJoin: NOT_JOINED, total, arr,
+      phase: 'direct', cur: null, src: null, ratio, gap: 64, runs: [], rTotal: 0, rs: -1, re: -1,
+    };
+    this.jobSelectMs = 0; this.jobSelectFrames = 0;
     this.sliceCount.starts++;
     this.lastHow = '直接';
     this.jobFrames = 0;
     this.jobMs = performance.now() - t;
     return 'started';
+  }
+
+  /**
+   * 範囲を選ぶ所も分けて作り始める（D-138 3 の独立試作）。このこまでは印を消して作りかけを置くだけで、
+   * 印を付ける・ひと続きに直す・（写す形なら）写す・（直接詰める形なら）詰める、をこのあとのこまで stepSliced が少しずつ進める。
+   * 選ぶ結果・作る写しの中身と順番は startSliced とまったく同じ。索引が分けて印を付けられなければ startSliced と同じ形で始める
+   */
+  startSplit(x0: number, y0: number, x1: number, y1: number, zoom: number, src: WebGLBuffer[],
+    arr: { pos: Float32Array; color: Uint16Array; layer: Uint8Array; style: Uint8Array; dist: Float32Array } | null,
+    ratio = CompactDraw.SWITCH_RATIO): 'done' | 'started' | 'fail' {
+    if (!this.index.markRectStep) return this.startSliced(x0, y0, x1, y1, zoom, src, arr, ratio);
+    const t = performance.now();
+    this.cancelJob();
+    this.lastStart = { select: 0, alloc: 0 };
+    this.reset();
+    this.bits.fill(0);
+    this.job = {
+      rect: [x0, y0, x1, y1], zoom, w: 0, at: 0, used: 0, prevI: -2, prevJoin: NOT_JOINED, total: 0,
+      arr: arr ?? { pos: new Float32Array(0), color: new Uint16Array(0), layer: new Uint8Array(0), style: new Uint8Array(0), dist: new Float32Array(0) },
+      phase: 'mark', cur: null, src, ratio: arr ? ratio : -1, gap: 64, runs: [], rTotal: 0, rs: -1, re: -1,
+    };
+    this.sliceCount.starts++;
+    this.lastHow = '';
+    this.jobFrames = 0;
+    this.lastStart.select = performance.now() - t;
+    this.jobMs = this.lastStart.select;
+    this.jobSelectMs = this.lastStart.select; this.jobSelectFrames = 0;
+    return 'started';
+  }
+
+  /** 範囲を選ぶ所を budget まで進める。選び終えて写す形で作り切ったら 'done'、作れなければ 'fail'、続くなら 'more'、詰める段階へ進んだら 'direct' */
+  private stepSelect(t: number, budget: number, maxWords: number): 'done' | 'fail' | 'more' | 'direct' {
+    const j = this.job!, bits = this.bits, n = this.n;
+    let words = 0;
+    if (j.phase === 'mark') {
+      // 升の項目を 2,048 件ずつ進め、そのたびに時間を見る
+      do {
+        j.cur = this.index.markRectStep!(j.rect[0], j.rect[1], j.rect[2], j.rect[3], bits, j.cur, 2048);
+        if (j.cur === null) { j.phase = 'runs'; break; }
+      } while (++words < maxWords && performance.now() - t < budget);
+      if (j.phase === 'mark') return 'more';
+    }
+    // ひと続きに直す（runsOf と同じ。gap 本以下のすき間はつなぐ）。印の 1,024 語ごとに時間を見る
+    const runs = j.runs, gap = j.gap;
+    let total = j.rTotal, s = j.rs, e = j.re, w = j.w;
+    const close = (a: number, b: number): void => {
+      if (runs.length && a - runs[runs.length - 1] <= gap) { total += b - runs[runs.length - 1]; runs[runs.length - 1] = b; }
+      else { runs.push(a, b); total += b - a; }
+    };
+    for (; w < bits.length; w++) {
+      let v = bits[w];
+      if (v === 0) { if (s >= 0) { close(s, e); s = -1; } }
+      else if (v === 0xffffffff) { if (s < 0) s = w * 32; e = Math.min(n, w * 32 + 32); }
+      else {
+        for (let k = 0; k < 32; k++) {
+          const on = (v & 1) === 1; v >>>= 1;
+          const i = w * 32 + k;
+          if (on) { if (s < 0) s = i; e = i + 1; } else if (s >= 0) { close(s, e); s = -1; }
+        }
+      }
+      if ((w & 1023) === 1023 && (++words >= maxWords || performance.now() - t >= budget)) { w++; j.w = w; j.rTotal = total; j.rs = s; j.re = e; return 'more'; }
+    }
+    if (s >= 0) close(s, Math.min(n, e));
+    // ここからは prepareCopy・startSliced と同じ決め方
+    if (total > this.cap && gap === 64) {
+      j.gap = 16; j.runs = []; j.rTotal = 0; j.rs = -1; j.re = -1; j.w = 0;
+      return 'more';
+    }
+    this.runCount = runs.length / 2;
+    const ratio = j.ratio < 0 ? CompactDraw.SWITCH_RATIO : j.ratio;
+    this.tooManyRuns = this.runCount > CompactDraw.SWITCH_RUNS || this.runCount > ratio * total;
+    j.w = 0;
+    if (total <= this.cap && !this.tooManyRuns) {
+      // GPU の中で写す（prepareCopy と同じ写し方。速いのでこのこまで作り切る）
+      const gl = this.gl, src = j.src!;
+      this.ensure(total);
+      const sizes = [16, 2, 1, 4, 1, 4];
+      for (let k = 0; k < 6; k++) {
+        gl.bindBuffer(gl.COPY_READ_BUFFER, src[k]);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.bufs[k]);
+        const sz = sizes[k];
+        let at = 0;
+        for (let r = 0; r < runs.length; r += 2) {
+          const len = runs[r + 1] - runs[r];
+          gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, runs[r] * sz, at * sz, len * sz);
+          at += len;
+        }
+      }
+      gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, null);
+      this.count = total; this.rect = j.rect; this.zoom = j.zoom;
+      this.lastHow = '写す';
+      return 'done';
+    }
+    if (!this.tooManyRuns || j.ratio < 0) return 'fail';
+    let cnt = 0;
+    for (let q = 0; q < bits.length; q++) { let v = bits[q]; while (v) { v &= v - 1; cnt++; } }
+    if (cnt > this.cap) return 'fail';
+    this.ensure(cnt);
+    j.total = cnt; j.phase = 'direct'; j.runs = [];
+    this.lastHow = '直接';
+    return 'direct';
   }
 
   /**
@@ -390,6 +518,21 @@ export class CompactDraw {
     const j = this.job;
     if (!j) return false;
     const t = performance.now();
+    this.lastSelectStep = 0;
+    if (j.phase !== 'direct') {
+      const r = this.stepSelect(t, budget, maxWords);
+      const ms = performance.now() - t;
+      this.lastSelectStep = ms;
+      this.jobSelectMs += ms; this.jobSelectFrames++;
+      this.jobFrames++;
+      this.jobMs += ms;
+      if (r === 'more' || r === 'direct') return false;
+      this.job = null;
+      if (r === 'fail') { this.reset(); this.splitCount.fail++; this.lastMs = this.jobMs; return false; }
+      this.lastMs = this.jobMs;
+      this.splitCount.copyDone++; this.sliceCount.done++; this.serial++;
+      return true;
+    }
     const gl = this.gl, n = this.n, bits = this.bits;
     const STAGE = 1 << 15;
     if (!this.stage) {
