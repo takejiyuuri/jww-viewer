@@ -862,6 +862,8 @@ export async function runDrawCheck(input: DrawCheckInput, ctl: K2Control, progre
 }
 
 const fr = (f: Frames): string => `${f.avg}／${f.p95}／${f.max}`;
+/** 0 のときは省く欄（合否に関わらない回数だけに使う。違う画素・古い写しなどには使わない） */
+const nz = (label: string, v: number): string => (v ? `・${label} ${v}` : '');
 const howText = (h: Record<string, number>): string => Object.entries(h).map(([k, v]) => `${k}${v}`).join('・');
 
 export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string {
@@ -889,15 +891,17 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
   const ms = r.magnifierSliced;
   if (ms) lines.push(`拡大鏡（分けて作る）：今と違う画素 ${ms.diff}（比べたこま ${ms.compared}・写しが出来上がった所 ${ms.finished}／4）`);
   if (r.variants?.length) {
-    lines.push('分けて作る形の比べ（D-139：A＝今の分けて作る形・D＝範囲も分けて落ち着いてから作り始める形。操作ごとに先にする形を入れ替え。こま・作る作業は ms の 平均／95%／最大）');
+    lines.push('分けて作る形の比べ（D-139：A＝今の分けて作る形・D＝範囲も分けて落ち着いてから作り始める形。操作ごとに先にする形を入れ替え。こま・作る作業は ms の 平均／95%／最大。'
+      + '0 の欄（取りやめた・写す形で作れた・選んで作れなかった・取りやめで無駄になった作業）は省いた。違う画素・古い写し・止めたあとは 0 でも出す）');
     for (const g of r.variants) {
       lines.push(`- ${g.label}`);
       for (const v of g.list) {
         const m = v.method;
         const rate = v.starts ? Math.round((v.done / v.starts) * 100) : 0;
         lines.push(`  ${v.key} ${v.label}：こま ${fr(m.frames)}・作る作業をしたこま ${m.rebuilt}（作る作業 ${fr(m.rebuild)}／そのこま全体 ${fr(m.rebuildFrame)}）`
-          + `・範囲を選ぶ 1 こまの最大 ${v.selectMax}・始めた ${v.starts}・出来上がった ${v.done}（${rate}%）・取りやめた ${v.cancels}・写す形で作れた ${v.copyDone}・選んで作れなかった ${v.splitFail}`
-          + `・取りやめで無駄になった作業 ${v.wastedMs}・ひと続きの表の最大 ${v.runsMax}（約 ${Math.ceil((v.runsMax * 8) / 1024)} KB、数えた量）`
+          + `・範囲を選ぶ 1 こまの最大 ${v.selectMax}・始めた ${v.starts}・出来上がった ${v.done}（${rate}%）`
+          + nz('取りやめた', v.cancels) + nz('写す形で作れた', v.copyDone) + nz('選んで作れなかった', v.splitFail) + nz('取りやめで無駄になった作業', v.wastedMs)
+          + `・ひと続きの表の最大 ${v.runsMax}（約 ${Math.ceil((v.runsMax * 8) / 1024)} KB、数えた量）`
           + `・出来上がった写しを使ったこま ${v.used}（違う画素 ${v.usedDiff}・${v.usedCompared}）・作りかけや古い写しを使ったこま ${v.stale}・今と違う画素 ${m.diff}（${m.compared}）`
           + `・止めたあと ${v.stop.pending || v.stop.frames ? `${v.stop.done ? '出来上がった' : '出来上がらなかった'}（${v.stop.frames} こま・${v.stop.ms} ms・違う画素 ${v.stop.diff}）` : '作りかけなし'}`);
       }
@@ -930,4 +934,54 @@ export function drawReportText(r: DrawReport, lastEndedInCheck: boolean): string
     lines.push(`後片付け：${r.released ? '済み（検査用の描画面を閉じた）' : '要確認'}・GPU の部品 作った ${r.glMade}／消した ${r.glFreed}（残りは描画面を閉じて解放）・閉じていない検査の描画面 ${r.liveAfter}・全体 ${r.totalMs} ms`);
   }
   return lines.join('\n');
+}
+
+/**
+ * 描き方の比べの合計（確かめ用の欄の短い文と要点で使う）。
+ * diff＝今の描き方と違った画素の合計、stale＝古い絵・作りかけの写しを使ってしまった所（決まった手順の確かめで × の所も数える）、
+ * tidy＝後片付けの状態
+ */
+export function drawTotals(r: DrawReport): { diff: number; stale: number; tidy: string; tidyOk: boolean } {
+  const diff = r.gestures.reduce((a, g) => a + g.a3.diff + g.copy.diff + g.select.diff + (g.sliced ? g.sliced.diff + g.sliced.stop.diff : 0), 0) + r.magnifier.diff + (r.magnifierSliced?.diff ?? 0)
+    + (r.sliceStale?.ran ? r.sliceStale.finalDiff : 0) + (r.full ? r.full.diff + r.full.changes.reduce((a, c) => a + c.diff, 0) : 0)
+    + (r.variants ?? []).reduce((a, g) => a + g.list.reduce((b, v) => b + v.method.diff + v.usedDiff + v.stop.diff, 0), 0) + (r.magnifierSplit?.diff ?? 0);
+  const ss = r.sliceStale;
+  const sliceBad = r.gestures.reduce((a, g) => a + (g.sliced?.stale ?? 0), 0) + (r.variants ?? []).reduce((a, g) => a + g.list.reduce((b, v) => b + v.stale, 0), 0)
+    + (ss?.ran ? [ss.firstCovers, ss.oldRefused, ss.pendingRefused, ss.cancelRefused, ss.finalCovers].filter((x) => !x).length : 0);
+  const stale = (r.full ? r.full.changes.filter((c) => !c.refused).length + (r.full.releasedRefused ? 0 : 1) : 0) + sliceBad;
+  const tidyOk = r.released || r.glMade === 0;
+  const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
+  return { diff, stale, tidy, tidyOk };
+}
+
+/**
+ * 要点（D-142 3）：分けてコピーするときに先頭へ出す短い行。違う画素・古い絵・調べなかった所・後片付けは省かない。
+ * A／D は操作ごとの 95% と最大のうちいちばん大きいもの、無駄になった作業の合計、出来上がった割合
+ */
+export function drawPoints(r: DrawReport): string[] {
+  const t = drawTotals(r);
+  const head = r.error ? `調べられなかった（${r.error}）` : r.stopped ? `途中で止めた（${r.stopped}）` : '比べ終わった';
+  const lines = [`- 描き方：${head}・今の描き方と違う画素 ${t.diff}・古い絵や作りかけを使ってしまった所 ${t.stale}・${t.tidy}${t.tidyOk ? '' : `（閉じていない描画面 ${r.liveAfter}）`}`];
+  const keys = new Map<string, { p95: number; max: number; wasted: number; starts: number; done: number; label: string }>();
+  for (const g of r.variants ?? []) {
+    for (const v of g.list) {
+      const k = keys.get(v.key) ?? { p95: 0, max: 0, wasted: 0, starts: 0, done: 0, label: v.label };
+      k.p95 = Math.max(k.p95, v.method.frames.p95);
+      k.max = Math.max(k.max, v.method.frames.max);
+      k.wasted += v.wastedMs;
+      k.starts += v.starts;
+      k.done += v.done;
+      keys.set(v.key, k);
+    }
+  }
+  if (keys.size) {
+    lines.push(`  分けて作る形（操作ごとのこまの 95%／最大 のいちばん大きいもの ms・取りやめで無駄になった作業の合計 ms・出来上がった割合）：`
+      + [...keys.entries()].map(([key, k]) => `${key} ${k.p95}／${k.max}・無駄 ${Math.round(k.wasted * 10) / 10}・${k.starts ? Math.round((k.done / k.starts) * 100) : 0}%`).join(' ／ '));
+  }
+  const nv: string[] = [];
+  if (r.sliceStale && !r.sliceStale.ran) nv.push(`古い写しの確かめ（${r.sliceStale.note}）`);
+  if (!r.full && !r.error && !r.stopped) nv.push('全体表示の作り置き');
+  if (!r.error && !r.stopped && r.gestures.some((g) => !g.a3.compared || !g.select.compared)) nv.push('比べられなかった操作がある');
+  if (nv.length) lines.push(`  未検証：${nv.join('／')}`);
+  return lines;
 }
