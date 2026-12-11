@@ -965,7 +965,8 @@ export class App {
     let token: string | null = null;
     // 確かめ用の比べる検査が取りやめた読み込みなら、ここで手を引く（前の図面を手放していたら、ふだんの形で出し直す）
     const cancelledHere = (): boolean => {
-      if (this.active !== me || !this.cancelled.has(me)) return false;
+      // 取りやめるのは確かめ用の比べる検査だけ（ふだんの版ではここごと消える）
+      if (!CHECK_SCREEN || this.active !== me || !this.cancelled.has(me)) return false;
       this.active = null;
       el('loading').classList.add('hidden');
       stage('lc-cancel');
