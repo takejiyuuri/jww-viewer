@@ -17,9 +17,10 @@ import { kReportText, runKCheck } from './kcheck.ts';
 import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, kDrawReportText, runKDrawCheck } from './kcheck2.ts';
 import { runShaderCheck, shaderReportText } from './kshader.ts';
 import { a3ReportText, runA3Check } from './acheck.ts';
-import { drawReportText, runDrawCheck } from './dcheck.ts';
-import { parseCopy, runSnapCheck, snapReportText } from './scheck.ts';
-import { comparePrints, loadReportText, loadVerdict, takePrint, type LoadCheckReport, type LoadRun } from './lcheck.ts';
+import { drawPoints, drawReportText, drawTotals, runDrawCheck } from './dcheck.ts';
+import { parseCopy, runSnapCheck, snapPoints, snapReportText } from './scheck.ts';
+import { comparePrints, loadPoints, loadReportText, loadVerdict, takePrint, type LoadCheckReport, type LoadRun } from './lcheck.ts';
+import { splitForCopy } from './copyparts.ts';
 import { lastLaunchEndedInCheck, mb, setStageListener, stage, stageEntries, stageLogText } from './stagelog.ts';
 
 const el = <T extends HTMLElement>(id: string): T => {
@@ -33,6 +34,37 @@ let appVersion = 'web';
 if (isNative) {
   void import('@capacitor/app').then(({ App: CapApp }) => CapApp.getInfo()).then((i) => { appVersion = `${i.version} (${i.build})`; }).catch(() => {});
 }
+
+/**
+ * 分けてコピー（D-142 3）：9,000 字を超える結果は、押すたびに次の分（1/3 → 2/3 → 3/3 → 1/3 …）をコピーする。
+ * ボタンの名前に次にコピーする分を出す。結果が変わったら 1 つめから
+ */
+const copyState = new Map<string, { text: string; parts: string[]; next: number }>();
+function partsOf(id: string, text: string): { text: string; parts: string[]; next: number } {
+  let s = copyState.get(id);
+  if (!s || s.text !== text) {
+    s = { text, parts: splitForCopy(text, appVersion), next: 0 };
+    copyState.set(id, s);
+  }
+  return s;
+}
+function syncCopyLabel(id: string, text: string): void {
+  const b = document.getElementById(id);
+  if (!b) return;
+  const base = b.dataset.base ?? (b.dataset.base = b.textContent ?? '');
+  const s = text ? partsOf(id, text) : null;
+  b.textContent = s && s.parts.length > 1 ? `${base}（${s.next + 1}/${s.parts.length}）` : base;
+}
+/** 押したその場でコピーする（iOS は押した直後でないとコピーできない） */
+function copyPart(app: App, id: string, text: string, message: string): void {
+  const s = partsOf(id, text);
+  const k = s.next, n = s.parts.length;
+  app.copyText(s.parts[k], n > 1 ? `${message}（${k + 1}/${n}）${k + 1 < n ? `。もう一度押すと ${k + 2}/${n} をコピーします` : '。これで全部です'}` : message);
+  s.next = (k + 1) % n;
+  syncCopyLabel(id, text);
+}
+/** 要点（D-142 3）：結果のいちばん上に出す */
+const pointsBlock = (lines: string[]): string => ['■ 要点（合否に要る所。くわしくは下）', ...lines].join('\n');
 
 /**
  * 確かめ用の版だけ：図面情報のいちばん下に「確かめ用」の欄を出す。
@@ -73,7 +105,7 @@ export function addCheckTools(app: App): void {
     const n = stageEntries().length;
     const text = [`■ 処理の段階の記録（新しい起動 6 回分・全 ${n} 件のうち）`, checkHeader(), stageLogText(6)].join('\n');
     result.textContent = `記録 ${n} 件。新しい起動 6 回分をコピーしました`;
-    app.copyText(text, '強制終了の記録をコピーしました');
+    copyPart(app, 'btn-check-stage', text, '強制終了の記録をコピーしました');
   });
   box.querySelector('#btn-check-k')!.addEventListener('click', () => {
     // 押したその場で調べてコピーする（iOS は押した直後でないとコピーできない）。図面の表示とは別の場で計算する
@@ -81,7 +113,7 @@ export function addCheckTools(app: App): void {
     result.textContent = r.error
       ? `調べられませんでした：${r.error}`
       : `${r.ok ? 'すべて OK' : '要確認あり'}（${r.cases.map((c) => `${c.name} ${c.ok ? 'OK' : '要確認'}`).join('、')}）`;
-    app.copyText([kReportText(r), checkHeader()].join('\n'), 'GPU の精度検査の結果をコピーしました');
+    copyPart(app, 'btn-check-k', [kReportText(r), checkHeader()].join('\n'), 'GPU の精度検査の結果をコピーしました');
   });
   // 円の描き方の比べ：いま開いている図面で、普段とは別の描画面を作って比べ、終わったら閉じる。
   // 少しずつ区切って進めるので、そのあいだ「中止」を押せる。裏へ回る・別の図面を開くと止まる。コピーは別のボタンで（iOS は押した直後でないとコピーできない）
@@ -115,6 +147,12 @@ export function addCheckTools(app: App): void {
     if (start) start.disabled = running;
     if (stop) stop.hidden = !running;
     if (copy) copy.hidden = running || !app.k2Text;
+    syncCopyLabel('btn-check-all-copy', app.allText);
+    syncCopyLabel('btn-check-load-copy', app.lcText);
+    syncCopyLabel('btn-check-k2-copy', app.k2Text);
+    syncCopyLabel('btn-check-a3-copy', a3Text);
+    syncCopyLabel('btn-check-snap-copy', snapText);
+    syncCopyLabel('btn-check-draw-copy', drawText);
   };
   let a3Text = '';
   let snapText = '';
@@ -136,14 +174,14 @@ export function addCheckTools(app: App): void {
       const p = runLoadCheck(app, kind, (text) => k2Say(`開き直して比べています：${text}`));
       k2Buttons();
       void p.then((r) => {
-        app.lcText = [loadReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+        app.lcText = [pointsBlock(loadPoints(r)), loadReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
         k2Say(loadSummary(r));
       }).finally(() => k2Buttons());
     });
   };
   box.querySelector('#btn-check-load')!.addEventListener('click', () => loadStart('one'));
   box.querySelector('#btn-check-chain')!.addEventListener('click', () => loadStart('chain'));
-  box.querySelector('#btn-check-load-copy')!.addEventListener('click', () => app.copyText(app.lcText, '開き方の比べの結果をコピーしました'));
+  box.querySelector('#btn-check-load-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-load-copy', app.lcText, '開き方の比べの結果をコピーしました'));
   // まとめて比べる：吸着の索引の比べ → 描き方の比べ → ふだんの開き方で比べる を続けて行い、結果を 1 回でコピーできるようにする
   box.querySelector('#btn-check-all')!.addEventListener('click', () => {
     if (!app.scene) { k2Say('先に図面を開いてください'); return; }
@@ -157,7 +195,7 @@ export function addCheckTools(app: App): void {
       });
     });
   });
-  box.querySelector('#btn-check-all-copy')!.addEventListener('click', () => app.copyText(app.allText, 'まとめて比べた結果をコピーしました'));
+  box.querySelector('#btn-check-all-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-all-copy', app.allText, 'まとめて比べた結果をコピーしました'));
   const k2Start = (study: boolean): void => {
     const scene = app.scene;
     if (!scene) { k2Say('先に図面を開いてください'); return; }
@@ -203,11 +241,12 @@ export function addCheckTools(app: App): void {
     k2Say('シェーダを作る時間を測っています…');
     void runShaderCheck().then((r) => {
       shaderText = [shaderReportText(r), checkHeader()].join('\n');
+      syncCopyLabel('btn-check-shader-copy', shaderText);
       k2Say(r.error ? `調べられませんでした：${r.error}` : `測り終わりました（順番の表 初めて ${r.table.first} ms・もう一度 ${r.table.again} ms）。「シェーダの結果をコピー」を押してください`);
       copy.hidden = false;
     }).finally(() => { b.disabled = false; });
   });
-  box.querySelector('#btn-check-shader-copy')!.addEventListener('click', () => app.copyText(shaderText, 'シェーダの検査の結果をコピーしました'));
+  box.querySelector('#btn-check-shader-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-shader-copy', shaderText, 'シェーダの検査の結果をコピーしました'));
   box.querySelector('#btn-check-k2-stop')!.addEventListener('click', () => {
     app.allStopped = app.allRunning;
     app.k2Ctl?.stop('user');
@@ -246,7 +285,7 @@ export function addCheckTools(app: App): void {
       k2Buttons();
     });
   });
-  box.querySelector('#btn-check-a3-copy')!.addEventListener('click', () => app.copyText(a3Text, 'A3 の比べの結果をコピーしました'));
+  box.querySelector('#btn-check-a3-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-a3-copy', a3Text, 'A3 の比べの結果をコピーしました'));
   // 吸着の索引の比べ（第2段階・3-1・3-2）：検査の中だけで索引を 1 つずつ作って従来の索引と比べ、終わったら捨てる。
   // ふだんの吸着の索引と設定には触らない（切り替えは作る間だけ入れて戻し、どこにも書かない）
   box.querySelector('#btn-check-snap')!.addEventListener('click', () => {
@@ -262,7 +301,7 @@ export function addCheckTools(app: App): void {
       scene: base.scene, lazyScene: base.shown ?? undefined, fileBytes: app.info?.fileBytes ?? app.shownSize,
       readFile: async () => (sample ? fetchSample() : key ? loadRecent(key) : null),
     }, ctl, (text) => k2Say(`吸着の索引を比べています：${text}`)).then((r) => {
-      snapText = [...noteLine(base), snapReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+      snapText = [pointsBlock(snapPoints(r)), ...noteLine(base), snapReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
       const diff = r.indexes.reduce((a, x) => a + x.diff, 0);
       k2Say(r.error ? `調べられませんでした：${r.error}`
         : r.stopped ? `止めました：${r.stopped}（検査の索引は捨てました）`
@@ -272,7 +311,7 @@ export function addCheckTools(app: App): void {
       k2Buttons();
     });
   });
-  box.querySelector('#btn-check-snap-copy')!.addEventListener('click', () => app.copyText(snapText, '吸着の索引の比べの結果をコピーしました'));
+  box.querySelector('#btn-check-snap-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-snap-copy', snapText, '吸着の索引の比べの結果をコピーしました'));
   // 描き方の使い分け（A3・詰めた写し）と全体表示の作り置き：ふだんとは別の描画面で今の描き方と比べ、終わったら閉じる
   box.querySelector('#btn-check-draw')!.addEventListener('click', () => {
     const scene = app.scene;
@@ -295,16 +334,8 @@ export function addCheckTools(app: App): void {
       // D-139 2：今の分けて作る形（A）と D 方式も比べる
       variants: ['A', 'D'],
     }, ctl, (text) => k2Say(`描き方を比べています：${text}`)).then((r) => {
-      drawText = [...noteLine(base), drawReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
-      const diff = r.gestures.reduce((a, g) => a + g.a3.diff + g.copy.diff + g.select.diff + (g.sliced ? g.sliced.diff + g.sliced.stop.diff : 0), 0) + r.magnifier.diff + r.magnifierSliced.diff
-        + (r.sliceStale?.ran ? r.sliceStale.finalDiff : 0) + (r.full ? r.full.diff + r.full.changes.reduce((a, c) => a + c.diff, 0) : 0)
-        + (r.variants ?? []).reduce((a, g) => a + g.list.reduce((b, v) => b + v.method.diff + v.usedDiff + v.stop.diff, 0), 0) + (r.magnifierSplit?.diff ?? 0);
-      // 古い絵・作りかけの写しを使ってしまった所（分けて作る試作の決まった手順の確かめで × になった所も数える）
-      const ss = r.sliceStale;
-      const sliceBad = r.gestures.reduce((a, g) => a + (g.sliced?.stale ?? 0), 0) + (r.variants ?? []).reduce((a, g) => a + g.list.reduce((b, v) => b + v.stale, 0), 0)
-        + (ss?.ran ? [ss.firstCovers, ss.oldRefused, ss.pendingRefused, ss.cancelRefused, ss.finalCovers].filter((x) => !x).length : 0);
-      const reuse = (r.full ? r.full.changes.filter((c) => !c.refused).length + (r.full.releasedRefused ? 0 : 1) : 0) + sliceBad;
-      const tidy = r.released ? '後片付け 済み' : r.glMade === 0 ? '検査用のデータは作っていません' : '後片付け 要確認';
+      drawText = [pointsBlock(drawPoints(r)), ...noteLine(base), drawReportText(r, lastLaunchEndedInCheck()), checkHeader()].join('\n');
+      const { diff, stale: reuse, tidy } = drawTotals(r);
       k2Say(r.error ? `調べられませんでした：${r.error}（${tidy}）`
         : r.stopped ? `止めました：${r.stopped}（${tidy}）`
           : `比べ終わりました（今と違う画素 ${diff}・古い絵を使ってしまった所 ${reuse}・${tidy}）。「描き方の比べの結果をコピー」を押してください`);
@@ -314,8 +345,8 @@ export function addCheckTools(app: App): void {
       k2Buttons();
     });
   });
-  box.querySelector('#btn-check-draw-copy')!.addEventListener('click', () => app.copyText(drawText, '描き方の比べの結果をコピーしました'));
-  box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => app.copyText(app.k2Text, '円の描き方の比べの結果をコピーしました'));
+  box.querySelector('#btn-check-draw-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-draw-copy', drawText, '描き方の比べの結果をコピーしました'));
+  box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-k2-copy', app.k2Text, '円の描き方の比べの結果をコピーしました'));
 }
 
 /**
@@ -726,9 +757,21 @@ function loadSummary(r: LoadCheckReport): string {
 async function runAllChecks(app: App, say: (text: string) => void): Promise<void> {
   const t0 = performance.now();
   app.allStopped = false;
-  const parts: string[] = [];
+  // 結果は 要点 → 開き方 → 吸着 → 描き方 の順に出す（行う順は 吸着 → 描き方 → 開き方。D-142 3）
+  const part: { snap?: string; draw?: string; load?: string } = {};
+  const pts: { snap?: string[]; draw?: string[]; load?: string[] } = {};
   const finish = (note: string): void => {
-    app.allText = [`■ まとめて比べる（吸着の索引 → 描き方 → ふだんの開き方）${note}・全体 ${Math.round((performance.now() - t0) / 1000)} 秒`, ...parts, checkHeader()].join('\n\n');
+    const points = [
+      ...(pts.load ?? ['- 開き方：行っていない（前の比べで止まった。未検証）']),
+      ...(pts.snap ?? ['- 吸着：行っていない（未検証）']),
+      ...(pts.draw ?? ['- 描き方：行っていない（前の比べで止まった。未検証）']),
+    ];
+    app.allText = [
+      `■ まとめて比べる（行った順：吸着の索引 → 描き方 → ふだんの開き方。下の結果は 開き方 → 吸着 → 描き方 の順）${note}・全体 ${Math.round((performance.now() - t0) / 1000)} 秒`,
+      pointsBlock(points),
+      ...[part.load, part.snap, part.draw].filter((x): x is string => !!x),
+      checkHeader(),
+    ].join('\n\n');
   };
   // 1. 吸着の索引の比べ
   let scene = app.scene;
@@ -743,7 +786,8 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
       try {
         base = await baseScene(app, ctl, (text) => say(`まとめて比べています（1/3 吸着の索引）：${text}`));
       } catch (e) {
-        parts.push(`■ 吸着の索引の比べ：${baseFail(e, ctl)}`);
+        part.snap = `■ 吸着の索引の比べ：${baseFail(e, ctl)}`;
+        pts.snap = [`- 吸着：${baseFail(e, ctl)}（未検証）`];
         finish('（1/3 で止まりました）');
         say(`止めました：${baseFail(e, ctl)}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`);
         return;
@@ -752,7 +796,8 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
         scene: base.scene, lazyScene: base.shown ?? undefined, fileBytes: app.info?.fileBytes ?? app.shownSize,
         readFile: async () => (sample ? fetchSample() : key ? loadRecent(key) : null),
       }, ctl, (text) => say(`まとめて比べています（1/3 吸着の索引）：${text}`));
-      parts.push([...noteLine(base), snapReportText(r, lastLaunchEndedInCheck())].join('\n'));
+      part.snap = [...noteLine(base), snapReportText(r, lastLaunchEndedInCheck())].join('\n');
+      pts.snap = snapPoints(r);
       if (r.stopped || r.error) { finish('（1/3 で止まりました）'); say(`止めました：${r.stopped ?? r.error}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`); return; }
     } finally {
       app.k2Ctl = null;
@@ -769,7 +814,8 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
       try {
         base = await baseScene(app, ctl, (text) => say(`まとめて比べています（2/3 描き方）：${text}`));
       } catch (e) {
-        parts.push(`■ 描き方の比べ：${baseFail(e, ctl)}`);
+        part.draw = `■ 描き方の比べ：${baseFail(e, ctl)}`;
+        pts.draw = [`- 描き方：${baseFail(e, ctl)}（未検証）`];
         finish('（2/3 で止まりました）');
         say(`止めました：${baseFail(e, ctl)}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`);
         return;
@@ -785,7 +831,8 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
         fileBytes: app.info?.fileBytes ?? app.shownSize,
         variants: ['A', 'D'],
       }, ctl, (text) => say(`まとめて比べています（2/3 描き方）：${text}`));
-      parts.push([...noteLine(base), drawReportText(r, lastLaunchEndedInCheck())].join('\n'));
+      part.draw = [...noteLine(base), drawReportText(r, lastLaunchEndedInCheck())].join('\n');
+      pts.draw = drawPoints(r);
       if (r.stopped || r.error) { finish('（2/3 で止まりました）'); say(`止めました：${r.stopped ?? r.error}（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）`); return; }
     } finally {
       app.k2Ctl = null;
@@ -794,8 +841,9 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
   if (app.allStopped) { finish('（2/3 で止まりました）'); say('止めました（「まとめて比べた結果をコピー」でここまでの結果をコピーできます）'); return; }
   // 3. ふだんの開き方で比べる
   const lr = await runLoadCheck(app, 'one', (text) => say(`まとめて比べています（3/3 ふだんの開き方）：${text}`));
-  parts.push(loadReportText(lr, lastLaunchEndedInCheck()));
-  app.lcText = [parts[parts.length - 1], checkHeader()].join('\n');
+  part.load = loadReportText(lr, lastLaunchEndedInCheck());
+  pts.load = loadPoints(lr);
+  app.lcText = [pointsBlock(pts.load), part.load, checkHeader()].join('\n');
   finish(lr.stopped || lr.error ? '（3/3 で止まりました）' : '');
   const sum = loadSummary(lr).replace('「開き方の比べの結果をコピー」', '「まとめて比べた結果をコピー」');
   say(`まとめて比べ終わりました。${sum}`);

@@ -827,7 +827,10 @@ await setDev(null);
     !dc.vr.error && !dc.vr.stopped && dc.vr.gestures.length === 9 && dc.vr.variants?.length === 9
       && dc.vr.variants.every((g) => g.list.map((v) => v.key).join() === 'A,D' && g.list.every((v) => v.method.diff === 0 && v.method.compared > 0 && v.usedDiff === 0 && v.stale === 0 && v.stop.diff === 0 && (!v.stop.pending || v.stop.done) && v.starts >= v.done))
       && dc.vr.magnifierSplit?.diff === 0 && dc.vr.magnifierSplit.compared >= 4 && dc.vr.released && dc.vr.liveAfter === 0 && dc.vr.glMade === dc.vr.glFreed
-      && /D-139：A＝今の分けて作る形/.test(dc.vtext) && /取りやめで無駄になった作業/.test(dc.vtext) && /KB、数えた量/.test(dc.vtext) && /止めたあと/.test(dc.vtext) && !/ C 範囲も分ける＋広めに作る/.test(dc.vtext),
+      && /D-139：A＝今の分けて作る形/.test(dc.vtext) && /取りやめで無駄になった作業/.test(dc.vtext) && /KB、数えた量/.test(dc.vtext) && /止めたあと/.test(dc.vtext) && !/ C 範囲も分ける＋広めに作る/.test(dc.vtext)
+      // D-142 3：A／D の行は 0 の欄（取りやめた・写す形で作れた・選んで作れなかった・無駄になった作業）を省き、違う画素・古い写し・止めたあとは 0 でも出す
+      && dc.vtext.split('\n').filter((l) => /^  [AD] /.test(l)).every((l) => !/取りやめた 0|写す形で作れた 0|選んで作れなかった 0|無駄になった作業 0/.test(l) && /今と違う画素 \d+/.test(l) && /作りかけや古い写しを使ったこま \d+/.test(l) && /止めたあと/.test(l))
+      && /0 の欄（取りやめた・写す形で作れた・選んで作れなかった・取りやめで無駄になった作業）は省いた/.test(dc.vtext),
     { variants: dc.vr.variants?.map((g) => [g.label, g.list.map((v) => [v.key, v.method.diff, v.usedDiff, v.stale, v.stop])]), mag: dc.vr.magnifierSplit, err: dc.vr.error, stopped: dc.vr.stopped });
   check('D1 全体表示の作り置き：同じ表示なら今と同じ絵。位置・倍率・レイヤ・線色・画面の大きさ・背景・図面が変わったら古い絵を使わない、手放したあとも使わない',
     dc.ok.full && dc.ok.full.diff === 0 && dc.ok.full.blitError === 0 && dc.ok.full.changes.length === 7 && dc.ok.full.changes.every((c) => c.refused && c.diff === 0) && dc.ok.full.releasedRefused,
@@ -888,10 +891,22 @@ await setDev(null);
     await page.click(`#btn-check-${id}`);
     await page.waitForFunction((i) => !document.querySelector(`#btn-check-${i}`)?.disabled && /比べ終わりました|止めました|調べられません/.test(document.querySelector('#check-result')?.textContent ?? ''), id, { timeout: 900000 });
     const say = await page.evaluate(() => document.querySelector('#check-result')?.textContent ?? '');
-    const n0 = await page.evaluate(() => window.__copied.length);
-    await page.click(`#btn-check-${id}-copy`);
-    await page.waitForFunction((m) => window.__copied.length > m, n0, { timeout: 10000 }).catch(() => {});
-    const copied = await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
+    // 9,000 字を超えたら分けてコピーする（D-142 3）：全部の分を集めて、頭と終わりの行を除いてつなぐ
+    const got = [];
+    for (let k = 0, n = 1; k < n; k++) {
+      const n0 = await page.evaluate(() => window.__copied.length);
+      await page.click(`#btn-check-${id}-copy`);
+      await page.waitForFunction((m) => window.__copied.length > m, n0, { timeout: 10000 }).catch(() => {});
+      got.push(await page.evaluate(() => window.__copied[window.__copied.length - 1] ?? ''));
+      const m = /^【1\/(\d+)】/.exec(got[0]);
+      n = m ? Number(m[1]) : 1;
+    }
+    const copied = got.length === 1 ? got[0] : got.map((p, i) => p.split('\n').slice(1, i + 1 < got.length ? -1 : undefined).join('\n')).join('\n');
+    const pointsOk = id === 'snap' ? /^■ 要点（合否に要る所。くわしくは下）\n- 吸着：比べ終わった・従来の索引と違った答え 0・円の作り直しで違った値 /.test(copied) && /  後片付け：検査の索引と写しを捨てた・切り替えは元のまま/.test(copied)
+      : /^■ 要点（合否に要る所。くわしくは下）\n- 描き方：比べ終わった・今の描き方と違う画素 0・古い絵や作りかけを使ってしまった所 0・後片付け 済み/.test(copied) && /分けて作る形（操作ごとのこまの 95%／最大/.test(copied);
+    check(`${id === 'snap' ? 'S2b 吸着' : 'D2b 描き方'}の比べのコピー（D-142 3）：要点が先頭、9,000 字以内ずつ、分けたら各分に【k/n】と同じ結果番号`,
+      pointsOk && got.every((p) => p.length <= 9000) && (got.length === 1 || got.every((p, i) => p.startsWith(`【${i + 1}/${got.length}】`) && p.split('\n')[0].split('・結果番号 ')[1] === got[0].split('\n')[0].split('・結果番号 ')[1])),
+      { n: got.length, lens: got.map((p) => p.length), head: copied.slice(0, 400) });
     check(id === 'snap' ? 'S2 吸着の比べ：ボタンで比べ、違った答え 0、結果をコピーでき、図面の名前は入らない' : 'D2 描き方の比べ：ボタンで比べ、今と違う画素 0・古い絵を使ってしまった所 0・後片付け済み、結果をコピーでき、図面の名前は入らない',
       (id === 'snap' ? /比べ終わりました（従来の索引と違った答え 0・/.test(say) : /今と違う画素 0・古い絵を使ってしまった所 0・後片付け 済み/.test(say)) && copied.includes(head) && /版: /.test(copied) && !/ruishin|synth|\.jww/.test(copied),
       { say, head: copied.slice(0, 300) });

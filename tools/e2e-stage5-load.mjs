@@ -39,6 +39,20 @@ const copy = async (id) => {
   await page.waitForFunction((m) => window.__copied.length > m, n0, { timeout: 10000 }).catch(() => {});
   return page.evaluate(() => window.__copied[window.__copied.length - 1] ?? '');
 };
+/**
+ * 分けてコピー（D-142 3）：9,000 字を超える結果は押すたびに次の分。全部の分を集めて返す
+ * （parts＝コピーした分そのまま、body＝分の頭と終わりの行を除いてつないだ本文、label＝はじめに押す前のボタンの名前）
+ */
+const copyAll = async (id) => {
+  const label = await page.textContent(`#${id}`);
+  const parts = [await copy(id)];
+  const m = /^【1\/(\d+)】/.exec(parts[0]);
+  const n = m ? Number(m[1]) : 1;
+  for (let k = 1; k < n; k++) parts.push(await copy(id));
+  const labelAfter = await page.textContent(`#${id}`);
+  const body = n === 1 ? parts[0] : parts.map((p, i) => p.split('\n').slice(1, i + 1 < n ? -1 : undefined).join('\n')).join('\n');
+  return { parts, n, body, label, labelAfter };
+};
 /** 表示中の図面と索引・切り替えがふだんの形（既定 ON なら本命、VITE_STAGE5_BASE=off なら従来の形）か、端末に何か残っていないか */
 const nowState = () => page.evaluate((on) => {
   const a = window.__jww;
@@ -245,12 +259,26 @@ await page.evaluate(() => { window.__copied = []; navigator.clipboard.writeText 
     return b && !b.disabled && /まとめて比べ終わりました|止めました|調べられません/.test(t);
   }, null, { timeout: 1800000 });
   const s = await say();
-  const text = await copy('btn-check-all-copy');
+  const all = await copyAll('btn-check-all-copy');
+  const text = all.body;
   const st = await nowState();
-  check('L5 まとめて比べる：3 つを続けて行い、1 回のコピーに 3 つの結果（吸着の索引・描き方・ふだんの開き方）と版が入る。違い 0、従来の形に戻る',
+  const full = await page.evaluate(() => window.__jww.allText);
+  check('L5 まとめて比べる：3 つを続けて行い、コピーに 3 つの結果（吸着の索引・描き方・ふだんの開き方）と版が入る。違い 0、ふだんの形に戻る',
     /まとめて比べ終わりました。比べ終わりました（従来の形と同じ：必要な比べをすべて行い、違った所 0）/.test(s) && /■ まとめて比べる/.test(text) && /■ 吸着の索引の比べ/.test(text)
     && /■ 描き方の使い分けと全体表示の作り置き/.test(text) && /■ ふだんの開き方で比べる/.test(text) && /版: /.test(text) && !/b-synth|\.jww/.test(text)
     && st.sceneNow && st.indexNow && st.dev === null && !st.busy, { s, head: text.slice(0, 300) });
+  // D-142 3：要点を先頭に、開き方 → 吸着 → 描き方 の順。9,000 字を超えたら分け、各分に通し番号・同じ結果番号・版。つなぐと元の結果と同じ
+  const heads = all.parts.map((p) => /^【(\d+)\/(\d+)】.*・結果番号 ([0-9A-Z]+)・版 (.+)$/m.exec(p.split('\n')[0]));
+  const iPts = text.indexOf('■ 要点'), iLoad = text.indexOf('■ ふだんの開き方で比べる'), iSnap = text.indexOf('■ 吸着の索引の比べ'), iDraw = text.indexOf('■ 描き方の使い分けと全体表示の作り置き');
+  check('L5b まとめての結果：要点が先頭（判定・違い・後片付けを含む）、そのあと 開き方 → 吸着 → 描き方。9,000 字を超えたら分けてコピーし、各分に【k/n】・同じ結果番号・版が付き、つなぐと元の結果と同じ',
+    iPts > 0 && iPts < iLoad && iLoad < iSnap && iSnap < iDraw
+    && /- 開き方：判定：同じ/.test(text) && /- 吸着：比べ終わった・従来の索引と違った答え 0/.test(text) && /- 描き方：比べ終わった・今の描き方と違う画素 0・古い絵や作りかけを使ってしまった所 0・後片付け 済み/.test(text)
+    && /  後片付け：ふだんの形に戻ったことを確かめた/.test(text)
+    && (full.length <= 9000 ? all.n === 1 && all.parts[0] === full
+      : all.n >= 2 && all.parts.every((p) => p.length <= 9000) && heads.every((h, i) => h && Number(h[1]) === i + 1 && Number(h[2]) === all.n && h[3] === heads[0][3] && h[4] === heads[0][4])
+        && all.body === full && all.label.endsWith(`（1/${all.n}）`) && all.labelAfter === all.label),
+    { n: all.n, lens: all.parts.map((p) => p.length), fullLen: full.length, same: all.body === full, label: all.label, after: all.labelAfter, heads: all.parts.map((p) => p.split('\n')[0]),
+      order: [iPts, iLoad, iSnap, iDraw], points: text.slice(iPts, iPts + 900) });
   check('D3 描き方の比べに、切り替えの目安（0.5% は暫定）と、全体表示の作り置きの「同じ表示に戻ったとき」「全体表示のまま動かしたとき」が分けて入る',
     /ひと続きが写す本数の 0\.5% を超えたら直接詰める（暫定の目安。正式な決まりではない）/.test(text) && /切り替えの目安の比べ/.test(text)
     && /全体表示の作り置き（同じ表示に戻ったとき）/.test(text) && /全体表示の作り置き（全体表示のまま動かしたとき）：作り置きを使えた 0／8 こま/.test(text)

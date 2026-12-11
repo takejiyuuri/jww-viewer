@@ -477,3 +477,30 @@ export function loadReportText(r: LoadCheckReport, lastEndedInCheck: boolean): s
     + `・表示中の図面 ${a.sceneNow ? 'ふだんの形' : 'ふだんの形でない（要確認）'}・吸着の索引 ${a.indexNow ? 'ふだんの形' : 'ふだんの形でない（要確認）'}${a.reloaded ? '・後片付けでふだんの形に開き直した' : ''}・全体 ${r.totalMs} ms`);
   return lines.join('\n');
 }
+
+/**
+ * 要点（D-142 3）：分けてコピーするときに先頭へ出す短い行。判定・違い・未検証・後片付けは省かない。
+ * 速さは比べる図面の中央値（従来の形 → 本命）と、その比（本命÷従来）
+ */
+export function loadPoints(r: LoadCheckReport): string[] {
+  const vd = loadVerdict(r);
+  const lines = [`- 開き方：${vd.text}`];
+  const tg = r.runs.filter((x) => x.ok && x.target);
+  const m = (on: boolean, f: (x: LoadRun) => number): number => r1(med(tg.filter((x) => x.on === on).map(f)));
+  const ratio = (a: number, b: number): string => (a > 0 ? (b / a).toFixed(2) : '—');
+  if (tg.some((x) => x.on) && tg.some((x) => !x.on)) {
+    const t0 = m(false, (x) => x.totalMs), t1 = m(true, (x) => x.totalMs);
+    const onSnap = tg.filter((x) => x.on && x.print).flatMap((x) => x.print!.snapMs);
+    const offSnap = tg.filter((x) => !x.on && x.print).flatMap((x) => x.print!.snapMs);
+    lines.push(`  表示完了の中央値 従来の形 ${t0} → 本命 ${t1} ms（本命÷従来 ${ratio(t0, t1)}）・図面のデータ ${m(false, (x) => x.sceneMB)} → ${m(true, (x) => x.sceneMB)} MB`
+      + `・吸着の索引 ${m(false, (x) => x.indexMB)} → ${m(true, (x) => x.indexMB)} MB・吸着 1 回 95%／最大 ${r2(p95(offSnap))}／${r2(Math.max(0, ...offSnap))} → ${r2(p95(onSnap))}／${r2(Math.max(0, ...onSnap))} ms（数えた量）`);
+  } else {
+    lines.push('  速さの比べ：本命と従来の形の両方がそろわなかったので、比べられなかった（未検証）');
+  }
+  const bad = r.runs.filter((x) => !x.ok);
+  if (bad.length) lines.push(`  開けなかった回：${bad.map((x) => `${x.no} 回目（${x.error ?? ''}）`).join('・')}`);
+  if (vd.unverified.length) lines.push(`  未検証：${vd.unverified.join('／')}`);
+  const a = r.after;
+  lines.push(`  後片付け：${a.cleanupOk === true ? 'ふだんの形に戻ったことを確かめた' : a.cleanupOk === false ? 'ふだんの形に戻っていない（要確認）' : '確かめられなかった（要確認）'}${a.note ? `（${a.note}）` : ''}`);
+  return lines;
+}

@@ -352,7 +352,7 @@ const fr = (f: Frames): string => `${f.median}／${f.p95}／${f.max}`;
 const MB = (b: number): string => (b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`);
 
 export function snapReportText(r: SnapCheckReport, lastEndedInCheck: boolean): string {
-  const lines = [`■ 吸着の索引の比べ（今 ／ 3-1 ／ 第2段階 ／ 第2段階＋3-1 ／ 第2段階＋3-1＋3-2）・この起動で ${r.run} 回目`];
+  const lines = [`■ 吸着の索引の比べ（従来 ／ 3-1 ／ 第2段階 ／ 第2段階＋3-1 ／ 第2段階＋3-1＋3-2）・この起動で ${r.run} 回目`];
   if (r.stopped) lines.push(`途中で止めました：${r.stopped}`);
   if (r.error) lines.push(`調べられませんでした：${r.error}`);
   if (r.skippedLazy) lines.push(r.skippedLazy);
@@ -368,6 +368,30 @@ export function snapReportText(r: SnapCheckReport, lastEndedInCheck: boolean): s
     const g = r.regen;
     lines.push(`円の作り直し：円 ${g.curves}・点 ${g.points}・${g.repeats} 回ずつ作り直して、毎回同じでなかった値 ${g.unstable}・従来の形の線分と違った値 ${g.vsStored}・1 本ずつ読む道で違った値 ${g.viaPoint}（${g.ms} ms）`);
   }
-  lines.push(`後片付け：検査の索引と写しを捨てた・切り替えは${r.restored ? '元のまま（ふだんの吸着は従来の索引）' : '要確認'}・設定には何も書いていない・全体 ${r.totalMs} ms`);
+  lines.push(`後片付け：検査の索引と写しを捨てた・切り替えは${r.restored ? '元のまま（ふだんの吸着の索引には触っていない）' : '要確認'}・設定には何も書いていない・全体 ${r.totalMs} ms`);
   return lines.join('\n');
+}
+
+/**
+ * 要点（D-142 3）：分けてコピーするときに先頭へ出す短い行。違った答え・作り直しの違い・調べなかった所・後片付けは省かない。
+ * 速さは 従来の索引 → 本命（いちばん最後に作った索引）
+ */
+export function snapPoints(r: SnapCheckReport): string[] {
+  const diff = r.indexes.reduce((a, x) => a + x.diff, 0);
+  const g = r.regen;
+  const regenDiff = g ? g.unstable + g.vsStored + g.viaPoint : 0;
+  const head = r.error ? `調べられなかった（${r.error}）` : r.stopped ? `途中で止めた（${r.stopped}）` : '比べ終わった';
+  const lines = [`- 吸着：${head}・従来の索引と違った答え ${diff}・円の作り直しで違った値 ${g ? regenDiff : '調べず'}`];
+  const base = r.indexes[0];
+  const last = r.indexes.length > 1 ? r.indexes[r.indexes.length - 1] : null;
+  if (base && last) {
+    lines.push(`  ${base.label} → ${last.label}：作る ${base.buildMs} → ${last.buildMs} ms・持つ ${MB(base.bytes)} → ${MB(last.bytes)}・吸着 1 回 中央／95%／最大 ${fr(base.snap)} → ${fr(last.snap)} ms（数えた量）`);
+  }
+  const nv: string[] = [];
+  if (r.skippedLazy) nv.push(r.skippedLazy);
+  if (!g && !r.error && !r.stopped) nv.push('円の作り直しを調べなかった');
+  for (const x of r.indexes.slice(1)) if (!x.compared) nv.push(`${x.label} は比べられなかった`);
+  if (nv.length) lines.push(`  未検証：${nv.join('／')}`);
+  lines.push(`  後片付け：検査の索引と写しを捨てた・切り替えは${r.restored ? '元のまま' : '要確認'}`);
+  return lines;
 }

@@ -1,6 +1,7 @@
 // 確かめ用「ふだんの開き方で比べる」の判定（段階5-16 の審査 4）：画素を読めなかった・比べる項目が足りないときに、
 // 「違い 0」「同じ」と判定しないことを、作った指紋で確かめる（アプリを動かさない）
-import { comparePrints, loadVerdict, PRINT_VIEWS, type LoadCheckReport, type Print } from '../src/lcheck.ts';
+import { comparePrints, loadPoints, loadVerdict, PRINT_VIEWS, type LoadCheckReport, type Print } from '../src/lcheck.ts';
+import { splitForCopy } from '../src/copyparts.ts';
 
 const results: { name: string; ok: boolean; info?: unknown }[] = [];
 const check = (name: string, ok: boolean, info?: unknown): void => { results.push({ name, ok, ...(info === undefined ? {} : { info }) }); };
@@ -79,6 +80,34 @@ const three = (d: ReturnType<typeof comparePrints>): LoadCheckReport['diffs'] =>
   check('8 比べは同じでも後片付けが未確認・失敗なら「合格としない」、確かめたときだけ「同じ」',
     vNull.v === 'cleanup' && vFalse.v === 'cleanup' && /合格としない/.test(vNull.text) && /確かめられなかった/.test(vNull.text) && /終えられなかった/.test(vFalse.text)
     && !/判定：同じ/.test(vNull.text + vFalse.text) && vOk.v === 'same' && /後片付けも確かめた/.test(vOk.text), { vNull: vNull.text, vFalse: vFalse.text, vOk: vOk.text });
+}
+
+// 9. 要点（D-142 3）：未検証・後片付けの未確認を省かない。同じ結果なら判定・後片付けを出す
+{
+  const d = comparePrints(print(), print());
+  const base = report(three(d));
+  const ok = loadPoints(base).join('\n');
+  const nv = loadPoints(report([{ label: '組 1', d }])).join('\n');
+  const nc = loadPoints({ ...base, after: { ...base.after, cleanupOk: null } }).join('\n');
+  check('9 要点：判定・後片付けを出し、未検証の項目と後片付けの未確認は省かない',
+    /- 開き方：判定：同じ/.test(ok) && /後片付け：ふだんの形に戻ったことを確かめた/.test(ok) && /未検証：比べた組が 1／3/.test(nv) && /判定：未検証あり/.test(nv)
+    && /後片付け：確かめられなかった（要確認）/.test(nc) && /判定：合格としない/.test(nc), { ok, nv, nc });
+}
+// 10. 分けてコピー（D-142 3）：9,000 字以内ずつ、【k/n】・同じ結果番号・版。区切りは行の切れ目、つなぐと元と同じ。短ければ分けない
+{
+  const lines: string[] = ['■ まとめて比べる（テスト）'];
+  for (let i = 0; i < 400; i++) lines.push(`${i % 50 === 0 ? '■ 段落' : '- 行'} ${i}：${'あ'.repeat(40 + (i % 30))}`);
+  const text = lines.join('\n');
+  const parts = splitForCopy(text, '1.4.1 (99)');
+  const heads = parts.map((p) => /^【(\d+)\/(\d+)】まとめて比べる（テスト）・結果番号 ([0-9A-Z]+)・版 1\.4\.1 \(99\)$/.exec(p.split('\n')[0]));
+  const body = parts.map((p, i) => p.split('\n').slice(1, i + 1 < parts.length ? -1 : undefined).join('\n')).join('\n');
+  const tails = parts.slice(0, -1).every((p, i) => p.endsWith(`（続きは【${i + 2}/${parts.length}】）`));
+  const other = splitForCopy(`${text}x`, '1.4.1 (99)')[0].split('\n')[0];
+  const short = splitForCopy('■ 短い\n- 1 行', 'web');
+  check('10 分けてコピー：9,000 字以内ずつ・通し番号・同じ結果番号と版・続きの案内・つなぐと元と同じ・違う結果は違う番号・短ければそのまま',
+    text.length > 18000 && parts.length >= 3 && parts.every((p) => p.length <= 9000) && heads.every((h, i) => h && Number(h[1]) === i + 1 && Number(h[2]) === parts.length && h[3] === heads[0]![3])
+    && tails && body === text && other.split('・結果番号 ')[1] !== parts[0].split('\n')[0].split('・結果番号 ')[1] && short.length === 1 && short[0] === '■ 短い\n- 1 行',
+    { n: parts.length, lens: parts.map((p) => p.length), heads: parts.map((p) => p.split('\n')[0]), same: body === text });
 }
 
 const failed = results.filter((r) => !r.ok);
