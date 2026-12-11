@@ -1733,7 +1733,12 @@ export class App {
       this.fitCache.delete(key);
     } else {
       const tf = performance.now();
-      bounds = fitScene(scene, (color, layer) => this.colorVisible[color] === 1 && this.layerMask[layer] === 1);
+      // どの色もどのレイヤも見えているなら、解析の作業場で求めた範囲（すべて見えているとき）と同じなので、それを使う。
+      // 円・円弧の多い図面で、開くたびに同じ計算を 2 回しないため（D-142 2。答えは同じ）
+      const cv = this.colorVisible;
+      const all = cv.length === scene.colorGroup.length && cv.every((v) => v === 1) && this.layerMask.every((v) => v === 1);
+      bounds = all && scene.fitAll ? { ...scene.fitBounds }
+        : fitScene(scene, (color, layer) => this.colorVisible[color] === 1 && this.layerMask[layer] === 1);
       this.lastFitMs = performance.now() - tf;
       if (this.fitCache.size >= 4) this.fitCache.delete(this.fitCache.keys().next().value!);
     }

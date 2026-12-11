@@ -15,6 +15,8 @@ export interface Scene {
   bounds: Bounds;
   /** すべての図形を見せたときの「全体」の範囲（表示しているレイヤ・色だけで求め直すには fitScene を使う） */
   fitBounds: Bounds;
+  /** fitBounds を、どの図形も見えているとき（fitScene(scene, () => true)）の答えとして求めた印。無ければ求めていない（D-142 2） */
+  fitAll?: boolean;
   /** 用紙の枠（用紙の大きさが分からなければ null） */
   paper: Bounds | null;
   /** 線分 [x1,y1,x2,y2, ...] */
@@ -1429,6 +1431,7 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
   if (lostDims) scene.lostDims = lostDims;
   const tf = performance.now();
   scene.fitBounds = fitScene(scene, () => true);
+  scene.fitAll = true;
   finishTimes.fitMs = performance.now() - tf;
   return scene;
 }
