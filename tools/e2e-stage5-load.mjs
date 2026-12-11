@@ -62,9 +62,11 @@ const nowState = () => page.evaluate((on) => {
   const m = a.shownMode;
   return {
     title: document.getElementById('title').textContent,
-    sceneNow: !!sc && !!m && m.lazyCurves === on && (on ? sc.linePos.length / 4 < sc.segCount : sc.linePos.length / 4 === sc.lineColor.length),
+    // 本命の形：円の線分を持たない形で読んだ印（curveKeep）があり、持たない円があれば線分は少ない。円の無い図面は持たない円 0
+    sceneNow: !!sc && !!m && m.lazyCurves === on
+      && (on ? !!sc.curveKeep && (sc.curveKeep.lazy === 0 || sc.linePos.length / 4 < sc.segCount) : !sc.curveKeep && sc.linePos.length / 4 === sc.lineColor.length),
     indexNow: !!a.snapIndex && !!m && m.snapLevels === on && m.snapCurves === on
-      && (on ? !!a.snapIndex.levelMode && a.snapIndex.curveCount > 0 : !a.snapIndex.levelMode && !a.snapIndex.curveCount),
+      && (on ? !!a.snapIndex.levelMode && (a.snapIndex.curveCount > 0 || sc?.curveKeep?.lazy === 0) : !a.snapIndex.levelMode && !a.snapIndex.curveCount),
     dev: localStorage.getItem('jww-viewer:dev-stage5'),
     keys: Object.keys(localStorage).filter((k) => /stage5|override|lcheck/i.test(k)),
     busy: !!a.lcCtl || !!a.k2Ctl || a.allRunning,
