@@ -8,7 +8,7 @@ import type { App } from './main.ts';
 import type { Scene } from './render/geometry.ts';
 import { segsOf } from './render/segs.ts';
 import { BACKGROUND_RGB, buildPalette } from './render/theme.ts';
-import { CPU_OFF, CPU_ON, cpuMode, sameCpuMode, stage5, stage5DevRaw } from './stage5.ts';
+import { CPU_OFF, CPU_ON, cpuMode, modeCode, sameCpuMode, stage5, stage5DevRaw } from './stage5.ts';
 import { loadRecent } from './storage.ts';
 import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -63,6 +63,24 @@ function copyPart(app: App, id: string, text: string, message: string): void {
   s.next = (k + 1) % n;
   syncCopyLabel(id, text);
 }
+/**
+ * いまの形（D-143）：ふだんの形（既定）と、表示中の図面がどの形で開いたか。確かめ用の欄のいちばん上と、コピーの版の行に出す。
+ * 本命が既定 ON で実際に動いているかを、検査を押さなくても見られるように
+ */
+let modeApp: App | null = null;
+function modeText(app: App | null): string {
+  const usual = modeCode(cpuMode(stage5()));
+  const name = (c: number): string => (c === 1 ? '本命' : c === 0 ? '従来の形' : c === 2 ? '組み合わせを変えた形' : '分からない');
+  const head = `ふだんの形：${name(usual)}${usual === 1 ? '（既定 ON）' : ''}`;
+  const sc = app?.scene;
+  if (!app || !sc) return `${head}・表示中の図面：なし`;
+  const shown = modeCode(app.shownMode);
+  const lazy = sc.curveKeep?.lazy ?? 0;
+  const idx = app.snapIndex;
+  return `${head}・表示中の図面：${name(shown)}で開いた（線分を持たない円 ${lazy.toLocaleString()} 個・線分 ${segsOf(sc).count.toLocaleString()} 本のうち持っている ${(sc.linePos.length / 4).toLocaleString()} 本`
+    + `・吸着の索引 ${app.shownMode?.snapLevels ? '何段かの升目' : '従来の 1 段の升目'}${idx?.curveCount ? `・円を 1 件にした ${idx.curveCount.toLocaleString()} 個` : ''}）`;
+}
+
 /** 要点（D-142 3）：結果のいちばん上に出す */
 const pointsBlock = (lines: string[]): string => ['■ 要点（合否に要る所。くわしくは下）', ...lines].join('\n');
 
@@ -76,6 +94,7 @@ export function addCheckTools(app: App): void {
   box.className = 'group-list check-tools';
   box.innerHTML = [
     '<div class="sub">確かめ用（試験版だけ）</div>',
+    '<p class="sub check-mode" id="check-mode"></p>',
     '<div class="check-buttons">',
     '<button type="button" class="chip small" id="btn-check-k2-stop" hidden>比べるのを中止</button>',
     '<button type="button" class="chip small" id="btn-check-all">まとめて比べる（吸着・描き方・ふだんの開き方）</button>',
@@ -100,6 +119,8 @@ export function addCheckTools(app: App): void {
     '<p class="sub check-result" id="check-result"></p>',
   ].join('');
   el('info-body').append(box);
+  modeApp = app;
+  box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
   const result = box.querySelector<HTMLElement>('#check-result')!;
   box.querySelector('#btn-check-stage')!.addEventListener('click', () => {
     const n = stageEntries().length;
@@ -854,5 +875,5 @@ async function runAllChecks(app: App, say: (text: string) => void): Promise<void
 
 /** 確かめ用のコピーに添える、版と端末の情報（図面の名前は入れない） */
 function checkHeader(): string {
-  return `版: ${appVersion} ／ 端末: ${navigator.userAgent}`;
+  return `版: ${appVersion} ／ ${modeText(modeApp)} ／ 端末: ${navigator.userAgent}`;
 }

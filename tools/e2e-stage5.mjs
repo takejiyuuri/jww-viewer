@@ -657,6 +657,16 @@ await setDev(null);
   });
   check('K2 比べる検査の土台：表示中の図面がふだんの形（既定 ON なら円の線分を持たない形）で、検査には線分の数が同じ従来の形の写しを渡す',
     baseInfo.lazy === USUAL_ON && baseInfo.segs === baseInfo.shownSegs && !baseInfo.baseLazy, { baseInfo });
+  // D-143：本命が既定 ON で実際に動いているかを、確かめ用の欄のいちばん上の行と、ふだんの読み込みの記録（mode）で見られる
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').some((e) => e.s === 'mode'), null, { timeout: 10000 }).catch(() => {});
+  await page.click('#btn-info');
+  const modeLine = await page.textContent('#check-mode');
+  await page.click('#btn-info-close');
+  const modeLog = await page.evaluate(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').filter((e) => e.s === 'mode').pop() ?? null);
+  check('M1 確かめ用の欄に、ふだんの形と表示中の図面の形（持たない円・索引）が出て、ふだんの読み込みの記録に開いた形が残る',
+    (USUAL_ON ? /^ふだんの形：本命（既定 ON）・表示中の図面：本命で開いた（線分を持たない円 [1-9][\d,]* 個・.*何段かの升目・円を 1 件にした [1-9]/.test(modeLine ?? '')
+      : /^ふだんの形：従来の形・表示中の図面：従来の形で開いた（線分を持たない円 0 個・.*従来の 1 段の升目）/.test(modeLine ?? ''))
+    && !!modeLog && modeLog.a === (USUAL_ON ? 1 : 0) && (USUAL_ON ? modeLog.b > 0 : modeLog.b === 0), { modeLine, modeLog });
   const k2Before = await page.evaluate(() => ({ style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');
@@ -686,6 +696,7 @@ await setDev(null);
   check('K2 送る時間は、作る計算・GPU へ渡す・GPU の終わり待ちに分けて出る。続けて描く時間は平均・最大・続けて出したときを出す',
     /表の内訳：作る計算 [\d.]+ ms（曲線を集める [\d.]+・表を作る [\d.]+）・GPU へ渡す [\d.]+ ms・シェーダ [\d.]+ ms・GPU の終わり待ち -?[\d.]+ ms/.test(k2) && /平均 [\d.]+ ms（\d+コマ\/秒）・最大 [\d.]+ ms・続けて出すと [\d.]+ ms/.test(k2), { head: k2.slice(0, 900) });
   check('K2 結果に図面の名前は入らない', !/b-synth|\.jww/.test(k2));
+  check('M1 コピーの版の行に、ふだんの形と表示中の図面の形が入る', new RegExp(`版: .* ／ ふだんの形：${USUAL_ON ? '本命（既定 ON）' : '従来の形'}・表示中の図面：`).test(k2), { tail: k2.split('\n').pop() });
   check('K2 続けて 4 回調べても、閉じていない検査の描画面は残らず、回数が増える',
     runs.every((r, k) => new RegExp(`この起動で ${k + 1} 回目`).test(r.text) && /閉じていない検査の描画面 0/.test(r.text) && /後片付け：済み/.test(r.text)), { tails: runs.map((r) => r.text.split('\n').find((l) => /後片付け/.test(l))) });
   check('K2 続けて 4 回調べても、JS のメモリが増え続けない（1 回目のあとから 4 回目のあとまで +8MB 未満）', heaps[3] - heaps[0] < 8, { heap0, heaps });

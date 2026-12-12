@@ -2792,3 +2792,9 @@ body.ui-hidden .missing-full:not(.hidden) {
   margin: 8px 0 0;
   white-space: pre-wrap;
 }
+
+/* 確かめ用：いまの形（本命が既定 ON で動いているか） */
+.check-mode {
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+}

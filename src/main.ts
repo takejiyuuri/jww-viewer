@@ -15,7 +15,7 @@ import {
   commitPending, discardPending, isStored, stagePending,
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
 } from './storage.ts';
-import { cpuMode, stage5, type CpuMode, type Stage5 } from './stage5.ts';
+import { cpuMode, modeCode, stage5, type CpuMode, type Stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
 import { mb, stage, stageLaunch } from './stagelog.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -1083,6 +1083,8 @@ export class App {
       this.shownAt = Date.now();
       // 確かめ用の記録：開き終えたときに持っている図面のデータと吸着の索引の量（数えた量。端末の実測ではない）
       if (CHECK_SCREEN && this.scene) stage('held', mb(sceneBytes(this.scene)), mb(this.snapIndex?.bytes ?? 0));
+      // 確かめ用の記録：どの形で開いたか（D-143：本命が既定 ON で実際に動いているかを、ふだんの読み込みの記録から見られるように）
+      if (CHECK_SCREEN && this.scene) stage('mode', modeCode(this.shownMode), (this.scene.curveKeep?.lazy ?? 0) / 1000);
       unmark();
     }, 400));
   }

@@ -90,3 +90,9 @@ export function cpuMode(s: CpuMode): CpuMode {
 export function sameCpuMode(a: CpuMode | null, b: CpuMode | null): boolean {
   return !!a && !!b && a.lazyCurves === b.lazyCurves && a.snapLevels === b.snapLevels && a.snapCurves === b.snapCurves;
 }
+
+/** 開いた形の番号（確かめ用の記録）：1＝本命（3 つとも入り）、0＝従来の形（3 つとも切り）、2＝それ以外の組み合わせ、-1＝分からない */
+export function modeCode(m: CpuMode | null): number {
+  if (!m) return -1;
+  return sameCpuMode(m, CPU_ON) ? 1 : sameCpuMode(m, CPU_OFF) ? 0 : 2;
+}
