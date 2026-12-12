@@ -658,7 +658,11 @@ await setDev(null);
   check('K2 比べる検査の土台：表示中の図面がふだんの形（既定 ON なら円の線分を持たない形）で、検査には線分の数が同じ従来の形の写しを渡す',
     baseInfo.lazy === USUAL_ON && baseInfo.segs === baseInfo.shownSegs && !baseInfo.baseLazy, { baseInfo });
   // D-143：本命が既定 ON で実際に動いているかを、確かめ用の欄のいちばん上の行と、ふだんの読み込みの記録（mode）で見られる
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').some((e) => e.s === 'mode'), null, { timeout: 10000 }).catch(() => {});
+  // b-synth を開いたあとの記録（開き終わりの 400 ms あと）を待つ
+  await page.waitForFunction(() => {
+    const a = JSON.parse(localStorage.getItem('jww-viewer:stage-log') ?? '[]').map((e) => e.s);
+    return a.lastIndexOf('mode') > a.lastIndexOf('open');
+  }, null, { timeout: 10000 }).catch(() => {});
   await page.click('#btn-info');
   const modeLine = await page.textContent('#check-mode');
   await page.click('#btn-info-close');
@@ -666,7 +670,7 @@ await setDev(null);
   check('M1 確かめ用の欄に、ふだんの形と表示中の図面の形（持たない円・索引）が出て、ふだんの読み込みの記録に開いた形が残る',
     (USUAL_ON ? /^ふだんの形：本命（既定 ON）・表示中の図面：本命で開いた（線分を持たない円 [1-9][\d,]* 個・.*何段かの升目・円を 1 件にした [1-9]/.test(modeLine ?? '')
       : /^ふだんの形：従来の形・表示中の図面：従来の形で開いた（線分を持たない円 0 個・.*従来の 1 段の升目）/.test(modeLine ?? ''))
-    && !!modeLog && modeLog.a === (USUAL_ON ? 1 : 0) && (USUAL_ON ? modeLog.b > 0 : modeLog.b === 0), { modeLine, modeLog });
+    && !!modeLog && modeLog.a === (USUAL_ON ? 1 : 0) && modeLog.b === (USUAL_ON ? 825 : 0), { modeLine, modeLog });
   const k2Before = await page.evaluate(() => ({ style: window.__jww.scene.lineStyle.length, dist: window.__jww.scene.lineDist.length }));
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Performance.enable');

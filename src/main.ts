@@ -1084,7 +1084,7 @@ export class App {
       // 確かめ用の記録：開き終えたときに持っている図面のデータと吸着の索引の量（数えた量。端末の実測ではない）
       if (CHECK_SCREEN && this.scene) stage('held', mb(sceneBytes(this.scene)), mb(this.snapIndex?.bytes ?? 0));
       // 確かめ用の記録：どの形で開いたか（D-143：本命が既定 ON で実際に動いているかを、ふだんの読み込みの記録から見られるように）
-      if (CHECK_SCREEN && this.scene) stage('mode', modeCode(this.shownMode), (this.scene.curveKeep?.lazy ?? 0) / 1000);
+      if (CHECK_SCREEN && this.scene) stage('mode', modeCode(this.shownMode), this.scene.curveKeep?.lazy ?? 0);
       unmark();
     }, 400));
   }
