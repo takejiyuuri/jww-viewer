@@ -896,12 +896,15 @@ export class App {
    * 待ち時間は足さず、読み込み中が 1 こま描かれるのを待ってから（裏にいて描かれないときは nextPaint の上限まで）読み出しへ進む。
    * 返す番号が this.loadSeq と違えば、そのあいだに別の読み込みが始まったので、読み出したものは開かない
    */
-  private async beginEarlyLoading(name: string): Promise<number> {
+  private async beginEarlyLoading(name: string, closeList = false): Promise<number> {
     const seq = ++this.loadSeq;
     this.earlyReading = seq;
-    this.undoRemove = null;
-    this.clearZipChoices();
-    this.openSheet(null);
+    if (closeList) {
+      // 最近開いた図面から開くとき：一覧はここで閉じる（これまでは読み出したあとに閉じていた）
+      this.undoRemove = null;
+      this.clearZipChoices();
+      this.openSheet(null);
+    }
     this.showLoading(name);
     await nextPaint();
     return seq;
@@ -916,10 +919,17 @@ export class App {
    * 選んだ直後に出した読み込み中を、読み出せなかったときに片付ける。別の読み込みが始まっていれば何もしない
    * （新しい読み込みの「読み込み中」を古い処理が消さないように）。図面が無ければ最初の画面に戻す。片付けたら true
    */
-  private cancelEarlyLoading(seq: number): boolean {
+  private cancelEarlyLoading(seq: number, reopenList = false): boolean {
     if (this.loadSeq !== seq || this.active) return false;
     el('loading').classList.add('hidden');
-    if (!this.scene) this.showWelcome();
+    if (reopenList) {
+      // 最近開いた図面から開けなかったときは、これまでどおり一覧を出したままにする（選び直せるように）
+      this.renderRecent();
+      el('welcome').classList.add('hidden');
+      this.openSheet('files-panel');
+    } else if (!this.scene) {
+      this.showWelcome();
+    }
     return true;
   }
 
@@ -4592,19 +4602,19 @@ export class App {
     // 別の図面を読み出している途中なら受け付けない（続けて押しても二重に読み出さない）
     if (this.earlyReading) return;
     // 押したらすぐ読み込み中を出す（D-151）。一覧はここで閉じる
-    const seq = await this.beginEarlyLoading(entry.name);
+    const seq = await this.beginEarlyLoading(entry.name, true);
     let buffer: ArrayBuffer | null;
     try {
       buffer = await loadRecent(key);
     } catch {
       this.endEarlyReading(seq);
       // 読み出しが一時的に失敗しただけかもしれないので、一覧からは外さない
-      if (this.cancelEarlyLoading(seq)) this.hint('図面を読み出せませんでした。もう一度お試しください');
+      if (this.cancelEarlyLoading(seq, true)) this.hint('図面を読み出せませんでした。もう一度お試しください');
       return;
     }
     this.endEarlyReading(seq);
     if (!buffer) {
-      if (this.cancelEarlyLoading(seq)) this.hint('図面が見つからなかったので、一覧から外しました');
+      if (this.cancelEarlyLoading(seq, true)) this.hint('図面が見つからなかったので、一覧から外しました');
       await this.forgetRecent(key);
       return;
     }

@@ -161,9 +161,11 @@ const keyB = await keyOf(nameB);
     welcome: !document.getElementById('welcome').classList.contains('hidden'),
     loads: window.__loads.length,
     recent: window.__jww.recent.length,
+    listOpen: !document.getElementById('files-panel').classList.contains('hidden'),
   }));
   check('3 読み出し失敗：読み込み中が消えて表示中の図面のまま', s.title === nameB && !s.welcome && s.loads === 0, s);
-  check('3 読み出し失敗：知らせが出て一覧から外さない', s.hint.includes('読み出せませんでした') && s.recent === 2, s);
+  check('3 読み出し失敗：知らせが出て一覧から外さず、一覧を出したまま（選び直せる）', s.hint.includes('読み出せませんでした') && s.recent === 2 && s.listOpen, s);
+  await page.evaluate(() => document.getElementById('btn-files-close').click());
 }
 
 // 4. 古い処理が新しい読み込みの表示を消さない：A の読み出しを止めているあいだに B を開き始め、そのあと A の読み出しが届く
@@ -257,7 +259,9 @@ const keyB = await keyOf(nameB);
     title: document.getElementById('title')?.textContent,
     hint: document.getElementById('hint').textContent,
     loads: window.__loads.length,
+    listOpen: !document.getElementById('files-panel').classList.contains('hidden'),
   }));
+  check('7 中身が見つからない：一覧を出したまま', s.listOpen, s);
   check('7 中身が見つからない：知らせが出て一覧から外し、表示中の図面のまま', s.title === nameA && s.hint.includes('見つからなかった') && s.loads === 0, s);
 }
 
