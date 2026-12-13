@@ -51,7 +51,7 @@ const kindCount = (s: Scene, kinds: number[], pred: (i: number) => boolean): num
   check('ふつうの図面は欠けた数えを持たず、警告も出さない', scene.missing === undefined && warnings.length === 0, { missing: scene.missing, warnings });
 }
 
-// 2. 図形の数の上限（100 万個）にちょうど当たるが、当たったあとに出さなかった部品が無い → 欠けていない（誤った警告を出さない）
+// 2. 図形の数の上限（MAX_ENTITIES、1.5.0 から 150 万個）にちょうど当たるが、当たったあとに出さなかった部品が無い → 欠けていない（誤った警告を出さない）
 const perDef = 1000;
 const placements = MAX_ENTITIES / perDef + 1;
 const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ line: [0, i, 10, i] })) };
@@ -74,7 +74,7 @@ const lineDef = { no: 1, entities: Array.from({ length: perDef }, (_, i) => ({ l
     { missing: scene.missing, warnings });
 }
 
-// 4. 線分の上限（300 万本）：大きな円を並べる。円の線分は 1 つ 720 本
+// 4. 線分の上限（MAX_LINE_FLOATS / 4、1.5.0 から 500 万本）：大きな円を並べる。円の線分は 1 つ 720 本
 {
   const R = 5000;
   const per = arcSegments(R, Math.PI * 2);
@@ -236,7 +236,7 @@ const dxfBlock = (name: string, body: string[]): string[] =>
 }
 
 // ---------- 大きい検証図面（あれば。samples/large/ は公開リポジトリに入れない） ----------
-// ボルトの 50MB（線 1,020,056 本だけ）：何も欠けておらず、警告も出さない（図形 100 万個の上限による誤った警告が出ないこと）
+// ボルトの 50MB（線 1,020,056 本だけ）：何も欠けておらず、警告も出さない（図形の上限による誤った警告が出ないこと。1.4.1 までの上限 100 万個のころからの確かめ）
 {
   const zip = fileURLToPath(new URL('../samples/large/JWW_test_50MB.zip', import.meta.url));
   const jww = fileURLToPath(new URL('../samples/large/JWW_test_50MB.jww', import.meta.url));

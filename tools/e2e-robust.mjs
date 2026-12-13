@@ -301,7 +301,7 @@ for (const s of SCREENS) {
 
   // 寸法の列の途中で上限に当たった図面：累進の列を「一部欠け」として見分ける
   {
-    const per = 720, cap = 3_000_000, keep = 5;
+    const per = 720, cap = 5_000_000, keep = 5;
     const before = cap - keep * 3;
     const circles = Math.floor(before / per);
     const entities = [];

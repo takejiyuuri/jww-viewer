@@ -333,15 +333,15 @@ export function compose(p: Xform, q: Xform): Xform {
   };
 }
 
-/** 線分 300 万本 / 三角形 100 万枚を超えたら打ち切る（実データは数万〜20 万本） */
-export const MAX_LINE_FLOATS = 3_000_000 * 4;
+/** 線分 500 万本 / 三角形 100 万枚を超えたら打ち切る（1.5.0 で線分を 300 万本から上げた。D-153）*/
+export const MAX_LINE_FLOATS = 5_000_000 * 4;
 export const MAX_TRI_FLOATS = 1_000_000 * 6;
 /**
- * 図形 100 万個 / 文字 30 万個 / 部品の展開 20 万回を超えたら打ち切る（実データは図形が数万、展開は数百）。
+ * 図形 150 万個 / 文字 30 万個 / 部品の展開 20 万回を超えたら打ち切る（1.5.0 で図形を 100 万個から上げた。D-153）。
  * 同じ部品を何度も配置する入れ子は、数 KB のファイルでも展開すると指数的に増え、
  * 線の上限だけでは図形ごとの属性や文字が際限なく積まれて、時間とメモリを使い果たすため
  */
-export const MAX_ENTITIES = 1_000_000;
+export const MAX_ENTITIES = 1_500_000;
 export const MAX_TEXTS = 300_000;
 export const MAX_EXPANSIONS = 200_000;
 

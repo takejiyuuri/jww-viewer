@@ -612,7 +612,7 @@ await setDev(null);
   const kb = `${Math.round(bytesA.length / 1024)} KB`;
   check('I1 図面情報に、ファイル容量・部品の配置数・展開後の図形数・描画用線分数・未表示図形数が出る',
     kv['ファイル容量'] === kb && /^\d[\d,]* 個（部品の中の配置も含む）$/.test(kv['部品の配置数']) && /^\d[\d,]* 個$/.test(kv['展開後の図形数'])
-    && /^\d[\d,]* 本（上限 3,000,000 本）$/.test(kv['描画用線分数']) && kv['未表示図形数'] === 'なし', { kv, kb });
+    && /^\d[\d,]* 本（上限 5,000,000 本）$/.test(kv['描画用線分数']) && kv['未表示図形数'] === 'なし', { kv, kb });
   const counts = await page.evaluate(() => ({ ents: window.__jww.scene.entities.count, segs: window.__jww.scene.linePos.length / 4 }));
   check('I1 展開後の図形数・描画用線分数は、読み込んだデータの数と同じ',
     kv['展開後の図形数'] === `${counts.ents.toLocaleString()} 個` && kv['描画用線分数'].startsWith(`${counts.segs.toLocaleString()} 本`), { kv, counts });
