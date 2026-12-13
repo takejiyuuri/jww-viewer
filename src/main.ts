@@ -488,6 +488,11 @@ export class App {
   private undoRemove: { removed: RemovedRecent; index: number } | null = null;
   /** 図面を読み込み始めた回数。前回の図面を出し直す前に、ほかの図面が開かれていないかを見る */
   loadSeq = 0;
+  /**
+   * 選んだ直後に読み込み中を出して、ファイルを読み出している途中の番号（beginEarlyLoading の番号。無ければ 0）。
+   * 大きな図面を 2 つ同時に読み出してメモリを押し上げないよう、読み出し中は次の選択を受け付けない
+   */
+  private earlyReading = 0;
   /** 読み込み中の図面の決着を、待っている側（渡された図面の写しの片付け）へ知らせる */
   private loadSettle: () => void = () => {};
   /** 読み込み中の案内文（いまの段階）。受け取り中の知らせのあとで案内文を戻すのに使う */
@@ -883,6 +888,39 @@ export class App {
   private setLoadingText(text: string): void {
     this.loadingPhase = text;
     el('loading-text').textContent = text;
+  }
+
+  /**
+   * D-151：図面を選んだ直後（最近開いた図面を押した・ファイルの選択が決まった）に読み込み中を出す。
+   * これまではファイルを丸ごと読み出してから出していたので、大きな図面ではその間だけ画面が止まって見えた。
+   * 待ち時間は足さず、読み込み中が 1 こま描かれるのを待ってから（裏にいて描かれないときは nextPaint の上限まで）読み出しへ進む。
+   * 返す番号が this.loadSeq と違えば、そのあいだに別の読み込みが始まったので、読み出したものは開かない
+   */
+  private async beginEarlyLoading(name: string): Promise<number> {
+    const seq = ++this.loadSeq;
+    this.earlyReading = seq;
+    this.undoRemove = null;
+    this.clearZipChoices();
+    this.openSheet(null);
+    this.showLoading(name);
+    await nextPaint();
+    return seq;
+  }
+
+  /** 選んだ直後に出した読み込み中の、読み出しが済んだ（開くかどうかに関わらず） */
+  private endEarlyReading(seq: number): void {
+    if (this.earlyReading === seq) this.earlyReading = 0;
+  }
+
+  /**
+   * 選んだ直後に出した読み込み中を、読み出せなかったときに片付ける。別の読み込みが始まっていれば何もしない
+   * （新しい読み込みの「読み込み中」を古い処理が消さないように）。図面が無ければ最初の画面に戻す。片付けたら true
+   */
+  private cancelEarlyLoading(seq: number): boolean {
+    if (this.loadSeq !== seq || this.active) return false;
+    el('loading').classList.add('hidden');
+    if (!this.scene) this.showWelcome();
+    return true;
   }
 
   /**
@@ -1403,19 +1441,30 @@ export class App {
    * agreed は、選ぶ前に記録が消えることを確かめてあるか
    */
   private async openPicked(f: File, agreed = false): Promise<void> {
+    // 別の図面を読み出している途中なら受け付けない（大きな図面を 2 つ同時に読み出さない）
+    if (this.earlyReading) return;
+    // 選択が決まったらすぐ読み込み中を出す（D-151）
+    const seq = await this.beginEarlyLoading(f.name);
+    let buffer: ArrayBuffer;
     try {
       const head = new Uint8Array(await f.slice(0, DETECT_BYTES).arrayBuffer());
       // ZIP は中の図面を取り出してから確かめる（大きさだけ先に見る）
       const reason = isZipHead(head) && f.size <= MAX_FILE_BYTES ? null : rejectReason(f.size, head, f.name);
       if (reason) {
-        this.loadSeq++;
-        this.fail(reason);
+        this.endEarlyReading(seq);
+        if (this.loadSeq === seq && !this.active) this.fail(reason);
         return;
       }
-      await this.openBuffer(await f.arrayBuffer(), f.name, agreed);
+      buffer = await f.arrayBuffer();
     } catch {
-      this.fail('ファイルを読み取れませんでした');
+      this.endEarlyReading(seq);
+      if (this.loadSeq === seq && !this.active) this.fail('ファイルを読み取れませんでした');
+      return;
     }
+    this.endEarlyReading(seq);
+    // 読み出しているあいだに別の読み込み（渡された図面など）が始まっていたら、こちらは開かない
+    if (this.loadSeq !== seq) return;
+    await this.openBuffer(buffer, f.name, agreed);
   }
 
   /**
@@ -4540,22 +4589,27 @@ export class App {
   private async loadRecentNow(key: string): Promise<void> {
     const entry = this.recent.find((r) => r.key === key);
     if (!entry) return;
+    // 別の図面を読み出している途中なら受け付けない（続けて押しても二重に読み出さない）
+    if (this.earlyReading) return;
+    // 押したらすぐ読み込み中を出す（D-151）。一覧はここで閉じる
+    const seq = await this.beginEarlyLoading(entry.name);
     let buffer: ArrayBuffer | null;
     try {
       buffer = await loadRecent(key);
     } catch {
+      this.endEarlyReading(seq);
       // 読み出しが一時的に失敗しただけかもしれないので、一覧からは外さない
-      this.hint('図面を読み出せませんでした。もう一度お試しください');
+      if (this.cancelEarlyLoading(seq)) this.hint('図面を読み出せませんでした。もう一度お試しください');
       return;
     }
+    this.endEarlyReading(seq);
     if (!buffer) {
-      this.hint('図面が見つからなかったので、一覧から外しました');
+      if (this.cancelEarlyLoading(seq)) this.hint('図面が見つからなかったので、一覧から外しました');
       await this.forgetRecent(key);
       return;
     }
-    this.undoRemove = null;
-    this.clearZipChoices();
-    this.openSheet(null);
+    // 読み出しているあいだに別の読み込みが始まっていたら、こちらは開かない
+    if (this.loadSeq !== seq) return;
     void this.load(buffer, entry.name);
   }
 
