@@ -237,10 +237,10 @@ for (const s of SCREENS) {
       /一部の図形を表示していません/.test(ui.hint) && ui.line && ms < 60000, { ms, ...ui, bytes: bomb.buffer.length });
   }
 
-  // 線分の上限：大きな円・寸法・部品の図面。内訳は数えた数のとおり、全画面でも印が残り、累進のパネルにも注意を出す
+  // 線分の上限：大きな円（1 つ 720 本、7,000 個で約 504 万本＝上限 500 万本を超える）・寸法・部品の図面。内訳は数えた数のとおり、全画面でも印が残り、累進のパネルにも注意を出す
   {
     const entities = [];
-    for (let i = 0; i < 4200; i++) entities.push({ arc: [i * 100, 0, 5000, 0, Math.PI * 2, true] });
+    for (let i = 0; i < 7000; i++) entities.push({ arc: [i * 100, 0, 5000, 0, Math.PI * 2, true] });
     for (let i = 0; i < 10; i++) entities.push({ dim: [0, 100 + i * 10, 100, 100 + i * 10], value: '100' });
     for (let i = 0; i < 3; i++) entities.push({ ref: 2, at: [0, 500 + i * 10] });
     const file = { name: 'circles.jww', mimeType: 'application/octet-stream', buffer: Buffer.from(makeJww({ entities, defs: [{ no: 2, entities: [{ line: [0, 0, 5, 0] }] }] })) };
