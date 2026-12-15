@@ -713,6 +713,7 @@ export class Renderer {
   clearScene(): void {
     this.scene = null;
     this.compact = null;
+    this.overBudget = null;
     if (this.isLost) return;
     this.dropBuffers();
   }

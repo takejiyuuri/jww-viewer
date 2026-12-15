@@ -973,12 +973,13 @@ export class App {
   private cancelEarlyLoading(seq: number, reopenList = false): boolean {
     if (this.loadSeq !== seq || this.active) return false;
     el('loading').classList.add('hidden');
+    const dropped = this.dropLineless();
     if (reopenList) {
       // 最近開いた図面から開けなかったときは、これまでどおり一覧を出したままにする（選び直せるように）
       this.renderRecent();
       el('welcome').classList.add('hidden');
       this.openSheet('files-panel');
-    } else if (!this.scene) {
+    } else if (!this.scene && !dropped) {
       this.showWelcome();
     }
     return true;
@@ -1436,6 +1437,16 @@ export class App {
     return !!tag && this.noKReloadKey === tag;
   }
 
+  /**
+   * 段階 A-3（M）：K の予定なしで読み直す途中に利用者が別の図面を選び、その図面が開けなかったとき、線を描いていない図面
+   * （K が使えず予算を超えた）が残らないよう外す（触って吸着・計測できないように）。外したら true
+   */
+  private dropLineless(): boolean {
+    if (!this.scene || this.renderer.overBudget === null) return false;
+    this.dropShownForNoK('線のデータが大きく、この端末では円を GPU で描く方法が使えなかったため、表示できませんでした');
+    return true;
+  }
+
   /** K の予定なしで読み直せなかった。表示中の図面（線を描いていない）を外し、最初の画面に戻して知らせる */
   private dropShownForNoK(failed: string): void {
     const scene = this.scene, info = this.info;
@@ -1604,6 +1615,10 @@ export class App {
       return;
     }
     el('loading').classList.add('hidden');
+    if (this.dropLineless()) {
+      this.hint(text, 6000);
+      return;
+    }
     if (this.scene) {
       // 表示中の図面はそのまま使える
       this.hint(text, 6000);
