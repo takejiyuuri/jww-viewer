@@ -11,6 +11,8 @@
  * - snapCurves（段階5-6 第3段階 3-2）：snapLevels と lazyCurves の両方が入っているとき、持たない円・円弧を吸着の索引に 1 件で入れる
  * - kDraw（段階 A-2、D-159）：円・円弧を GPU で描く K（render/kdraw.ts）。lazyCurves が入っている図面で、原点から 1km 以内のときだけ使う。
  *   **既定 OFF**（D-159：既定 ON は別承認）。開発用の記録に {"kDraw":true}、または自動検査で VITE_KDRAW=on のときだけ入る
+ * - mDraw（段階 A-3、D-163）：M。kDraw・lazyCurves と一緒に入っているとき、線分の上限（500 万本）を K の量の予算に替えて読む
+ *   （render/budget.ts）。**既定 OFF**（D-163）。開発用の記録に {"mDraw":true}、または自動検査で VITE_MDRAW=on のときだけ入る
  *
  * lazyCurves・snapLevels・snapCurves の 3 つ（CPU 本命）は、D-142 で既定 ON にした（それまでは既定 OFF で確かめていた）。
  * 従来の形へ戻す手段：
@@ -28,6 +30,7 @@ export interface Stage5 {
   snapLevels: boolean;
   snapCurves: boolean;
   kDraw: boolean;
+  mDraw: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
@@ -42,6 +45,9 @@ const STAGE5_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> 
 /** K の既定（D-159 で既定 OFF）。自動検査を K で流すときだけ VITE_KDRAW=on にする */
 const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KDRAW === 'on';
 
+/** M の既定（D-163 で既定 OFF）。自動検査を M で流すときだけ VITE_MDRAW=on にする */
+const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW === 'on';
+
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
   release: true,
@@ -51,6 +57,7 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   snapLevels: STAGE5_BASE_ON,
   snapCurves: STAGE5_BASE_ON,
   kDraw: KDRAW_BASE_ON,
+  mDraw: MDRAW_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -75,7 +82,7 @@ function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {

@@ -3,6 +3,7 @@ import { stage } from '../stagelog.ts';
 import { stage5 } from '../stage5.ts';
 import { segsOf } from './segs.ts';
 import { KBuildError, KLines, kPrecheck, kProgram, type KFallback, type KProgram, type KStats } from './kdraw.ts';
+import { nowOverBudget } from './budget.ts';
 
 /**
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
@@ -463,8 +464,30 @@ export class Renderer {
   private kLines: KLines | null = null;
   /** K のシェーダ（初めて使うときに作る。描画面が作り直されたら作り直す） */
   private kProg: KProgram | null = null;
-  /** いまの図面の線の描き方：'k'＝K、'lines'＝今の描き方。K を使わなかった理由（切り替えが切ってあるときは 'off'） */
-  lineMethod: { method: 'k' | 'lines'; fallback?: KFallback; stats?: KStats } = { method: 'lines', fallback: 'off' };
+  /**
+   * いまの図面の線の描き方：'k'＝K、'lines'＝今の描き方、'none'＝線を描いていない（K が使えず、今の描き方では予算を超える図面。
+   * 段階 A-3）。K を使わなかった理由（切り替えが切ってあるときは 'off'）
+   */
+  lineMethod: { method: 'k' | 'lines' | 'none'; fallback?: KFallback; stats?: KStats } = { method: 'lines', fallback: 'off' };
+  /**
+   * 段階 A-3（M）：今の描き方では予算（線分 500 万本＝140,000,000 バイト）を超える図面で、K が使えなかった理由。
+   * そのときは今の描き方のデータを作らず（線を描かず）、onOverBudget で知らせる（画面の側が K の予定なしで読み直す）
+   */
+  overBudget: KFallback | null = null;
+  onOverBudget: ((reason: KFallback) => void) | null = null;
+  /** K を使える描画面か（確かめ用の描画面は使わない）。M の「K の予定」で読むかを決めるのに使う */
+  get kCapable(): boolean {
+    return !this.checkMode;
+  }
+
+  /** この端末のテクスチャの大きさの上限（K の表の行の数の上限。描画面が無ければ 0） */
+  get maxTexRows(): number {
+    if (this.isLost) return 0;
+    return (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number) || 0;
+  }
+
+  /** 確かめ用の比べで K を止めるよう言われたが、今の描き方では予算を超える図面なので止めなかった（K のまま描いた） */
+  pauseRefused = false;
   /**
    * true のあいだは K を使わない（確かめ用の「ふだんの開き方で比べる」が、本命と従来の形を同じ描き方で比べるため）。
    * 終わったら false に戻し、表示中の図面を setScene し直す（checkui.ts）
@@ -722,9 +745,20 @@ export class Renderer {
     // K（段階 A-2、既定 OFF）：使えれば線分は K の表で描き、今の線分のバッファは作らない。
     // 使えない・作るのに失敗したら今の描き方（下）。今の描き方の量は今までの上限の中なので、予算を超えない
     const k = this.tryK(scene, style, dist);
+    this.overBudget = null;
     if (k) {
       this.kLines = k;
       this.lineCount = 0;
+    } else if (nowOverBudget(this.lineCount)) {
+      // 段階 A-3（M）：K が使えず、今の描き方では予算を超える。今の描き方のデータは作らない（線は描かない）。
+      // 画面の側が K の予定なしで読み直す（そのあいだは線の無い絵になる）。確かめ用の描画面は、検査の側で扱う
+      const reason = this.lineMethod.fallback ?? 'error';
+      this.lineMethod = { method: 'none', fallback: reason };
+      this.overBudget = reason;
+      this.lineCount = 0;
+      stage('m-over', K_FALLBACK_CODE[reason]);
+      const cb = this.onOverBudget;
+      if (cb) queueMicrotask(() => cb(reason));
     } else if (lazy) {
       // 持たない円の線分は、窓口で小分けに作りながら送る（全部の線分を一度に並べない）
       this.lazyLineAttributes(cornerBuf, scene, style, dist);
@@ -796,7 +830,11 @@ export class Renderer {
       this.lineMethod = { method: 'lines', fallback: 'off' };
       return null;
     }
-    if (this.kPaused) {
+    this.pauseRefused = false;
+    if (this.kPaused && nowOverBudget(scene.segCount ?? scene.linePos.length / 4)) {
+      // 今の描き方では予算を超える図面は、比べる間も K のまま描く（今の描き方のデータを作らない）
+      this.pauseRefused = true;
+    } else if (this.kPaused) {
       this.lineMethod = { method: 'lines', fallback: 'paused' };
       return null;
     }

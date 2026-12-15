@@ -266,6 +266,7 @@ const MISSING_CAUSES: Record<MissingCause, string> = {
   texts: `文字の数が上限（${MAX_TEXTS.toLocaleString()} 個）に達しました`,
   expansions: `部品を展開した回数が上限（${MAX_EXPANSIONS.toLocaleString()} 回）に達しました`,
   depth: `部品の入れ子が ${MAX_DEPTH} 段を超えました`,
+  budget: '線のデータの量が、アプリで扱える予算（GPU の線データ 140MB・本体の線分 500 万本相当）に達しました',
 };
 
 /** 計測で、一部未表示の図面だと知らせる文 */
@@ -359,6 +360,8 @@ interface Released {
   /** 図形と線分の数（出し直したものが同じ中身かを確かめる） */
   entities: number;
   lineFloats: number;
+  /** K の予定なしで読んだ図面（段階 A-3。出し直すときも同じ読み方にする） */
+  noK: boolean;
 }
 
 /**
@@ -473,6 +476,18 @@ export class App {
   /** 確かめ用の記録：いまの図面を開き終えた時刻（0 ならまだ） */
   private shownAt = 0;
   shownSample = false;
+  /** 表示中の図面を K の予定なしで読んだ（段階 A-3：K が使えなかったので読み直した） */
+  private shownNoK = false;
+  /** K の予定なしで読み直している図面の鍵（同じ図面で繰り返さない）と、読み直したことを開き終えたときに知らせる印 */
+  private noKReloadKey: string | null = null;
+  private noKNote = false;
+  /**
+   * 開いた直後に K が使えなかったとき、開いたときの図面のバイト列（端末への保存に使っているもの）。読み直しは保存が済むのを待ってから
+   * これを使う（保存の途中に端末の写しを読み出すと、まだ無いことがあるため。写しを作らずに同じ配列を使う）
+   */
+  private noKBuffer: ArrayBuffer | null = null;
+  /** いまの読み込みの決着（端末への保存が済むか、失敗・中止した） */
+  private loadSettled: Promise<void> = Promise.resolve();
   /**
    * 次の図面を解析するあいだ手放している、前の図面の控え（G改）。図面のデータ以外（拡大位置・レイヤ・計測・累進など）は
    * App にそのまま残っている。開けなかったら、端末の写しから出し直してこれらを当て直す
@@ -729,6 +744,8 @@ export class App {
     this.overlay = new Overlay(el<HTMLCanvasElement>('overlay'));
     // 描画コンテキストが戻ったら描き直す
     this.renderer.onRestored = () => this.requestDraw(true);
+    // 段階 A-3（M）：K が使えず今の描き方では予算を超える図面になったら、K の予定なしで読み直す
+    this.renderer.onOverBudget = () => void this.reloadWithoutK();
     this.overlay.drawMagnifierText = (ctx, view, x, y, w, h) => this.textLayer.renderInset(ctx, view, x, y, w, h);
 
     this.bindUI();
@@ -937,7 +954,7 @@ export class App {
    * 図面を読み込む。返す Promise は、読み込みと端末への保存が済むか、失敗・中止したときに決着する
    * （渡された図面の写しを、保存が済むまで消さないために使う）
    */
-  load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode): Promise<void> {
+  load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode, noK = false): Promise<void> {
     this.loadSeq++;
     this.lastMe = null;
     // 前の図面の読み込みはここで打ち切るので、待っている側には終わったと知らせる
@@ -945,6 +962,7 @@ export class App {
     let settle = (): void => {};
     const settled = new Promise<void>((r) => { settle = r; });
     this.loadSettle = settle;
+    this.loadSettled = settled;
 
     // 中身を確かめてから複製や解析に進む（誤って選んだ大きな別形式のファイルで、メモリを使い果たさないように）
     const head = new Uint8Array(buffer, 0, Math.min(DETECT_BYTES, buffer.byteLength));
@@ -982,7 +1000,7 @@ export class App {
     const unmark = (): void => {
       if (this.openingId === id) markOpening(null);
     };
-    void this.loadSteps(me, buffer, name, format, key, size, persist, settle, unmark, check);
+    void this.loadSteps(me, buffer, name, format, key, size, persist, settle, unmark, check, noK);
     return settled;
   }
 
@@ -1008,7 +1026,7 @@ export class App {
   /** load の続き（解析の前の片付けと仮置き、解析、表示、保存）。ほかの読み込みに替わったら、そこで手を引く */
   private async loadSteps(
     me: object, buffer: ArrayBuffer, name: string, format: DetectedFormat | null, key: string, size: number,
-    persist: boolean, settle: () => void, unmark: () => void, check?: CheckMode,
+    persist: boolean, settle: () => void, unmark: () => void, check?: CheckMode, noK = false,
   ): Promise<void> {
     // 確かめ用の比べる検査が渡した形は、この 1 回の読み込み（解析と吸着の索引）だけに使う。ほかの読み込みは必ずふだんの形
     const s5: Stage5 = check ? { ...stage5(), ...check } : stage5();
@@ -1060,7 +1078,8 @@ export class App {
     }
     if (await pause('before-parse')) return;
     this.setLoadingText(LOADING_TEXT.parse);
-    const res = await this.parse(buffer, name, format, persist && !token, s5);
+    // M（段階 A-3）：確かめ用の比べる検査の読み込みと、K が使えなかった図面の読み直しは、K の予定なし（線分 500 万本まで）
+    const res = await this.parse(buffer, name, format, persist && !token, s5, noK || !!check);
     if (cancelledHere()) return;
     if (res === null || this.active !== me) return;
     if (!res.ok) {
@@ -1120,6 +1139,12 @@ export class App {
     this.shownKey = key;
     this.shownSize = size;
     this.shownSample = !persist && name === SAMPLE_NAME;
+    this.shownNoK = noK || !!check;
+    // K の予定で開けたら、読み直しの印は消す（同じ図面をまた開いて K が使えなかったときは、もう一度読み直せる）
+    if (!this.shownNoK) this.noKReloadKey = null;
+    // 段階 A-3（M）：開いた直後に K が使えなかった（今の描き方では予算を超えるので線を描いていない）。
+    // 読み直し（reloadWithoutK、このあとすぐ動く）が、保存が済んでから同じバイト列を使えるように渡す
+    if (this.renderer.overBudget !== null && res.buffer) this.noKBuffer = res.buffer;
     // 止めていた渡された図面の写しは、ほかの図面を開けたら片付ける（もう一度開くかは聞かない）
     this.discardHeld();
     if (token) void this.commit(token, name, key, size).then(settle);
@@ -1141,7 +1166,9 @@ export class App {
    * 裏の作業場で解析する。解析を終えたら作業場は使ったメモリごと閉じる。
    * ほかの読み込みに替わったら null（解析が返ってこないまま読み込み画面で固まらないよう、時間の区切りもつける）
    */
-  private parse(buffer: ArrayBuffer, name: string, format: DetectedFormat | null, keep: boolean, s5: Stage5 = stage5()): Promise<LoadResponse | null> {
+  private parse(
+    buffer: ArrayBuffer, name: string, format: DetectedFormat | null, keep: boolean, s5: Stage5 = stage5(), noK = false,
+  ): Promise<LoadResponse | null> {
     return new Promise((resolve) => {
       const worker = new Worker(new URL('./jww/worker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
@@ -1149,7 +1176,10 @@ export class App {
       stage('parse', mb(buffer.byteLength));
       const finish = (r: LoadResponse | null): void => {
         if (r === null) stage('parse-stop');
-        else if (r.ok) stage('parse-ok', r.scene.entities.count / 1000, segsOf(r.scene).count / 1000);
+        else if (r.ok) {
+          stage('parse-ok', r.scene.entities.count / 1000, segsOf(r.scene).count / 1000);
+          if (r.scene.kPlanDropped === 'far') stage('m-far');
+        }
         else stage('parse-fail');
         clearInterval(timer);
         worker.terminate();
@@ -1168,7 +1198,12 @@ export class App {
       }, 1000);
       worker.onmessage = (ev: MessageEvent<LoadResponse>) => finish(ev.data);
       worker.onerror = (ev) => finish({ ok: false, error: ev.message || '読み込みに失敗しました' });
-      const req: LoadRequest = { buffer, name, format, keep, compactTable: s5.compactTable, lazyCurves: s5.lazyCurves };
+      // M（段階 A-3、既定 OFF）：M・K・CPU 本命が入っていて、K の予定なしと言われていなければ、量の予算で止める読み方
+      const kPlan = !noK && this.kPlanWanted(s5);
+      stage('m-plan', kPlan ? 1 : 0);
+      const req: LoadRequest = {
+        buffer, name, format, keep, compactTable: s5.compactTable, lazyCurves: s5.lazyCurves, kPlan, kMaxRows: this.renderer.maxTexRows,
+      };
       worker.postMessage(req, [buffer]);
     });
   }
@@ -1205,7 +1240,7 @@ export class App {
     stage('release', mb(this.shownSize));
     this.released = {
       key, name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
-      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4,
+      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4, noK: this.shownNoK,
     };
     const index = this.snapIndex;
     this.scene = null;
@@ -1276,7 +1311,7 @@ export class App {
     let res: LoadResponse | null = null;
     if (buffer) {
       const format = detectFormat(new Uint8Array(buffer, 0, Math.min(DETECT_BYTES, buffer.byteLength)), r.name);
-      res = await this.parse(buffer, r.name, format, false);
+      res = await this.parse(buffer, r.name, format, false, stage5(), r.noK);
       if (res === null || this.active !== me) return;
     }
     this.active = null;
@@ -1293,6 +1328,93 @@ export class App {
     stage('restore-ok');
     this.hint(`${failed}\n前の図面に戻しました`, 6000);
     requestAnimationFrame(() => window.setTimeout(unmark, 400));
+  }
+
+  /**
+   * 段階 A-3（M）：表示中の図面が、K を使えず（GPU のメモリ不足・描画面の作り直しでシェーダが作れない など）、
+   * 今の描き方では予算（線分 500 万本）を超える。今の描き方のデータは作らずに（Renderer は線を描いていない）、
+   * 同じ図面を端末の写しから K の予定なしで読み直す（線分 500 万本まで＝1.5.0 と同じ一部未表示の形。警告・表示・吸着がそろう）。
+   * 読み直す読み込みは前の図面を先に手放すので、2 つの図面のデータを同時に持たない。読み直せなければ最初の画面に戻して知らせる。
+   * 同じ図面で 2 回目に起きたら（読み直しても K の予定のまま戻ってきたなど）、繰り返さずに最初の画面に戻す
+   */
+  private async reloadWithoutK(): Promise<void> {
+    const held = this.noKBuffer;
+    this.noKBuffer = null;
+    const scene = this.scene, info = this.info, key = this.shownKey;
+    if (!scene || !info || this.renderer.overBudget === null) return;
+    // ほかの読み込みが進んでいれば、そちらが図面を置き換えるので何もしない
+    if (this.active) return;
+    const sample = this.shownSample;
+    const tag = sample ? `sample:${info.name}` : key;
+    // 読み出しているあいだに利用者が別の図面を選んだら（読み込みの回数が進む）、そちらを優先する
+    const seq = this.loadSeq;
+    stage('m-reload', mb(this.shownSize));
+    // 線を描いていない図面に、触って吸着・計測できないよう、すぐ読み込み中で覆う
+    this.showLoading(info.name);
+    el('loading-text').textContent = `大きな図面の描き方が使えなかったので、読み直しています…（${info.name}）`;
+    const failed = '線のデータが大きく、この端末では円を GPU で描く方法が使えなかったため、表示できませんでした';
+    if (!tag || this.noKReloadKey === tag || this.shownNoK) {
+      this.dropShownForNoK(failed);
+      return;
+    }
+    this.noKReloadKey = tag;
+    // 開いたばかりなら、端末への保存が済むのを待つ（保存に使っている配列をそのまま使う・保存の途中で写しを読み出さない）
+    await this.loadSettled;
+    let buffer: ArrayBuffer | null = held;
+    if (!buffer) {
+      try {
+        buffer = sample ? await fetchSample() : await loadRecent(key!);
+      } catch {
+        buffer = null;
+      }
+    }
+    // 読み出しているあいだに、利用者が別の図面を選んだ・開いた・閉じたなら、そちらを優先する
+    if (this.scene !== scene || this.active || this.loadSeq !== seq) return;
+    if (!buffer) {
+      this.dropShownForNoK(failed);
+      return;
+    }
+    this.noKNote = true;
+    void this.load(buffer, info.name, false, undefined, undefined, true);
+  }
+
+  /** M（D-163）：ふだんの読み込みで K の予定（予算の中で線を全部持つ）を立てるか */
+  kPlanWanted(s5 = stage5()): boolean {
+    return s5.mDraw && s5.kDraw && s5.lazyCurves && this.renderer.kCapable;
+  }
+
+  /**
+   * 表示中の図面が、K の予定についてふだんの形で開いたものか（比べる検査の後片付けが見る）。
+   * 検査が K の予定なしで開いた図面はふだんの形でない。この端末で K が使えず読み直した図面は、ふだんの形とみなす（開き直しても同じになるため）
+   */
+  get shownKUsual(): boolean {
+    if (!this.shownNoK || !this.kPlanWanted()) return true;
+    const tag = this.shownSample ? `sample:${this.info?.name ?? ''}` : this.shownKey;
+    return !!tag && this.noKReloadKey === tag;
+  }
+
+  /** K の予定なしで読み直せなかった。表示中の図面（線を描いていない）を外し、最初の画面に戻して知らせる */
+  private dropShownForNoK(failed: string): void {
+    const scene = this.scene, info = this.info;
+    if (!scene || !info) return;
+    const r: Released = {
+      key: this.shownKey ?? '', name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
+      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4, noK: true,
+    };
+    const index = this.snapIndex;
+    el('loading').classList.add('hidden');
+    this.scene = null;
+    this.info = null;
+    this.snapIndex = null;
+    this.shownMode = null;
+    this.renderer.clearScene();
+    this.textLayer.setTexts([]);
+    this.textLayer.render(this.view);
+    this.shapeCache = null;
+    this.layerPickShape = null;
+    this.overlap = null;
+    freeArrays([scene, index], stage5().freeMinBytes);
+    this.giveUpRestore(r, failed, `${info.name}：${failed}。`);
   }
 
   /** 出し直した前の図面のデータを、手放す前の状態（拡大位置・レイヤ・計測・累進など）のまま使い始める */
@@ -1315,6 +1437,7 @@ export class App {
     this.shownKey = r.key;
     this.shownSize = r.size;
     this.shownSample = r.sample;
+    this.shownNoK = r.noK;
     this.uploadScene(scene);
     // 色・レイヤの見え方を出し直したデータへ当て直す（累進の列は同じ寸法から作ったものなので、そのまま使う）
     this.applyDisplay();
@@ -1329,7 +1452,7 @@ export class App {
    * 計測の記録・累進の状態は消さずに控え（kept）、同じ図面を開き直したら戻す。端末に保存したもの
    * （最近の一覧・図面の写し・隠したレイヤの記録・設定）には触らない
    */
-  private giveUpRestore(r: Released, failed: string): void {
+  private giveUpRestore(r: Released, failed: string, lead?: string): void {
     // 計測の記録・累進の起点などは消さずに控えておく（同じ図面を開き直したら戻す）。画面からは外す
     const n = this.records.length;
     const worth = n > 0 || this.points.length > 0 || this.origins.size > 0 || this.keptOrigins.size > 0 || this.ruishinOn;
@@ -1361,7 +1484,8 @@ export class App {
     this.updateMissingUi();
     this.requestDraw(true);
     const keptNote = n > 0 ? `計測の記録（${n} 件）は消していません。同じ図面を開き直すと戻ります。` : '';
-    this.showWelcome(`${failed}。前の図面（${r.name}）も出し直せませんでした。「図面を開く」から開き直してください。${keptNote}`, true);
+    this.shownNoK = false;
+    this.showWelcome(`${lead ?? `${failed}。前の図面（${r.name}）も出し直せませんでした。`}「図面を開く」から開き直してください。${keptNote}`, true);
   }
 
   /** 出し直せなかった図面の控えを、開き直した同じ図面に当て直す（図形の番号が同じなので、列や起点はそのまま使える）。知らせる文を返す */
@@ -1772,6 +1896,11 @@ export class App {
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);
     // 渡された図面（共有・ドラッグ）では開く前に聞けないので、前の図面の記録が消えたことをここで知らせる
     if (droppedRecords > 0) notes.push(`前の図面の計測の記録（${droppedRecords} 件）は消えました`);
+    if (this.noKNote) {
+      // 段階 A-3（M）：K が使えなかったので、K の予定なし（1.5.0 と同じ量まで）で読み直した
+      notes.push('この端末では大きな図面の描き方が使えなかったので、扱える量まで読み直しました');
+      this.noKNote = false;
+    }
     if (scene.missing) {
       // 上限に当たって実際に図形が欠けたときは、長めに知らせる（上のバーの「⚠ 一部未表示」は出し続ける）
       this.hint(['⚠ 一部の図形を表示していません。図面名の下の「⚠ 一部未表示」を押すと内訳を確かめられます', ...notes].join('\n'), 8000);
