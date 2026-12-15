@@ -143,6 +143,8 @@ export class Overlay {
    * 拡大鏡の中に文字を描く。文字は別のキャンバスで描いているので、描き方は外から渡してもらう。
    * x, y, w, h は拡大鏡の範囲（デバイスピクセル）
    */
+  /** 拡大鏡の中に出した吸着先の名前の位置（キャンバスの画素。検査で重なりを確かめるのに使う。出していなければ null） */
+  magnifierLabelBox: { x: number; y: number; w: number; h: number; text: string; inside: boolean } | null = null;
   drawMagnifierText: ((ctx: CanvasRenderingContext2D, view: View, x: number, y: number, w: number, h: number) => void) | null = null;
 
   readonly canvas: HTMLCanvasElement;
@@ -187,6 +189,7 @@ export class Overlay {
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.w, this.h);
+    this.magnifierLabelBox = null;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
@@ -391,8 +394,49 @@ export class Overlay {
           ctx.arc(sx, sy, 5.5 * k, 0, Math.PI * 2);
           ctx.stroke();
         }
+        // 吸着先の名前を拡大鏡の枠の中にも出す（I-065、D-162）。吸着点の上の名前は指に隠れるので、
+        // 指から離れた拡大鏡の中で読めるようにする。吸着先の印・拡大鏡の中心とは重ねない
+        if (s.preview.kind !== 'free') this.magnifierLabel(snapLabel(s.preview), x, y, size, inside ? sy : null, k);
       }
     }
+  }
+
+  /**
+   * 拡大鏡の中の吸着先の名前。ふだんは枠の中の下側。吸着先の印が下側にあるときは上側に出す。
+   * 拡大鏡が小さくて枠の中に入れると中心（指の位置）を隠すときは、枠のすぐ外（下、入らなければ上）に出す
+   */
+  private magnifierLabel(text: string, x: number, y: number, size: number, markY: number | null, k: number): void {
+    const { h } = this.pillSize(text, k, false);
+    const pad = 6 * k;
+    /** 中心の十字（±10px）とその縁取りを避ける幅 */
+    const centerHalf = 13 * k;
+    /** 吸着先の印（±13px の十字）とその縁取りを避ける幅 */
+    const markHalf = 16 * k;
+    const bottomY = y + size - pad - h / 2;
+    const topY = y + pad + h / 2;
+    const clearsCenter = (ly: number): boolean => Math.abs(ly - (y + size / 2)) >= h / 2 + centerHalf;
+    const clearsMark = (ly: number): boolean => markY === null || Math.abs(ly - markY) >= h / 2 + markHalf;
+    let ly: number | null = null;
+    for (const cand of [bottomY, topY]) {
+      if (clearsCenter(cand) && clearsMark(cand)) {
+        ly = cand;
+        break;
+      }
+    }
+    if (ly === null) {
+      // 枠の外：下に入らなければ上
+      const below = y + size + pad + h / 2;
+      ly = below + h / 2 <= this.h ? below : Math.max(h / 2, y - pad - h / 2);
+    }
+    // 地の色は今の名前（吸着点の上）と同じ濃い半透明。暗い背景でも見分けられるよう、拡大鏡の枠と同じ色で縁取る
+    this.pill(x + size / 2, ly, text, k, null);
+    const { w } = this.pillSize(text, k, false);
+    this.magnifierLabelBox = { x: x + size / 2 - w / 2, y: ly - h / 2, w, h, text, inside: ly > y && ly < y + size };
+    const ctx = this.ctx;
+    ctx.strokeStyle = INK[this.background].frame;
+    ctx.lineWidth = 1 * k;
+    this.roundRect(x + size / 2 - w / 2, ly - h / 2, w, h, h / 2);
+    ctx.stroke();
   }
 
   /**
