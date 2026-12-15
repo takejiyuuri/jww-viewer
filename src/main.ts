@@ -3,7 +3,7 @@ import { TextLayer } from './render/textlayer.ts';
 import { Overlay, type Highlight, type MagnifierBox, type OverlayState, type RecordBadge } from './render/overlay.ts';
 import type { Scene } from './render/geometry.ts';
 import type { LoadRequest, LoadResponse, LoadedInfo } from './jww/worker.ts';
-import { SnapIndex, snapTable, type Axis, type SnapResult } from './measure/snap.ts';
+import { SnapIndex, snapTable, type Axis, type CircleSnapOptions, type SnapCircle, type SnapResult } from './measure/snap.ts';
 import {
   MEASURE_MODES, SNAP_LABEL, formatAngle, formatArea, formatLength, formatVolume, inclination, measureAngles, measureArea,
   measureLengths, parseLength, polygonCenter, type MeasureMode, type MeasurePoint,
@@ -44,6 +44,8 @@ import { MIN_OPERABLE_TEXT, textHeightCss, type OrdinateLayer } from './ruishin/
 
 /** 吸着先を探す半径（CSS ピクセル） */
 const SNAP_RADIUS = 22;
+/** 円の 9 点（D-160）：画面上の半径がこれ（CSS ピクセル）より小さい円には、円周の 8 点を出さない */
+const CIRCLE_MIN_PX = 8;
 
 /**
  * ルーペの拡大率。
@@ -713,6 +715,11 @@ export class App {
   private holdTimer = 0;
   private holding = false;
   private preview: SnapResult | null = null;
+  /**
+   * 円の 9 点（D-160）：長押し・点を動かしているあいだ保持している対象の円。
+   * 大きな円の円周から中心へ指を動かす途中で、円周が吸着半径から外れても印を出し続けるため
+   */
+  private circleHold: SnapCircle | null = null;
   private cursor: { x: number; y: number } | null = null;
   private magnifier: MagnifierBox | null = null;
 
@@ -2742,6 +2749,7 @@ export class App {
     this.constraint = null;
     this.dragIndex = null;
     this.originDrag = -1;
+    this.circleHold = null;
   }
 
   // ---------- 累進寸法 ----------
@@ -3156,17 +3164,28 @@ export class App {
     const w = this.toWorld(cssX, cssY);
     const radius = radiusCssPx * this.worldPerCssPx();
 
+    // 円の 9 点（計測の点だけ。累進の起点は今までどおり）。長押し中は対象の円を保持する
+    const hold = this.holding ? this.circleHold : null;
+    const circle: CircleSnapOptions = { minRadius: CIRCLE_MIN_PX * this.worldPerCssPx(), hold };
+
     // 角度は好きな向きの 2 辺でなす角を測るので、水平・垂直の拘束は掛けない
     const anchor = this.ortho && this.measurePrefs.mode !== 'angle' ? this.anchorFor(index) : null;
+    let res: SnapResult;
     if (!anchor) {
       this.constraint = null;
-      return this.snapIndex.query(w.x, w.y, radius);
+      res = this.snapIndex.query(w.x, w.y, radius, circle);
+    } else {
+      // 指の向きが横寄りか縦寄りかで、どちらに拘束するかを決める
+      const axis: Axis = Math.abs(w.x - anchor.x) >= Math.abs(w.y - anchor.y) ? 'horizontal' : 'vertical';
+      this.constraint = { x: anchor.x, y: anchor.y, axis };
+      res = this.snapIndex.queryOnAxis(anchor.x, anchor.y, axis, w.x, w.y, radius, circle);
     }
-
-    // 指の向きが横寄りか縦寄りかで、どちらに拘束するかを決める
-    const axis: Axis = Math.abs(w.x - anchor.x) >= Math.abs(w.y - anchor.y) ? 'horizontal' : 'vertical';
-    this.constraint = { x: anchor.x, y: anchor.y, axis };
-    return this.snapIndex.queryOnAxis(anchor.x, anchor.y, axis, w.x, w.y, radius);
+    if (this.holding) {
+      // 新しい対象の円があればそれに。無ければ、指が保持している円の内側（と吸着半径）にあるうちは保持したまま
+      this.circleHold = res.circle
+        ?? (hold && Math.hypot(w.x - hold.cx, w.y - hold.cy) <= hold.r + radius ? hold : null);
+    }
+    return res;
   }
 
   /** 指を置いた場所に既にある計測点があればその番号 */

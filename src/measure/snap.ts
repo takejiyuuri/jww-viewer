@@ -2,7 +2,7 @@ import { CURVE_STRIDE, KIND, SNAP_FLAG, type Scene } from '../render/geometry.ts
 import { entLines } from '../render/entities.ts';
 import { segsOf, type SegReader } from '../render/segs.ts';
 
-export type SnapKind = 'endpoint' | 'center' | 'intersection' | 'midpoint' | 'online' | 'free';
+export type SnapKind = 'endpoint' | 'center' | 'intersection' | 'midpoint' | 'online' | 'quadrant' | 'free';
 
 /** 水平・垂直の拘束方向 */
 export type Axis = 'horizontal' | 'vertical';
@@ -17,6 +17,53 @@ export interface SnapResult {
    * 縮尺を自動で決めてしまうと計測値が何倍もずれるため、呼び出し側で避ける。
    */
   ambiguousGroup?: boolean;
+  /** 円周点（kind が 'quadrant'）のときの角度（0・45・…・315 度。図面の右が 0 度、反時計回り） */
+  angle?: number;
+  /**
+   * 円の 9 点の印を出す対象の円（計測の吸着で円の 9 点を使ったときだけ）。
+   * 吸着先がこの円の 9 点のどれかなら、印のその点を吸着中として描く
+   */
+  circle?: SnapCircle;
+}
+
+/** 円の 9 点の印を出す円（元の式の倍精度の中心と半径） */
+export interface SnapCircle {
+  cx: number;
+  cy: number;
+  r: number;
+  /** Scene.curves の何件目か */
+  curve: number;
+}
+
+/** 計測の吸着で、円の 9 点（中心と円周の 45 度刻みの 8 点）を使うときの設定 */
+export interface CircleSnapOptions {
+  /** 円周の 8 点を出す最小の半径（図面座標。画面で 8px に当たる長さ） */
+  minRadius: number;
+  /** 長押し・点を動かしているあいだ保持している対象の円。指が円の内側（と吸着半径）にあるうちは印を出し続ける */
+  hold?: SnapCircle | null;
+}
+
+/** 円周点の角度（度）。circlePoints の [1]〜[8] の順 */
+export const CIRCLE_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
+
+/** 同じ点とみなすか（倍精度の丸めの分だけ許す）。円の 9 点の印で、吸着中の点を見分けるのに使う */
+export function samePoint(ax: number, ay: number, bx: number, by: number): boolean {
+  const tol = 1e-9 * Math.max(1, Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by));
+  return Math.abs(ax - bx) <= tol && Math.abs(ay - by) <= tol;
+}
+
+/**
+ * 円の 9 点。[0] が中心、[1]〜[8] が円周の 0・45・…・315 度（図面の右が 0 度、反時計回り）。
+ * 0・90・180・270 度は足し算だけで求め（三角関数の丸めが入らない）、45 度刻みは r·√½ を足し引きする。
+ * 吸着も印もこの関数の値を使うので、印の位置と吸着する位置は 1 ビットも違わない
+ */
+export function circlePoints(cx: number, cy: number, r: number): Array<[number, number]> {
+  const d = r * Math.SQRT1_2;
+  return [
+    [cx, cy],
+    [cx + r, cy], [cx + d, cy + d], [cx, cy + r], [cx - d, cy + d],
+    [cx - r, cy], [cx - d, cy - d], [cx, cy - r], [cx + d, cy - d],
+  ];
 }
 
 /** 種別ごとの優先度。距離に掛けて比較するので小さいほど優先される。 */
@@ -26,6 +73,8 @@ const WEIGHT: Record<SnapKind, number> = {
   intersection: 0.55,
   midpoint: 0.95,
   online: 2.2,
+  /** 円周点（円の 45 度刻みの 8 点）。D-160 で暫定 0.95（中点と同じ）。評価値が同じなら今までの候補を優先する */
+  quadrant: 0.95,
   free: 999,
 };
 
@@ -621,6 +670,11 @@ export class SnapIndex {
   buildTempBytes = 0;
   /** 円の窓を求める一時の置き場 */
   private readonly win: number[] = [];
+  /**
+   * 円の 9 点（D-160）：Scene.curves の図形番号が小さい順に並んでいるか（図形から式を二分探索で引けるか）。
+   * 並んでいなければ円の中心は今の単独点の値（単精度）のまま使う。最初に要ったときに 1 回だけ調べる
+   */
+  private curvesSorted: boolean | null = null;
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -1213,11 +1267,98 @@ export class SnapIndex {
     return order.map((k) => hi[k]);
   }
 
+  // ---------- 円の 9 点（D-158・D-160） ----------
+
+  /** 図形 e の元の式の番号（最初のもの）。無い・引けなければ -1 */
+  private curveOfEntity(e: number): number {
+    const curves = this.scene.curves;
+    const n = Math.floor(curves.length / CURVE_STRIDE);
+    if (this.curvesSorted === null) {
+      let ok = true;
+      for (let k = 1; k < n && ok; k++) ok = curves[k * CURVE_STRIDE] >= curves[(k - 1) * CURVE_STRIDE];
+      this.curvesSorted = ok;
+    }
+    if (!this.curvesSorted) return -1;
+    let lo = 0, hi = n - 1, at = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const v = curves[mid * CURVE_STRIDE];
+      if (v >= e) {
+        if (v === e) at = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return at;
+  }
+
+  /**
+   * 式 k が「真円で一周している円」（図形の種類が円）なら、倍精度の中心と半径。そうでなければ null。
+   * 円弧・楕円・部品で楕円になった円・折れ線の中の弧は対象外
+   */
+  private roundCircle(k: number): SnapCircle | null {
+    if (k < 0 || (k + 1) * CURVE_STRIDE > this.scene.curves.length) return null;
+    const e = this.scene.curves[k * CURVE_STRIDE];
+    if (this.scene.entities.kind[e] !== KIND.circle) return null;
+    const c = curveAt(this.scene.curves, k);
+    if (!(Math.abs(c.sweep) >= TAU - 1e-12) || !isRound(c)) return null;
+    const r = Math.hypot(c.ux, c.uy);
+    if (!(r > 0) || !Number.isFinite(c.cx) || !Number.isFinite(c.cy)) return null;
+    return { cx: c.cx, cy: c.cy, r, curve: k };
+  }
+
+  /**
+   * 円 k が全周描かれているか。上限で途中から先が出なかった円は、線分が始まりの点に戻らない（線分は描いた順に積み、
+   * 上限に当たった所から後ろを捨てる）。欠けていれば、最初の線分の始まりと最後の線分の終わりは少なくとも線分 1 本の長さ
+   * 離れ、全周あれば座標の丸め（単精度、座標の大きさの 2^-24 程度）の分しか離れない。そこで、隔たりが線分 1 本の長さの
+   * 半分以下なら全周とみなす。丸めの最大（2 点ぶんに 2 倍の余裕を見る）が線分 1 本の長さの半分以上あって見分けられない円は
+   * false（その円の 9 点吸着はしない。D-160）。見分けられるかは座標と半径だけで決める（CPU 本命の ON・OFF で同じ答え）
+   */
+  private circleComplete(c: SnapCircle): boolean {
+    const sg = this.segs;
+    const [from, to] = curveRange(this.scene, c.curve, sg.count);
+    if (!(to - from >= 3)) return false;
+    const sx = sg.x1(from), sy = sg.y1(from);
+    const ex = sg.x2(to - 1), ey = sg.y2(to - 1);
+    const chord = Math.hypot(sg.x2(from) - sx, sg.y2(from) - sy);
+    const round = 2 * 2 * 2 ** -24 * (Math.max(Math.abs(c.cx), Math.abs(c.cy)) + c.r);
+    if (!(chord > round * 2)) return false;
+    return Math.hypot(ex - sx, ey - sy) <= chord / 2;
+  }
+
+  /** 円 k の線分が見えているか（色とレイヤ。円の線分はどれも同じ色・レイヤ） */
+  private circleVisible(c: SnapCircle): boolean {
+    const [from, to] = curveRange(this.scene, c.curve, this.segs.count);
+    return to > from && this.lineVisible(from);
+  }
+
+  /** 円周の 8 点を使ってよい円か：大きさ（画面で 8px 以上）・全周が描かれている・見えている */
+  private circleUsable(c: SnapCircle, minRadius: number): boolean {
+    return c.r >= minRadius && this.circleComplete(c) && this.circleVisible(c);
+  }
+
+  /**
+   * 円の中心の吸着値。単独点 i が真円の中心なら元の式の倍精度の中心（D-160）、そうでなければ今の単独点の値。
+   * 返す配列の [2] は式の番号（真円でなければ -1）
+   */
+  private centerOf(i: number): [number, number, number] {
+    const pts = this.scene.snapPoint;
+    const e = this.scene.snapPointEntity[i];
+    if (this.scene.entities.kind[e] === KIND.circle) {
+      const c = this.roundCircle(this.curveOfEntity(e));
+      if (c) return [c.cx, c.cy, c.curve];
+    }
+    return [pts[i * 2], pts[i * 2 + 1], -1];
+  }
+
   /**
    * タップ位置に最も相応しいスナップ点を返す。
    * radius は図面座標での許容半径。
+   * circle を渡すと（計測の点だけ）、円の 9 点を使う：円周の 45 度刻みの 8 点を候補に足し、真円の中心は倍精度の値にし、
+   * 印を出す対象の円を結果に入れる。渡さなければ今までと 1 ビットも同じ答え（累進の起点）
    */
-  query(x: number, y: number, radius: number): SnapResult {
+  query(x: number, y: number, radius: number, circle?: CircleSnapOptions): SnapResult {
     const sg = this.segs;
     // 縮尺の判定に使うレイヤグループは、レイヤ番号の上位 4 ビット
     // 実寸に直すときのレイヤグループ（寸法は寸法そのもののグループ）
@@ -1227,9 +1368,13 @@ export class SnapIndex {
 
     let best: SnapResult = { x, y, kind: 'free', glayer: 0 };
     let bestScore = Infinity;
+    /** 円の 9 点：いまの最良の候補が属する円の式（中心・線上・円周点のとき。ほかは -1） */
+    let bestCurve = -1;
+    /** 円の 9 点：指から吸着半径以内に中心がある真円（同心円の中心で、どの円の印を出すかを決めるのに使う） */
+    const centerCurves: number[] = [];
 
     const consider = (
-      px: number, py: number, kind: SnapKind, glayer: number, ambiguous = false,
+      px: number, py: number, kind: SnapKind, glayer: number, ambiguous = false, curve = -1,
     ): void => {
       const dx = px - x;
       const dy = py - y;
@@ -1238,6 +1383,7 @@ export class SnapIndex {
       const score = Math.sqrt(d2) * WEIGHT[kind];
       if (score < bestScore) {
         bestScore = score;
+        bestCurve = curve;
         best = ambiguous
           ? { x: px, y: py, kind, glayer, ambiguousGroup: true }
           : { x: px, y: py, kind, glayer };
@@ -1258,12 +1404,21 @@ export class SnapIndex {
         for (let k = this.pOffsets[c]; k < this.pOffsets[c + 1]; k++) {
           const i = this.pItems[k];
           if (!this.pointVisible(i)) continue;
-          consider(pts[i * 2], pts[i * 2 + 1], 'center', pg(i));
+          if (circle) {
+            const [cx, cy, ck] = this.centerOf(i);
+            consider(cx, cy, 'center', pg(i), false, ck);
+            if (ck >= 0 && (cx - x) ** 2 + (cy - y) ** 2 <= r2) centerCurves.push(ck);
+          } else {
+            consider(pts[i * 2], pts[i * 2 + 1], 'center', pg(i));
+          }
         }
       }
     }
 
     const segs = this.nearbySegments(x, y, radius, 400);
+    /** 円の 9 点：指の近くにある円（元の式の番号、近い線分の順） */
+    const nearCurves: number[] = [];
+    const nearSeen = circle ? new Set<number>() : null;
 
     for (const i of segs) {
       const ax = sg.x1(i), ay = sg.y1(i);
@@ -1282,7 +1437,11 @@ export class SnapIndex {
 
       // 線上の最近点（円・円弧なら曲線そのものの上）
       const q = onlinePoint(this.scene, this.curveOf, i, x, y, sg);
-      if (q) consider(q[0], q[1], 'online', g);
+      if (q) consider(q[0], q[1], 'online', g, false, circle ? k : -1);
+      if (nearSeen && k >= 0 && !nearSeen.has(k)) {
+        nearSeen.add(k);
+        nearCurves.push(k);
+      }
     }
 
     // 交点は組み合わせが増えるので、指に近い順に並んだ先頭だけを掛け合わせる
@@ -1323,7 +1482,81 @@ export class SnapIndex {
       }
     }
 
+    if (circle) return this.withCircle(x, y, radius, circle, best, bestScore, bestCurve, nearCurves, centerCurves);
     return best;
+  }
+
+  /**
+   * 円の 9 点（query の続き）。今までの候補をすべて見たあとに円周の 8 点を比べる（評価値が同じなら今までの候補が勝つ）。
+   * 印を出す対象の円は、①吸着先がその円の中心・線上・円周点ならその円 ②円周が指から吸着半径以内にある円のうち、
+   * 円周がいちばん近い円 ③保持している円（指が円の内側か、円周から吸着半径以内にあるうち）の順
+   */
+  private withCircle(
+    x: number, y: number, radius: number, opts: CircleSnapOptions,
+    best0: SnapResult, score0: number, curve0: number, nearCurves: number[], centerCurves: number[],
+  ): SnapResult {
+    const { entities } = this.scene;
+    const r2 = radius * radius;
+    let best = best0;
+    let bestScore = score0;
+    let bestCurve = curve0;
+    const usable = new Map<number, SnapCircle | null>();
+    const get = (k: number): SnapCircle | null => {
+      if (usable.has(k)) return usable.get(k)!;
+      const c = this.roundCircle(k);
+      const ok = c && this.circleUsable(c, opts.minRadius) ? c : null;
+      usable.set(k, ok);
+      return ok;
+    };
+    const hold = opts.hold ?? null;
+    const curves = hold && !nearCurves.includes(hold.curve) ? [...nearCurves, hold.curve] : nearCurves;
+    let ringK = -1;
+    let ringD = Infinity;
+    for (const k of curves) {
+      const c = get(k);
+      if (!c) continue;
+      const g = entities.group[this.scene.curves[k * CURVE_STRIDE]];
+      const p = circlePoints(c.cx, c.cy, c.r);
+      for (let j = 1; j <= 8; j++) {
+        const dx = p[j][0] - x, dy = p[j][1] - y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > r2) continue;
+        const score = Math.sqrt(d2) * WEIGHT.quadrant;
+        if (score < bestScore) {
+          bestScore = score;
+          best = { x: p[j][0], y: p[j][1], kind: 'quadrant', glayer: g, angle: CIRCLE_ANGLES[j - 1] };
+          bestCurve = k;
+        }
+      }
+      const ring = Math.abs(Math.hypot(x - c.cx, y - c.cy) - c.r);
+      if (ring <= radius && ring < ringD) {
+        ringD = ring;
+        ringK = k;
+      }
+    }
+    let target: SnapCircle | null = null;
+    // 吸着先が円（中心・線上・円周点）なのに、その円が 9 点を使えない（小さい・一部しか出ていない）ときは印を出さない
+    // （印の円と吸着している円を食い違わせない）
+    const onCircle = bestCurve >= 0;
+    if (onCircle) {
+      target = get(bestCurve);
+      // 同心円の中心に吸着したときは、円周が指にいちばん近い円の印を出す
+      if (target && best.kind === 'center') {
+        let d = Math.abs(Math.hypot(x - target.cx, y - target.cy) - target.r);
+        for (const k of [...curves, ...centerCurves]) {
+          const c = get(k);
+          if (!c || c.cx !== target.cx || c.cy !== target.cy) continue;
+          const dk = Math.abs(Math.hypot(x - c.cx, y - c.cy) - c.r);
+          if (dk < d) { d = dk; target = c; }
+        }
+      }
+    }
+    if (!target && !onCircle && ringK >= 0) target = get(ringK);
+    if (!target && !onCircle && hold) {
+      const c = get(hold.curve);
+      if (c && Math.hypot(x - c.cx, y - c.cy) <= c.r + radius) target = c;
+    }
+    return target ? { ...best, circle: target } : best;
   }
 
   /**
@@ -1408,7 +1641,7 @@ export class SnapIndex {
    */
   queryOnAxis(
     originX: number, originY: number, axis: Axis,
-    targetX: number, targetY: number, radius: number,
+    targetX: number, targetY: number, radius: number, circle?: CircleSnapOptions,
   ): SnapResult {
     const horizontal = axis === 'horizontal';
     // 拘束線に落とした位置。ここが基準になる
@@ -1443,6 +1676,8 @@ export class SnapIndex {
     const hits: number[] = [];
     /** 交点を求め終えた曲線（元の式の番号） */
     const solved = new Set<number>();
+    /** 円の 9 点：拘束線の近くにある円（元の式の番号） */
+    const axisCurves: number[] = [];
     for (const i of this.nearbySegments(px, py, radius, 400)) {
       const ax = sg.x1(i), ay = sg.y1(i);
       const bx = sg.x2(i), by = sg.y2(i);
@@ -1453,6 +1688,7 @@ export class SnapIndex {
       if (k >= 0) {
         if (solved.has(k)) continue;
         solved.add(k);
+        if (circle) axisCurves.push(k);
         hits.length = 0;
         axisCurve(curveAt(this.scene.curves, k), horizontal, horizontal ? originY : originX, hits);
         for (const v of hits) consider(horizontal ? v : originX, horizontal ? originY : v, 'intersection', group(i));
@@ -1504,8 +1740,54 @@ export class SnapIndex {
           const y = pts[i * 2 + 1];
           const off = horizontal ? Math.abs(y - originY) : Math.abs(x - originX);
           if (off > near) continue;
-          // 拘束線上に落として使う
-          consider(horizontal ? x : originX, horizontal ? originY : y, 'center', pg(i));
+          // 拘束線上に落として使う（円の 9 点を使うときは、真円の中心を倍精度の値にしてから落とす）
+          if (circle) {
+            const [cx, cy] = this.centerOf(i);
+            if ((horizontal ? Math.abs(cy - originY) : Math.abs(cx - originX)) > near) continue;
+            consider(horizontal ? cx : originX, horizontal ? originY : cy, 'center', pg(i));
+          } else {
+            consider(horizontal ? x : originX, horizontal ? originY : y, 'center', pg(i));
+          }
+        }
+      }
+    }
+
+    // 円の 9 点：円周点は、拘束線の上に正確にあるときだけ（拘束線へ落として円周から外れた点は円周点にしない）。
+    // 今までの候補をすべて見たあとに比べる（評価値が同じなら今までの候補が勝つ。拘束線の上の円周点は、たいてい
+    // 拘束線と円の交点と同じ位置なので、今までどおり「交点」が選ばれる）
+    if (circle) {
+      const usable: SnapCircle[] = [];
+      for (const k of axisCurves) {
+        const c = this.roundCircle(k);
+        if (!c || !this.circleUsable(c, circle.minRadius)) continue;
+        usable.push(c);
+        const g = entities.group[this.scene.curves[k * CURVE_STRIDE]];
+        const p = circlePoints(c.cx, c.cy, c.r);
+        for (let j = 1; j <= 8; j++) {
+          const [qx, qy] = p[j];
+          const v = horizontal ? qy : qx;
+          const o = horizontal ? originY : originX;
+          if (Math.abs(v - o) > 1e-9 * Math.max(1, Math.abs(o))) continue;
+          const d = along(qx, qy);
+          if (d > radius) continue;
+          const score = d * WEIGHT.quadrant;
+          if (score < bestScore) {
+            bestScore = score;
+            // 拘束線の上の点にする（円周点との差は丸めの分だけ）
+            best = {
+              x: horizontal ? qx : originX, y: horizontal ? originY : qy,
+              kind: 'quadrant', glayer: g, angle: CIRCLE_ANGLES[j - 1], circle: c,
+            };
+          }
+        }
+      }
+      // 選んだ点（交点・中心など）が、どれかの円の 9 点と同じ位置なら、その円の印を出す（選んだ点の種類は変えない）
+      if (!best.circle && best.kind !== 'free') {
+        for (const c of usable) {
+          if (circlePoints(c.cx, c.cy, c.r).some(([px, py]) => samePoint(px, py, best.x, best.y))) {
+            best = { ...best, circle: c };
+            break;
+          }
         }
       }
     }

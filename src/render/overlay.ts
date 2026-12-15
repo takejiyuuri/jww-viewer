@@ -1,8 +1,8 @@
 import type { View } from './renderer.ts';
 import type { MeasureMode, MeasurePoint } from '../measure/measure.ts';
-import type { Axis, SnapResult } from '../measure/snap.ts';
+import { circlePoints, samePoint, type Axis, type SnapResult } from '../measure/snap.ts';
 import {
-  SNAP_LABEL, formatAngle, formatArea, formatLength, formatVolume, measureAngles, measureArea, measureLengths, polygonCenter,
+  formatAngle, formatArea, formatLength, formatVolume, measureAngles, measureArea, measureLengths, polygonCenter, snapLabel,
 } from '../measure/measure.ts';
 import { RECORD_COLOR, RECORD_INK, type MeasureInk } from '../measure/colors.ts';
 import type { Background } from './theme.ts';
@@ -260,9 +260,12 @@ export class Overlay {
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // 円の 9 点の印（D-160）。吸着先の印より下に描く
+      if (s.preview.circle) this.drawCirclePoints(s.preview, (wx, wy) => this.toScreen(view, wx, wy), k, ink);
+
       this.marker(px, py, k, true, ink);
       if (s.preview.kind !== 'free') {
-        this.pill(px, py - 26 * k, SNAP_LABEL[s.preview.kind], k, null);
+        this.pill(px, py - 26 * k, snapLabel(s.preview), k, null);
       }
     }
 
@@ -328,6 +331,19 @@ export class Overlay {
           cx + ((wx - view2.x) * view2.zoom * k) / view2.dpr,
           cy - ((wy - view2.y) * view2.zoom * k) / view2.dpr,
         ], k);
+        ctx.restore();
+      }
+
+      // 円の 9 点の印は、拡大鏡の中にも拡大鏡の倍率で正しい位置に描く（枠の外は切る）
+      const mv0 = s.magnifierView;
+      if (mv0 && s.preview?.circle) {
+        ctx.save();
+        this.roundRect(x, y, size, size, 14 * k);
+        ctx.clip();
+        this.drawCirclePoints(s.preview, (wx, wy) => [
+          cx + ((wx - mv0.x) * mv0.zoom * k) / mv0.dpr,
+          cy - ((wy - mv0.y) * mv0.zoom * k) / mv0.dpr,
+        ], k, ink);
         ctx.restore();
       }
 
@@ -654,6 +670,58 @@ export class Overlay {
       ctx.stroke();
       ctx.strokeStyle = PICK;
       ctx.lineWidth = 3.5 * k;
+      ctx.stroke();
+    }
+  }
+
+  /**
+   * 円の 9 点の印（D-160）。ふだんは小さな白抜きの丸（中心は小さな十字を添える）、吸着中の点は計測の色で塗って大きく。
+   * 点の位置は吸着と同じ circlePoints の値を使う（印と吸着先を食い違わせない）
+   */
+  private drawCirclePoints(
+    p: SnapResult, toScreen: (x: number, y: number) => [number, number], k: number, ink: MeasureInk,
+  ): void {
+    const c = p.circle;
+    if (!c) return;
+    const ctx = this.ctx;
+    const pts = circlePoints(c.cx, c.cy, c.r);
+    // 吸着中の点：吸着先と同じ位置の点（円周点・中心のほか、同じ位置の交点・端点で選ばれたときも）
+    const active = p.kind === 'free' ? -1 : pts.findIndex(([x, y]) => samePoint(x, y, p.x, p.y));
+    const halo = INK[this.background].halo;
+    for (let j = 0; j < pts.length; j++) {
+      if (j === active) continue;
+      const [sx, sy] = toScreen(pts[j][0], pts[j][1]);
+      const r = 3.6 * k;
+      const ring = (): void => {
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        if (j === 0) {
+          ctx.moveTo(sx - r * 1.9, sy);
+          ctx.lineTo(sx - r, sy);
+          ctx.moveTo(sx + r, sy);
+          ctx.lineTo(sx + r * 1.9, sy);
+          ctx.moveTo(sx, sy - r * 1.9);
+          ctx.lineTo(sx, sy - r);
+          ctx.moveTo(sx, sy + r);
+          ctx.lineTo(sx, sy + r * 1.9);
+        }
+        ctx.stroke();
+      };
+      ctx.strokeStyle = halo;
+      ctx.lineWidth = 3.4 * k;
+      ring();
+      ctx.strokeStyle = ink.stroke;
+      ctx.lineWidth = 1.4 * k;
+      ring();
+    }
+    if (active >= 0) {
+      const [sx, sy] = toScreen(pts[active][0], pts[active][1]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5.6 * k, 0, Math.PI * 2);
+      ctx.fillStyle = ink.stroke;
+      ctx.fill();
+      ctx.strokeStyle = halo;
+      ctx.lineWidth = 2 * k;
       ctx.stroke();
     }
   }

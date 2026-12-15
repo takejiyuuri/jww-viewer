@@ -19,8 +19,14 @@ export const SNAP_LABEL: Record<SnapKind, string> = {
   intersection: '交点',
   midpoint: '中点',
   online: '線上',
+  quadrant: '円周点',
   free: '任意点',
 };
+
+/** 吸着先の札。円周点は角度を付ける（「円周 45°」） */
+export function snapLabel(p: { kind: SnapKind; angle?: number }): string {
+  return p.kind === 'quadrant' && p.angle !== undefined ? `円周 ${p.angle}°` : SNAP_LABEL[p.kind];
+}
 
 /**
  * 図面座標の距離を実寸(mm)に直す。
