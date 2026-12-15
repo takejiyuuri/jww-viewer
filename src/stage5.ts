@@ -42,11 +42,11 @@ const DEV_KEY = 'jww-viewer:dev-stage5';
 /** CPU 本命（lazyCurves・snapLevels・snapCurves）の既定。自動検査で VITE_STAGE5_BASE=off のときだけ従来の形にする */
 const STAGE5_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_STAGE5_BASE !== 'off';
 
-/** K の既定（D-159 で既定 OFF）。自動検査を K で流すときだけ VITE_KDRAW=on にする */
-const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KDRAW === 'on';
+/** K の既定。**確認用ビルド（feature/100mb-tf1、D-165）だけ既定 ON**（通常ビルドは D-159 のとおり既定 OFF）。自動検査で VITE_KDRAW=off のときだけ切る */
+const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KDRAW !== 'off';
 
-/** M の既定（D-163 で既定 OFF）。自動検査を M で流すときだけ VITE_MDRAW=on にする */
-const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW === 'on';
+/** M の既定。**確認用ビルド（feature/100mb-tf1、D-165）だけ既定 ON**（通常ビルドは D-163 のとおり既定 OFF）。自動検査で VITE_MDRAW=off のときだけ切る */
+const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW !== 'off';
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
