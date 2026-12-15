@@ -1,7 +1,7 @@
 // 形式によらない Scene の組み立て（線分・三角形・文字・図形ごとの属性の配列を積み、最後に Scene にまとめる）
 import { fitScene } from './fit.ts';
 import {
-  CPU_LINE_BUDGET, GPU_LINE_BUDGET, K_MAX_SEGMENTS, MIN_TEX_ROWS, anchorsOf, cpuLineBytes, kAllocBytes, kMaxRows,
+  CPU_LINE_BUDGET, GPU_LINE_BUDGET, K_MAX_SEGMENTS, MAX_ENTITIES_HARD, MIN_TEX_ROWS, anchorsOf, cpuLineBytes, kAllocBytes, kMaxRows,
 } from './budget.ts';
 
 /**
@@ -146,7 +146,7 @@ export interface Scene {
  */
 export type MissingKind = 'line' | 'arc' | 'polyline' | 'solid' | 'hatch' | 'text' | 'point' | 'dim' | 'block' | 'other';
 /** 当たった上限。depth は部品の入れ子の深さ */
-export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth' | 'budget';
+export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth' | 'budget' | 'entitiesHard';
 
 /**
  * 上限に当たって実際に表示しなかった図形。推測は入れず、出さなかった・削った所で数えたものだけ。
@@ -358,9 +358,10 @@ export const MAX_EXPANSIONS = 200_000;
  * アプリは変えない（既定は上の上限そのもの）。
  * 段階 A-3（D-163）：kPlan は M の「K の予定」の読み込み（worker が読み込みごとに決める）。入っていれば線分の数（lineFloats）の
  * 代わりに量の予算（budget.ts）で止める。kMaxRows はその端末のテクスチャの大きさの上限（0 なら WebGL2 で必ず使える大きさ）。
+ * entitiesHard は図形の数の安全上限（ふつうの図形と展開した部品の中の図形の合計）
  */
 export const buildLimits = {
-  lineFloats: MAX_LINE_FLOATS, entities: MAX_ENTITIES, kPlan: false, kMaxRows: 0,
+  lineFloats: MAX_LINE_FLOATS, entities: MAX_ENTITIES, kPlan: false, kMaxRows: 0, entitiesHard: MAX_ENTITIES_HARD,
   /** M の予算（budget.ts の値。検査の道具だけが小さくして、予算で切れる所を確かめる） */
   kGpuBytes: GPU_LINE_BUDGET, kCpuBytes: CPU_LINE_BUDGET, kSegments: K_MAX_SEGMENTS,
 };
@@ -1198,6 +1199,11 @@ export class Builder {
       || cpuLineBytes(n, lines, runs, curves) > buildLimits.kCpuBytes
       || kAllocBytes(n, lines, runs, curves, anchors) > buildLimits.kGpuBytes
       || kMaxRows(n, lines, runs, curves, anchors) > maxRows;
+  }
+
+  /** 図形の数が安全上限（ふつうの図形と展開した部品の中の図形の合計、D-163）に達した。これより後の図形は出さない */
+  get entityFull(): boolean {
+    return this.entKind.len >= buildLimits.entitiesHard;
   }
 
   /**

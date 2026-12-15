@@ -33,6 +33,8 @@ export const CPU_CURVE_BYTES = 111;
 export const CPU_RUN_BYTES = 8;
 /** 描く線分（仮の番号）の安全上限（暫定。100MB 級の見本でいちばん多い 920 万本に余裕を足した値。正式値は実機の速さで決める） */
 export const K_MAX_SEGMENTS = 12_000_000;
+/** 図形の数の安全上限（D-163 暫定）：ふつうの図形と展開した部品の中の図形の合計。150 万個（部品の展開を止める）はそのまま */
+export const MAX_ENTITIES_HARD = 3_000_000;
 /** 原点から遠い図面では K を使わない（暫定の安全対策、2026-12-07 承認・D-159 で維持。詳しくは kdraw.ts の説明） */
 export const K_FAR_LIMIT = 1_000_000;
 

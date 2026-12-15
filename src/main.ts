@@ -34,6 +34,7 @@ import {
   KIND, MAX_DEPTH, MAX_ENTITIES, MAX_EXPANSIONS, MAX_LINE_FLOATS, MAX_TEXTS, MAX_TRI_FLOATS, fitScene,
   type Bounds, type MissingCause, type MissingKind, type MissingReport,
 } from './render/geometry.ts';
+import { MAX_ENTITIES_HARD } from './render/budget.ts';
 import { hex1, layerTag } from './jww/names.ts';
 import { DETECT_BYTES, NATIVE_FORMATS, WEB_FORMATS, detectFormat, unsupportedReason, type DetectedFormat } from './formats/detect.ts';
 import { drawingsInZip, isZipHead, type ZipEntry } from './jww/zip.ts';
@@ -267,6 +268,7 @@ const MISSING_CAUSES: Record<MissingCause, string> = {
   expansions: `部品を展開した回数が上限（${MAX_EXPANSIONS.toLocaleString()} 回）に達しました`,
   depth: `部品の入れ子が ${MAX_DEPTH} 段を超えました`,
   budget: '線のデータの量が、アプリで扱える予算（GPU の線データ 140MB・本体の線分 500 万本相当）に達しました',
+  entitiesHard: `図形の数が安全のための上限（部品の中も合わせて ${MAX_ENTITIES_HARD.toLocaleString()} 個）に達しました`,
 };
 
 /** 計測で、一部未表示の図面だと知らせる文 */
