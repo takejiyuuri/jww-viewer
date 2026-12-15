@@ -1,0 +1,281 @@
+// 段階 A-3（D-163）：M（線分の数の代わりに量の予算で止める。K で描く図面だけ）を、アプリの経路でブラウザで確かめる。
+//   node tools/e2e-mdraw.mjs <100MB 級の図面 ...> [--far 遠い所の大きな図面] [--seq 150MB 195MB 195MB]
+// 開発用の切り替え {"kDraw":true,"mDraw":true}（CPU 本命は既定 ON）で、
+// 1. 100MB 級の図面を開く：K の予定で全部表示（欠けなし・一部未表示が出ない）・K で描く・描く線分の数が図面と同じ・
+//    いちばん後ろの線分の端点に吸着する・画面に何か描かれている・GPU の線データが予算の中
+// 2. 描画面を取り上げられて戻る：K を作り直して、読み直さずにそのまま（線分の数も同じ）
+// 3. 描画面が戻ったときに K が作れない（GPU のメモリ不足）：今の描き方のデータは作らず、K の予定なしで読み直す
+//    （線分 500 万本まで・一部未表示の警告と内訳・吸着は表示した線分だけ・知らせ）
+// 4. 開いたときに K が作れない（GPU のメモリ不足・シェーダが作れない）：同じく K の予定なしで読み直す（同じ図面で繰り返さない）
+// 5. 比べる検査の「K を止める」は、予算を超える図面では止めない（今の描き方のデータを作らない）
+// 6. 原点から 1km 超で今の描き方の予算を超える図面：裏で K の予定なしで読み直し、線分 500 万本まで・一部未表示
+// 7. 小さい図面：M を入れても開ける・欠けない・K で描く。M を切ると 100MB 級は今までどおり線分 500 万本で一部未表示
+// 8. 続けて開く（--seq、150→195→195MB など）：毎回開ける・ページが落ちない・欠けの原因が表示と合う・JS のメモリ
+// 図面の名前や中身は結果に出さない（数と時間だけ）
+import { chromium, devices } from 'playwright';
+import path from 'node:path';
+import fs from 'node:fs';
+import { startServer, projectRoot as root } from './serve.mjs';
+
+const args = process.argv.slice(2);
+const take = (flag, n) => { const i = args.indexOf(flag); if (i < 0) return []; return args.splice(i, n + 1).slice(1); };
+const far = take('--far', 1)[0] ?? null;
+const seqArg = (() => { const i = args.indexOf('--seq'); if (i < 0) return []; const r = args.splice(i).slice(1); return r; })();
+const bigs = args;
+const small = fs.readdirSync(path.join(root, 'samples')).filter((f) => f.endsWith('.jww')).sort().map((f) => path.join(root, 'samples', f));
+const tag = (f) => `${(fs.statSync(f).size / 1e6).toFixed(0)}MB`;
+
+const srv = await startServer({ port: 5371, host: false, quiet: true });
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--js-flags=--max-old-space-size=8192', '--enable-precise-memory-info'] });
+const context = await browser.newContext({ ...devices['iPhone 14 Pro'], hasTouch: true });
+let page = null;
+const errors = [];
+let failures = 0;
+const check = (msg, ok, info) => {
+  if (ok) console.log(`OK  ${msg}`);
+  else { failures++; console.log(`NG  ${msg}`, info === undefined ? '' : JSON.stringify(info)); }
+};
+const t0 = Date.now();
+
+/** 新しいページ（開発用の切り替えを入れて開き直す）。patch はページの読み込み前に入れる差し替え */
+async function fresh(dev, patch = null) {
+  if (page) await page.close();
+  page = await context.newPage();
+  page.on('console', (m) => { if (m.type() === 'error' && !/GL Driver|GPU stall/.test(m.text())) errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+  page.on('crash', () => errors.push('crash'));
+  if (patch) await page.addInitScript(patch);
+  await page.goto(srv.url, { waitUntil: 'networkidle' });
+  await page.evaluate((d) => {
+    localStorage.clear();
+    if (d) localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify(d));
+  }, dev);
+  await page.reload({ waitUntil: 'networkidle' });
+}
+const settled = (name, ms = 300000) => page.waitForFunction((n) => document.getElementById('title')?.textContent === n && !window.__jww.active
+  && document.getElementById('loading').classList.contains('hidden'), name, { timeout: ms, polling: 250 }).then(() => true, () => false);
+async function open(file) {
+  const t = Date.now();
+  await page.setInputFiles('#file', file);
+  const ok = await settled(path.basename(file));
+  await page.waitForTimeout(800);
+  return { ok, ms: Date.now() - t };
+}
+/** 表示中の図面の様子（数だけ） */
+const look = () => page.evaluate(async () => {
+  const app = window.__jww;
+  const { segsOf } = await import('/src/render/segs.ts');
+  const { stageEntries } = await import('/src/stagelog.ts');
+  const sc = app.scene;
+  const r = app.renderer;
+  const out = {
+    scene: !!sc, title: document.getElementById('title')?.textContent ?? '',
+    segs: sc ? segsOf(sc).count : 0, phys: sc ? sc.linePos.length / 4 : 0, entities: sc?.entities.count ?? 0,
+    kPlan: sc?.kPlan ?? false, dropped: sc?.kPlanDropped ?? null, causes: sc?.missing?.causes ?? null,
+    badge: !document.getElementById('btn-missing').classList.contains('hidden'),
+    method: r.lineMethod.method, fallback: r.lineMethod.fallback ?? null, kSegs: r.lineMethod.stats?.segments ?? null,
+    kAlloc: r.lineMethod.stats?.allocBytes ?? null, overBudget: r.overBudget, lineCount: r.lineCount,
+    hint: document.getElementById('hint').textContent ?? '',
+    welcome: !document.getElementById('welcome').classList.contains('hidden'),
+    stages: stageEntries().slice(-40).map((e) => `${e.s}${e.a !== undefined ? `:${e.a}` : ''}`),
+    heapMB: Math.round((performance.memory?.usedJSHeapSize ?? 0) / 1e6),
+    snap: null, snapFar: null,
+  };
+  if (sc && app.snapIndex) {
+    // いちばん後ろの吸着する線分の端点（描いた線分の中）に吸着するか。吸着した線分は描く線分の中か
+    const R = segsOf(sc);
+    const p = new Float64Array(2);
+    for (let i = R.count - 1; i >= Math.max(0, R.count - 100000); i--) {
+      if (R.snap(i) === 0) continue;
+      R.pointOf(i, false, p);
+      const g = app.snapIndex.query(p[0], p[1], 0.5);
+      const near = app.snapIndex.nearestLine(p[0], p[1], 0.5);
+      out.snap = { i, kind: g.kind, err: Math.hypot(g.x - p[0], g.y - p[1]), nearIn: near.index >= 0 && near.index < R.count && R.entity(near.index) < sc.entities.count };
+      break;
+    }
+  }
+  return out;
+});
+const missingText = () => page.evaluate(() => { window.__jww.showMissing(); return document.getElementById('missing-panel').textContent ?? ''; });
+const closeSheets = () => page.evaluate(() => window.__jww.openSheet(null));
+const loseRestore = () => page.evaluate(async () => {
+  const gl = window.__jww.renderer.gl;
+  const ext = gl.getExtension('WEBGL_lose_context');
+  const c = gl.canvas;
+  const lost = new Promise((r) => c.addEventListener('webglcontextlost', () => r(true), { once: true }));
+  ext.loseContext();
+  await lost;
+  await new Promise((r) => setTimeout(r, 300));
+  const back = new Promise((r) => c.addEventListener('webglcontextrestored', () => r(true), { once: true }));
+  ext.restoreContext();
+  await back;
+  await new Promise((r) => setTimeout(r, 1500));
+});
+const blank = async () => {
+  const shot = await page.locator('#gl').screenshot();
+  return shot.length < 3000;
+};
+const nowCheck = (label, s, cause) => {
+  check(`${label}：K の予定なしで読み直し、線分 500 万本まで・一部未表示（原因「${cause}」）・今の描き方で描く`,
+    s.scene && !s.kPlan && s.segs <= 5_000_000 && s.segs >= 4_990_000 && s.badge && (s.causes ?? []).includes(cause) && s.method === 'lines' && s.overBudget === null,
+    { segs: s.segs, kPlan: s.kPlan, causes: s.causes, badge: s.badge, method: s.method, fallback: s.fallback });
+  check(`${label}：吸着は表示した線分だけ（いちばん後ろの線分の端の点に吸着）`, s.snap && s.snap.kind !== 'free' && s.snap.err < 1e-3 && s.snap.nearIn, s.snap);
+};
+
+// ---------------- 1〜5：100MB 級 ----------------
+for (const f of bigs) {
+  const name = path.basename(f);
+  const T = tag(f);
+  await fresh({ kDraw: true, mDraw: true });
+  const o = await open(f);
+  const s = await look();
+  console.log(`--  ${T}：開く ${(o.ms / 1000).toFixed(1)} 秒（swiftshader）・描く線分 ${s.segs.toLocaleString()}（実 ${s.phys.toLocaleString()}）・図形 ${s.entities.toLocaleString()}・GPU 確保 ${s.kAlloc ? (s.kAlloc / 1e6).toFixed(1) : '-'}MB・JS ${s.heapMB}MB・原因 ${JSON.stringify(s.causes)}`);
+  check(`1 ${T}：M で開ける`, o.ok && s.scene, { ok: o.ok, title: s.title === name });
+  check(`1 ${T}：K の予定で読み、K で描く（描く線分の数が図面と同じ、GPU 確保が予算の中）`,
+    s.kPlan && s.method === 'k' && s.kSegs === s.segs && s.kAlloc <= 140_000_000 && s.stages.includes('m-plan:1'), { kPlan: s.kPlan, method: s.method, kSegs: s.kSegs, segs: s.segs, kAlloc: s.kAlloc });
+  if (s.causes === null) check(`1 ${T}：全部表示（一部未表示が出ない）`, !s.badge, s);
+  else {
+    const txt = await missingText();
+    await closeSheets();
+    check(`1 ${T}：一部未表示なら、原因は予算か図形の上限で、内訳にも同じ原因が出る（${s.causes.join('・')}）`,
+      s.badge && !s.causes.includes('lines') && (s.causes.includes('budget') ? /予算/.test(txt) : true) && (s.causes.includes('entities') ? /部品/.test(txt) || /図形/.test(txt) : true), { causes: s.causes, txt: txt.slice(0, 200) });
+  }
+  // 円の線分の継ぎ目は端点ではないので「線の上」に吸着する（単精度の位置との差は 1e-3 mm 未満）
+  check(`1 ${T}：いちばん後ろの線分の端の点に吸着し、吸着した線分は描く線分の中`, s.snap && s.snap.kind !== 'free' && s.snap.err < 1e-3 && s.snap.nearIn, s.snap);
+  check(`1 ${T}：画面に何か描かれている`, !(await blank()));
+
+  // 2. 描画面を取り上げられて戻る
+  await loseRestore();
+  const s2 = await look();
+  check(`2 ${T}：描画面が戻ると K を作り直し、読み直さない（線分の数も同じ）`, s2.method === 'k' && s2.segs === s.segs && s2.kPlan && !s2.stages.includes('m-reload:' + Math.round(fs.statSync(f).size / 1048576)) && !s2.stages.some((x) => x.startsWith('m-over')), { method: s2.method, segs: s2.segs, st: s2.stages.slice(-8) });
+
+  // 5. 比べる検査の「K を止める」
+  const p5 = await page.evaluate(() => {
+    const app = window.__jww, r = app.renderer;
+    r.kPaused = true;
+    r.setScene(app.scene);
+    const out = { method: r.lineMethod.method, refused: r.pauseRefused, lineCount: r.lineCount };
+    r.kPaused = false;
+    r.setScene(app.scene);
+    app.requestDraw(true);
+    return out;
+  });
+  if (s.segs > 5_000_000) check(`5 ${T}：予算を超える図面は、比べる検査の間も K のまま（今の描き方のデータを作らない）`, p5.method === 'k' && p5.refused && p5.lineCount === 0, p5);
+
+  // 3. 描画面が戻ったときに K が作れない（GPU のメモリ不足）
+  if (s.segs > 5_000_000) {
+    await page.evaluate(() => {
+      const P = WebGL2RenderingContext.prototype;
+      window.__origGetError = P.getError;
+      P.getError = function () { return this.OUT_OF_MEMORY; };
+    });
+    await loseRestore();
+    const ok3 = await settled(name);
+    await page.waitForTimeout(1000);
+    const s3 = await look();
+    await page.evaluate(() => { WebGL2RenderingContext.prototype.getError = window.__origGetError; });
+    check(`3 ${T}：描画面が戻って K が作れないと、線を描かない（m-over）→ 読み直す（m-reload）`, ok3 && s3.stages.some((x) => x.startsWith('m-over')) && s3.stages.some((x) => x.startsWith('m-reload')), s3.stages.slice(-14));
+    nowCheck(`3 ${T}`, s3, 'lines');
+    check(`3 ${T}：読み直したことを知らせる`, /扱える量まで読み直しました/.test(s3.hint), s3.hint);
+    const txt = await missingText();
+    await closeSheets();
+    check(`3 ${T}：一部未表示の内訳に線分の上限の原因が出る`, /線分/.test(txt), txt.slice(0, 160));
+    check(`3 ${T}：画面に何か描かれている`, !(await blank()));
+  }
+}
+
+// 4. 開いたときに K が作れない
+if (bigs.length) {
+  const f = bigs.find((x) => fs.statSync(x).size > 100e6) ?? bigs[0];
+  const name = path.basename(f), T = tag(f);
+  const oom = () => {
+    const P = WebGL2RenderingContext.prototype;
+    const o = P.getError;
+    P.getError = function () { return window.__noOOM ? o.call(this) : this.OUT_OF_MEMORY; };
+  };
+  await fresh({ kDraw: true, mDraw: true }, oom);
+  const o = await open(f);
+  await page.waitForTimeout(1500);
+  const s = await look();
+  if (s.segs <= 5_000_000 && s.kPlan) {
+    console.log(`--  4 ${T}：この図面は今の描き方の予算の中（K が作れなければ今の描き方で描くだけ）`);
+  } else {
+    check(`4 ${T}：開いたときに K が作れない（GPU のメモリ不足）と、K の予定なしで読み直して開ける`, o.ok && s.stages.some((x) => x.startsWith('m-over')) && s.stages.some((x) => x.startsWith('m-reload')), s.stages.slice(-16));
+    nowCheck(`4 ${T}（メモリ不足）`, s, 'lines');
+    check(`4 ${T}：読み直しは 1 回だけ（同じ図面で繰り返さない）`, s.stages.filter((x) => x.startsWith('m-reload')).length === 1, s.stages.slice(-16));
+  }
+  const shader = () => {
+    const P = WebGL2RenderingContext.prototype;
+    const o = P.getProgramParameter;
+    const src = P.shaderSource;
+    // K のシェーダ（曲線の表を読む頂点シェーダ）だけ、つなぐのに失敗させる
+    P.shaderSource = function (sh, s) { if (/uRuns/.test(s)) window.__kShader = sh; return src.call(this, sh, s); };
+    const att = P.attachShader;
+    P.attachShader = function (prog, sh) { if (sh === window.__kShader) window.__kProg = prog; return att.call(this, prog, sh); };
+    P.getProgramParameter = function (prog, pname) { return pname === this.LINK_STATUS && prog === window.__kProg ? false : o.call(this, prog, pname); };
+  };
+  await fresh({ kDraw: true, mDraw: true }, shader);
+  const o2 = await open(f);
+  await page.waitForTimeout(1500);
+  const s2 = await look();
+  if (!(s2.segs <= 5_000_000 && s2.kPlan)) {
+    check(`4 ${T}：K のシェーダが作れないと、K の予定なしで読み直して開ける`, o2.ok && s2.stages.some((x) => x.startsWith('m-over')) && s2.stages.some((x) => x.startsWith('m-reload')), s2.stages.slice(-16));
+    nowCheck(`4 ${T}（シェーダ）`, s2, 'lines');
+  }
+}
+
+// 6. 原点から 1km 超で予算を超える
+if (far) {
+  await fresh({ kDraw: true, mDraw: true });
+  const o = await open(far);
+  const s = await look();
+  check('6 1km 超で予算を超える図面：裏で K の予定なしに読み直し（m-far）、今の描き方で描く', o.ok && s.dropped === 'far' && s.stages.includes('m-far') && s.method === 'lines' && s.fallback === 'far', { dropped: s.dropped, method: s.method, fallback: s.fallback });
+  nowCheck('6 1km 超', s, 'lines');
+}
+
+// 7. 小さい図面
+{
+  await fresh({ kDraw: true, mDraw: true });
+  let good = 0;
+  const bad = [];
+  for (const f of small) {
+    const o = await open(f);
+    const s = await look();
+    // 円・円弧の無い図面（持たない円が無い）は K を使わず今の描き方（今までと同じ）
+    if (o.ok && s.kPlan && !s.badge && s.causes === null && (s.method === 'k' || s.fallback === 'not-lazy')) good++;
+    else bad.push({ f: small.indexOf(f), ok: o.ok, kPlan: s.kPlan, method: s.method, fallback: s.fallback, causes: s.causes });
+  }
+  check(`7 小さい図面 ${small.length} 枚：M を入れても開け、欠けず、K の予定で K で描く（円・円弧の無い図面は今の描き方）`, good === small.length, bad);
+  if (bigs.length) {
+    const f = bigs.find((x) => fs.statSync(x).size > 100e6) ?? bigs[0];
+    await fresh({ kDraw: true });
+    await open(f);
+    const s = await look();
+    check(`7 M を切ると（K だけ）、今までどおり K の予定なしで読む（線分 500 万本まで）`, !s.kPlan && s.segs <= 5_000_000 && s.stages.includes('m-plan:0'), { kPlan: s.kPlan, segs: s.segs });
+  }
+}
+
+// 8. 続けて開く
+if (seqArg.length) {
+  await fresh({ kDraw: true, mDraw: true });
+  const rows = [];
+  for (const f of seqArg) {
+    const o = await open(f);
+    const s = await look();
+    let txt = '';
+    if (s.badge) { txt = await missingText(); await closeSheets(); }
+    rows.push({ T: tag(f), ok: o.ok, sec: +(o.ms / 1000).toFixed(1), segs: s.segs, ent: s.entities, causes: s.causes, method: s.method, heapMB: s.heapMB, kAllocMB: s.kAlloc ? +(s.kAlloc / 1e6).toFixed(1) : null });
+    const causeTextOk = !s.causes || s.causes.every((c) => (c === 'budget' ? /予算/.test(txt) : c === 'entitiesHard' ? /安全のための上限/.test(txt) : c === 'lines' ? /線分/.test(txt) : true));
+    check(`8 続けて開く ${tag(f)}：開ける・K の予定で読む・K なら GPU 確保が予算の中（円が無ければ今の描き方で 500 万本まで）・欠けの原因が内訳と合う`,
+      o.ok && s.scene && s.kPlan && (s.method === 'k' ? s.kAlloc <= 140_000_000 : s.segs <= 5_000_000 && s.fallback === 'not-lazy') && causeTextOk && s.badge === !!s.causes, { ...rows.at(-1), badge: s.badge, txt: txt.slice(0, 120) });
+    check(`8 続けて開く ${tag(f)}：吸着は表示した線分だけ`, s.snap && s.snap.kind !== 'free' && s.snap.nearIn, s.snap);
+  }
+  console.log('--  続けて開く：' + rows.map((r) => `${r.T} ${r.sec}秒 線分${(r.segs / 1e6).toFixed(2)}百万 図形${(r.ent / 1e6).toFixed(2)}百万 ${r.causes ? `欠け(${r.causes.join('・')})` : '欠けなし'} GPU確保${r.kAllocMB}MB JS${r.heapMB}MB`).join(' → '));
+}
+
+check('ページのエラー・落ちなし', errors.length === 0, errors.slice(0, 5));
+console.log(`\n${Math.round((Date.now() - t0) / 1000)} 秒`);
+console.log(failures ? `${failures} 件の NG` : 'すべて OK');
+await browser.close();
+await srv.close?.();
+process.exit(failures ? 1 : 0);
