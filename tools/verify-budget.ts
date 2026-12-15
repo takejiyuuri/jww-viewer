@@ -1,6 +1,6 @@
 // 段階 A-3（D-163）：M（線分の数の代わりに量の予算で止める）と図形の数の安全上限の確かめ（ブラウザ不要）。
 //   node --experimental-transform-types tools/verify-budget.ts [図面のパス ...]
-// 1. 予算の値（GPU の線データ 140,000,000 バイト・本体の線分 500 万本相当・今の描き方 500 万本・図形 150 万個／合計 300 万個）
+// 1. 予算の値（GPU の線データ 140,000,000 バイト・本体の線分 500 万本相当・今の描き方 500 万本・図形 150 万個／合計 500 万個）
 // 2. 合成図面（線・円・円弧・楕円・破線・部品）を、予算を小さくした K の予定で読み、4 つの予算（GPU・本体・描く線分・行の数）の
 //    どれで止めても：表を実際に作った量が予算の中・予算の近くまで使っている・欠けた原因は「予算」・欠けた図形の数え・
 //    描いた線分は上限なしで読んだものの頭と 1 つも違わない・曲線の範囲が正しい・吸着は描いた図形にだけ当たる
@@ -152,7 +152,7 @@ async function loadBuf(buf: ArrayBuffer, name: string): Promise<{ scene: Scene; 
 check('予算の値：GPU の線データ 140,000,000 バイト・今の描き方 500 万本・本体の線分 500 万本相当（1 本 29 バイト）',
   GPU_LINE_BUDGET === 140_000_000 && NOW_MAX_SEGMENTS === 5_000_000 && CPU_LINE_BUDGET === 5_000_000 * 29 && MAX_LINE_FLOATS / 4 === NOW_MAX_SEGMENTS,
   { GPU_LINE_BUDGET, NOW_MAX_SEGMENTS, CPU_LINE_BUDGET, MAX_LINE_FLOATS });
-check('図形の数：150 万個（部品の展開を止める）はそのまま・合計の安全上限 300 万個', MAX_ENTITIES === 1_500_000 && MAX_ENTITIES_HARD === 3_000_000,
+check('図形の数：150 万個（部品の展開を止める）はそのまま・合計の安全上限 500 万個（D-165）', MAX_ENTITIES === 1_500_000 && MAX_ENTITIES_HARD === 5_000_000,
   { MAX_ENTITIES, MAX_ENTITIES_HARD });
 check('描く線分の安全上限（暫定）が今の描き方より大きい', K_MAX_SEGMENTS > NOW_MAX_SEGMENTS, { K_MAX_SEGMENTS });
 check('既定では K の予定は入っていない（読み込みごとに worker が入れる）', buildLimits.kPlan === false);
