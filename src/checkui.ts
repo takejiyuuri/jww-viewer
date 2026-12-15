@@ -621,6 +621,8 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
       const P = (on: boolean): Step => ({ key: prev.key, sample: false, name: prev.name, on, target: false });
       plan = [P(!usualOn), T(!usualOn), P(usualOn), T(usualOn)];
     }
+    // K（円を GPU で描く、段階 A-2）が入っていても、比べる間は本命も従来の形も今の描き方にそろえる（本体の形どうしを画素で比べるため）
+    if (stage5().kDraw) { app.renderer.kPaused = true; rep.kPaused = true; }
     for (const st of plan) {
       await tick(`${step + 1}/${plan.length} 回目を${st.on ? '本命' : '従来の形'}で開き直しています`);
       const r = await openOnce(st.key, st.sample, st.name, st.on, st.target);
@@ -647,6 +649,14 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     }
     stage('lc-stop', K2_STOP[ctl.reason ?? 'error'], step);
   } finally {
+    // K をそろえていたら元に戻し、表示中の図面をふだんの描き方で送り直す
+    if (app.renderer.kPaused) {
+      app.renderer.kPaused = false;
+      if (app.scene && app.renderer.lineMethod.fallback === 'paused') {
+        app.renderer.setScene(app.scene);
+        app.requestDraw(true);
+      }
+    }
     // 後片付け：検査が始めた読み込みが残っていれば取りやめ、進めている読み込みが終わるのを待つ。
     // 表示中の図面がふだんの形でなければ、画面が前に出ているときにふだんの形で 1 回だけ開き直す
     setStageListener(null);
