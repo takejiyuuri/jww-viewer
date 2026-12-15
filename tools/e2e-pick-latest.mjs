@@ -53,7 +53,10 @@ const holdFile = (name) => page.evaluate((n) => {
   window.__releaseFile = null;
   File.prototype.arrayBuffer = function () {
     if (this.name !== n) return orig.call(this);
-    return new Promise((res, rej) => { window.__releaseFile = () => orig.call(this).then(res, rej); });
+    return new Promise((res, rej) => {
+      window.__releaseFile = () => orig.call(this).then(res, rej);
+      window.__failFile = () => rej(new DOMException('読み出しの失敗', 'NotReadableError'));
+    });
   };
 }, name);
 const unholdFile = () => page.evaluate(() => { if (window.__origFileAB) File.prototype.arrayBuffer = window.__origFileAB; });
@@ -113,7 +116,7 @@ await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.str
     await page.waitForTimeout(800);
     const s = await state();
     if (ok && s.title === nn && s.scene && !s.released && !/前の図面に戻しました/.test(s.hint)) good++;
-    else bad.push({ k, ok, title: s.title === nameA ? 'A' : s.title === nameB ? 'B' : s.title, released: s.released, loading: s.loading });
+    else bad.push({ k, ok, title: s.title === nameA ? 'A' : s.title === nameB ? 'B' : s.title, released: s.released, loading: s.loading, st: (await stages()).slice(-30).join(' ') });
     if (!ok) await settled(nameA, 10000);
   }
   check('1 開けないファイルを選んですぐ別の図面を選ぶ（前の図面を手放す設定）：6 回とも、あとの図面が開き前の図面に戻らない', good === 6, bad);
@@ -230,6 +233,46 @@ await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.str
   const s = await state();
   check('6 前の図面を出し直している途中に別の図面を選ぶと、選んだ図面が開き、そのあと前の図面に戻らない',
     ok && s.title === nameC && s.scene && !s.released && !/前の図面に戻しました/.test(s.hint), s);
+}
+
+// 7. 開けないファイルの解析の途中で別の図面を選び、その読み出しが遅い：前の図面の出し直しは始めず、選んだ図面が開く。
+//    選んだ図面も読み出せなければ、そのとき前の図面を出し直す
+{
+  await page.setInputFiles('#file', fileA);
+  await settled(nameA);
+  await countLoads();
+  await holdFile(nameB);
+  await page.setInputFiles('#file', broken);
+  await page.waitForFunction(() => window.__loads.length > 0, null, { timeout: 10000 });
+  await page.setInputFiles('#file', fileB);
+  await page.waitForFunction(() => typeof window.__releaseFile === 'function', null, { timeout: 10000 });
+  // 開けないファイルの解析が失敗し終わるまで待つ（ここで前の図面の出し直しを預ける）
+  await page.waitForTimeout(1500);
+  const mid = await state();
+  const st1 = await stages();
+  // 選んだのが出し直しより先なら預ける（restore-later）。出し直しが先に始まっていれば、選んだ時点でやめる（どちらも出し直しは終わらない）
+  check('7a 選んだ図面の読み出し中は、前の図面を出し直さず、読み込み中のまま', (st1.includes('restore-later') || st1.includes('restore')) && !st1.includes('restore-ok') && mid.loading && !mid.scene,
+    { loading: mid.loading, scene: mid.scene, st: st1.slice(-10) });
+  await page.evaluate(() => window.__releaseFile());
+  const ok = await settled(nameB);
+  await page.waitForTimeout(1500);
+  const s7 = await state();
+  check('7a 読み出しが終わると選んだ図面が開き、前の図面に戻らない', ok && s7.title === nameB && !s7.released && !/前の図面に戻しました/.test(s7.hint), s7);
+
+  await page.setInputFiles('#file', fileA);
+  await settled(nameA);
+  await holdFile(nameB);
+  await page.setInputFiles('#file', broken);
+  await page.waitForTimeout(300);
+  await page.setInputFiles('#file', fileB);
+  await page.waitForFunction(() => typeof window.__failFile === 'function', null, { timeout: 10000 });
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => window.__failFile());
+  const ok2 = await settled(nameA);
+  await page.waitForTimeout(800);
+  const s8 = await state();
+  check('7b 選んだ図面も読み出せなければ、そのとき前の図面を出し直す', ok2 && s8.title === nameA && s8.scene && !s8.released, s8);
+  await unholdFile();
 }
 await page.evaluate(() => localStorage.removeItem('jww-viewer:dev-stage5'));
 

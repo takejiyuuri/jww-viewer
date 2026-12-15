@@ -519,6 +519,11 @@ export class App {
   private pendingOpen: (() => void) | null = null;
   /** いま読み出している図面の見分け（最近の一覧の鍵、選んだファイルの名前・大きさ・日時）。同じ図面をまた選んだら預けない */
   private earlyId = '';
+  /**
+   * I-105：開けなかったので前の図面を出し直すところで、利用者が選んだ別の図面を読み出している途中だった。
+   * 出し直しは始めずに（選んだ図面を優先）ここに預け、選んだ図面が開けなかったときだけ出し直す。値は開けなかった理由
+   */
+  private restoreAfterPick: string | null = null;
   /** 読み込み中の図面の決着を、待っている側（渡された図面の写しの片付け）へ知らせる */
   private loadSettle: () => void = () => {};
   /** 読み込み中の案内文（いまの段階）。受け取り中の知らせのあとで案内文を戻すのに使う */
@@ -953,6 +958,15 @@ export class App {
     return true;
   }
 
+  /** 預けていた前の図面の出し直し（restoreAfterPick）を始める。始めたら true */
+  private resumeRestore(): boolean {
+    const m = this.restoreAfterPick;
+    if (!m || !this.released || this.active || this.earlyReading) return false;
+    this.restoreAfterPick = null;
+    void this.restoreReleased(m);
+    return true;
+  }
+
   /**
    * 読み出し中に選ばれた図面を預ける（いちばん新しい選択だけを残す）。いま読み出している図面と同じなら、
    * それがいちばん新しい選択なので預けない（前に預けた別の図面も取りやめる。同じ図面を二重に読み出さない）
@@ -972,6 +986,8 @@ export class App {
    */
   private cancelEarlyLoading(seq: number, reopenList = false): boolean {
     if (this.loadSeq !== seq || this.active) return false;
+    // 選んだ図面を開けなかった。前の図面の出し直しを預けていれば、ここで出し直す（読み込み中はそのまま）
+    if (this.resumeRestore()) return true;
     el('loading').classList.add('hidden');
     const dropped = this.dropLineless();
     if (reopenList) {
@@ -991,6 +1007,8 @@ export class App {
    */
   load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode, noK = false): Promise<void> {
     this.loadSeq++;
+    // 預けていた前の図面の出し直しは、この読み込みが引き継ぐ（開ければ要らない。開けなければ、この読み込みの失敗で出し直す）
+    this.restoreAfterPick = null;
     this.lastMe = null;
     // 前の図面の読み込みはここで打ち切るので、待っている側には終わったと知らせる
     this.loadSettle();
@@ -1302,6 +1320,15 @@ export class App {
   private async restoreReleased(message: string): Promise<void> {
     const r = this.released;
     if (!r) return;
+    // 利用者が選んだ別の図面を読み出している途中なら、そちらを優先する（出し直しで読み込みの回数を進めると、選んだ図面が開かなくなる）
+    if (this.earlyReading) {
+      this.restoreAfterPick = message;
+      stage('restore-later');
+      // 選んだ図面の読み込み中は出したままにする（開けなかった読み込みの片付けで消えているため）
+      el('loading').classList.remove('hidden');
+      return;
+    }
+    this.restoreAfterPick = null;
     const seq = ++this.loadSeq;
     const me = {};
     this.active = me;
@@ -1607,6 +1634,11 @@ export class App {
    */
   private fail(message: string): void {
     const text = `読み込めませんでした: ${message}`;
+    // 選んだ図面を開けなかった。前の図面の出し直しを預けていれば、ここで出し直す
+    if (!this.active && this.resumeRestore()) {
+      this.hint(text, 6000);
+      return;
+    }
     if (this.active) {
       // ほかの図面を読み込んでいる途中なら、その「読み込み中」は消さない（受け取り中に出した名前は戻す）。
       // 縦向きでは知らせが読み込み中の幕の下に隠れるので、幕の文にも添える
