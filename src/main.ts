@@ -1456,10 +1456,13 @@ export class App {
 
   /**
    * 表示中の図面が、K の予定についてふだんの形で開いたものか（比べる検査の後片付けが見る）。
-   * 検査が K の予定なしで開いた図面はふだんの形でない。この端末で K が使えず読み直した図面は、ふだんの形とみなす（開き直しても同じになるため）
+   * 検査が K の予定なしで開いて線分の上限で欠けた図面はふだんの形でない。線分の上限で欠けていない図面と、
+   * この端末で K が使えず読み直した図面は、ふだんの形とみなす（開き直しても同じになるため）
    */
   get shownKUsual(): boolean {
     if (!this.shownNoK || !this.kPlanWanted()) return true;
+    // 線分 500 万本の上限で欠けていなければ、K の予定で読んでも同じ中身（予算の中なら 1 バイトも違わない、verify-budget）
+    if (this.scene && !this.scene.missing?.causes.includes('lines')) return true;
     const tag = this.shownSample ? `sample:${this.info?.name ?? ''}` : this.shownKey;
     return !!tag && this.noKReloadKey === tag;
   }
