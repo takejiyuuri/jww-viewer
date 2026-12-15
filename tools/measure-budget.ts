@@ -1,7 +1,8 @@
 // 段階 A-1（D-159）：大きな図面で「表示するのに要る量」を種類ごとに数え（数えた量）、PC で測ったメモリ（実測）と分けて出す。
 //   node --experimental-transform-types tools/measure-budget.ts [--json 出力先] 図面 ...
 // - 1 枚ずつ別の子プロセスで、ふだんと同じ形（CPU 本命：円の線分を持たない・吸着索引の段・円を 1 件）で読む。
-//   「今の上限」（線分 500 万本・図形 150 万個）と「上限なし」（全部を表示するのに要る量。道具だけが上限を上げる＝buildLimits）の 2 通り
+//   「今の上限」（線分 500 万本・図形 150 万個）と「上限なし」（全部を表示するのに要る量。道具だけが上限を上げる＝buildLimits）と、
+//   段階 A-3（D-163）の「K の予定」（M：線分の数の代わりに量の予算で止める。アプリで M・K が入っているときの読み方）の 3 通り
 // - 数えた量（配列のバイト数を足したもの。文字だけは中身の長さからの推定）：
 //   本体（CPU）：実の線分／円の式と区切り／図形の表（属性）／文字／塗り／点・吸着点／そのほか／吸着の索引
 //   GPU：今の描き方（線分 1 本 28 バイト＋塗り＋点）と K（区切り・目次・線の表・曲線の表・目印の点。テクスチャの行の余白も含めた確保量も）
@@ -19,7 +20,7 @@ const CPU_SEG_BUDGET = 5_000_000;
 const MB = (b: number): number => Math.round(b / 1e5) / 10;
 
 interface ChildResult {
-  file: string; fileMB: number; mode: 'capped' | 'full';
+  file: string; fileMB: number; mode: 'capped' | 'full' | 'plan';
   loadMs: number; snapMs: number; kMs: number;
   entities: number; segs: number; physSegs: number; curves: number; texts: number; tris: number;
   cut: string[] | null;
@@ -33,14 +34,16 @@ interface ChildResult {
 }
 
 /** 子プロセス：1 枚を読んで数え、JSON を 1 行出す */
-async function child(path: string, mode: 'capped' | 'full'): Promise<void> {
+async function child(path: string, mode: 'capped' | 'full' | 'plan'): Promise<void> {
   const { loadDrawing } = await import('../src/formats/load.ts');
   const { lineTable, buildLimits } = await import('../src/render/builder.ts');
   const { SnapIndex, snapTable } = await import('../src/measure/snap.ts');
   const { kPrecheck, kSize, kTables, K_TEX_W } = await import('../src/render/kdraw.ts');
   const { UPLOAD_CHUNK_BYTES } = await import('../src/render/renderer.ts');
   lineTable.lazy = true; snapTable.levels = true; snapTable.curves = true;
-  if (mode === 'full') { buildLimits.lineFloats = 400_000_000; buildLimits.entities = 50_000_000; }
+  if (mode === 'full') { buildLimits.lineFloats = 400_000_000; buildLimits.entities = 50_000_000; buildLimits.entitiesHard = 50_000_000; }
+  // K の予定：端末のテクスチャの大きさの上限は、iPhone の WebGL2 の値（16384）とする
+  if (mode === 'plan') { buildLimits.kPlan = true; buildLimits.kMaxRows = 16384; }
   const status = (): Record<string, number> => {
     const o: Record<string, number> = {};
     for (const l of readFileSync('/proc/self/status', 'utf8').split('\n')) {
@@ -130,7 +133,7 @@ function report(r: ChildResult): string {
   const gNow = r.gpuNow.lines + r.gpuNow.fills + r.gpuNow.dots;
   const kLines = r.k && !r.k.usable ? r.k.order + r.k.lines + r.k.curves : null;
   const lines: string[] = [];
-  lines.push(`■ ${r.file}（${r.fileMB}MB）・${r.mode === 'full' ? '上限なし（全部を表示するのに要る量）' : '今の上限（500 万本・150 万個）'}`);
+  lines.push(`■ ${r.file}（${r.fileMB}MB）・${r.mode === 'full' ? '上限なし（全部を表示するのに要る量）' : r.mode === 'plan' ? 'K の予定（M：量の予算で止める）' : '今の上限（500 万本・150 万個）'}`);
   lines.push(`  図形 ${r.entities.toLocaleString()}・描く線分 ${r.segs.toLocaleString()}（本体が持つ実の線分 ${r.physSegs.toLocaleString()}）・円の式 ${r.curves.toLocaleString()}・文字 ${r.texts.toLocaleString()}・塗りの三角形 ${r.tris.toLocaleString()}${r.cut ? `・上限で欠けた（${r.cut.join('・')}）` : '・欠けなし'}`);
   lines.push(`  【数えた量・本体】合計 ${MB(cpuTotal)}MB：${Object.entries(r.cpu).map(([k, v]) => `${k} ${MB(v)}`).join('・')}（文字は推定）`);
   const dataBytes = cpuTotal - r.cpu['吸着の索引'] - r.cpu['文字'];
@@ -149,7 +152,7 @@ function report(r: ChildResult): string {
 
 const args = process.argv.slice(2);
 if (args[0] === '--child') {
-  await child(args[1], args[2] as 'capped' | 'full');
+  await child(args[1], args[2] as 'capped' | 'full' | 'plan');
 } else {
   let jsonOut: string | null = null;
   if (args[0] === '--json') { jsonOut = args[1]; args.splice(0, 2); }
@@ -159,7 +162,7 @@ if (args[0] === '--child') {
   }
   const all: ChildResult[] = [];
   for (const f of args) {
-    for (const mode of ['capped', 'full'] as const) {
+    for (const mode of ['capped', 'full', 'plan'] as const) {
       const r = spawnSync(process.execPath, [...process.execArgv, '--max-old-space-size=12000', '--expose-gc', process.argv[1], '--child', f, mode], { encoding: 'utf8', maxBuffer: 1 << 26 });
       const line = r.stdout.split('\n').find((l) => l.startsWith('{'));
       if (r.status !== 0 || !line) {
