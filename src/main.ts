@@ -1647,7 +1647,9 @@ export class App {
     const origins = new Map(this.keptOrigins);
     for (const c of this.chains) {
       const o = this.origins.get(c.id);
-      if (o) origins.set(chainKeyOf(c), o);
+      // 動かしていない起点（列の最初の端）は控えない（読み直した図面でも列を作るときに同じ所に置かれる）
+      const d = defaultOrigin(c);
+      if (o && (o.x !== d.x || o.y !== d.y)) origins.set(chainKeyOf(c), o);
     }
     const active = this.activeChain >= 0 ? this.chainById(this.activeChain) : undefined;
     const worth = this.records.length > 0 || this.points.length > 0 || origins.size > 0 || this.ruishinOn;

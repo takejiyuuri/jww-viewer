@@ -175,7 +175,7 @@ for (const f of bigs) {
           if (R.snap(i) === 0) continue;
           R.pointOf(i, false, p);
           const g = app.snapIndex.query(p[0], p[1], 0.5);
-          if (g.kind !== 'free') return { x: g.x, y: g.y, glayer: g.glayer, kind: g.kind, scale: null };
+          if (g.kind === 'endpoint') return { x: g.x, y: g.y, glayer: g.glayer, kind: g.kind, scale: null };
         }
         return null;
       };
@@ -187,6 +187,7 @@ for (const f of bigs) {
       // 累進の起点の控え（列の位置ごと）：前のほうの図形の上と、後ろのほうの図形の上
       app.keptOrigins = new Map([['e2e-early', { x: a.x, y: a.y }], ['e2e-late', { x: late.x, y: late.y }]]);
       app.updateRecordsUi();
+      window.__late = late;
       return !!(a && b && late);
     });
     check(`3 ${T}：計測の記録を置けた（前のほうの図形・後ろのほうの図形・任意点）`, made);
@@ -208,8 +209,20 @@ for (const f of bigs) {
     check(`3 ${T}：一部未表示の内訳に線分の上限の原因が出る`, /線分/.test(txt), txt.slice(0, 160));
     check(`3 ${T}：画面に何か描かれている`, !(await blank()));
     // I-108（D-165）：読み直しても計測の記録は消えない。表示しなくなった図形に乗った記録は一覧にだけ残し、図面の上に出さない
-    const c3 = await page.evaluate(() => {
+    const c3 = await page.evaluate(async () => {
       const app = window.__jww;
+      // 後ろのほうの図形の端の点が、読み直した図面のどれかの線分の端と重なるか（同じ図形を重ねて並べた図面では重なることがある）。
+      // 重なれば表示している図形の上の点なので、記録はそのまま図面に出るのが正しい
+      const { segsOf } = await import('/src/render/segs.ts');
+      const R = segsOf(app.scene), q = new Float64Array(2), L = window.__late;
+      const eps = 1e-6 * Math.max(1, Math.abs(L.x), Math.abs(L.y));
+      let lateShown = false;
+      for (let i = 0; i < R.count && !lateShown; i++) {
+        for (const end of [false, true]) {
+          R.pointOf(i, end, q);
+          if (Math.abs(q[0] - L.x) <= eps && Math.abs(q[1] - L.y) <= eps) { lateShown = true; break; }
+        }
+      }
       const before = app.view.zoom;
       app.focusRecord(2, false);
       const after2 = { focus: app.focusNo, zoom: app.view.zoom };
@@ -219,14 +232,21 @@ for (const f of bigs) {
       return {
         n: app.records.length, outside: app.records.map((r) => !!r.outside), points: app.points.length,
         badges: app.recordBadges().map((b) => b.no), after2, before, after1,
-        early: app.keptOrigins.has('e2e-early'), late: app.keptOrigins.has('e2e-late'),
+        early: app.keptOrigins.has('e2e-early'), late: app.keptOrigins.has('e2e-late'), lateShown,
       };
     });
     check(`3 ${T}：読み直しても計測の記録は 3 件とも残る（I-108）`, c3.n === 3, c3);
-    check(`3 ${T}：表示しなくなった図形に乗った記録（②）だけ「表示していない図形の計測」になり、図面の上に出ない・押しても図面を動かさない`,
-      JSON.stringify(c3.outside) === '[false,true,false]' && JSON.stringify(c3.badges) === '[1,3]' && c3.after2.focus === null && c3.after2.zoom === c3.before && c3.after1 === 1, c3);
-    check(`3 ${T}：表示しなくなった図形の上の計測中の点・累進の起点は外し、表示している図形の上の起点は残す`, c3.points === 0 && c3.early && !c3.late, c3);
-    check(`3 ${T}：記録を残したことと、一覧にだけ残した件数を知らせる`, /計測の記録（3 件）と累進の状態は残しています/.test(s3.hint) && /うち 1 件は表示できなくなった図形の計測/.test(s3.hint), s3.hint);
+    if (c3.lateShown) {
+      console.log(`--  3 ${T}：後ろのほうの図形の端の点が、読み直した図面の線分の端と重なる（表示している図形の上）ので、記録 ② はそのまま図面に出るのが正しい`);
+      check(`3 ${T}：表示している図形の上の記録は 3 件とも図面に出る・計測中の点と起点も残る`,
+        JSON.stringify(c3.outside) === '[false,false,false]' && JSON.stringify(c3.badges) === '[1,2,3]' && c3.after2.focus === 2 && c3.after1 === 1 && c3.points === 1 && c3.early && c3.late, c3);
+      check(`3 ${T}：記録を残したことを知らせ、一覧にだけ残した記録はない`, /計測の記録（3 件）と累進の状態は残しています/.test(s3.hint) && !/うち \d+ 件は表示できなくなった/.test(s3.hint), s3.hint);
+    } else {
+      check(`3 ${T}：表示しなくなった図形に乗った記録（②）だけ「表示していない図形の計測」になり、図面の上に出ない・押しても図面を動かさない`,
+        JSON.stringify(c3.outside) === '[false,true,false]' && JSON.stringify(c3.badges) === '[1,3]' && c3.after2.focus === null && c3.after2.zoom === c3.before && c3.after1 === 1, c3);
+      check(`3 ${T}：表示しなくなった図形の上の計測中の点・累進の起点は外し、表示している図形の上の起点は残す`, c3.points === 0 && c3.early && !c3.late, c3);
+      check(`3 ${T}：記録を残したことと、一覧にだけ残した件数を知らせる`, /計測の記録（3 件）と累進の状態は残しています/.test(s3.hint) && /うち 1 件は表示できなくなった図形の計測/.test(s3.hint), s3.hint);
+    }
   }
 }
 
@@ -314,7 +334,8 @@ async function speedCheck(T) {
   check('9 円のある小さい図面で、動かす速さを測れた', speedDone);
   if (bigs.length) {
     const f = bigs.find((x) => fs.statSync(x).size > 100e6) ?? bigs[0];
-    await fresh({ kDraw: true });
+    // 確認用ビルド（M が既定 ON）でも M を切った形を確かめられるよう、M を切ることを明示する
+    await fresh({ kDraw: true, mDraw: false });
     await open(f);
     const s = await look();
     check(`7 M を切ると（K だけ）、今までどおり K の予定なしで読む（線分 500 万本まで）`, !s.kPlan && s.segs <= 5_000_000 && s.stages.includes('m-plan:0'), { kPlan: s.kPlan, segs: s.segs });
