@@ -24,6 +24,8 @@ interface ChildResult {
   entities: number; segs: number; physSegs: number; curves: number; texts: number; tris: number;
   cut: string[] | null;
   cpu: Record<string, number>;
+  /** 図面のデータ（吸着の索引と文字を除く）の配列の入れ物の大きさの合計（subarray の元の大きさ） */
+  boxBytes: number;
   gpuNow: { lines: number; fills: number; dots: number };
   k: { usable: string | null; order: number; lines: number; curves: number; alloc: number; temp: number } | null;
   temp: { kBuild: number; nowUpload: number; file: number };
@@ -48,11 +50,16 @@ async function child(path: string, mode: 'capped' | 'full'): Promise<void> {
     return o;
   };
   const before = status();
-  const b = readFileSync(path);
-  const buf = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  let b: Buffer | null = readFileSync(path);
+  const fileBytes = b.byteLength;
+  // ファイルの写しを余分に作らない（大きなファイルは readFileSync の入れ物そのもの）
+  let buf: ArrayBuffer | null = b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? b.buffer as ArrayBuffer : b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
   let t = performance.now();
   const { scene } = await loadDrawing(buf, basename(path));
   const loadMs = performance.now() - t;
+  // 読み終わったらファイルは手放す（アプリも保存したあとは持たない）
+  b = null; buf = null;
+  (globalThis as { gc?: () => void }).gc?.();
   const afterLoad = status();
 
   // 本体（CPU）の配列を種類ごとに
@@ -68,6 +75,11 @@ async function child(path: string, mode: 'capped' | 'full'): Promise<void> {
     if (ArrayBuffer.isView(v)) cpu[cat(k)] += v.byteLength;
   }
   for (const v of Object.values(scene.entities)) if (ArrayBuffer.isView(v)) cpu['図形の表'] += v.byteLength;
+  // 配列が大きな入れ物の一部（subarray）なら、実際に確保しているのは入れ物の大きさ。重ならないように入れ物ごとに 1 回だけ数える
+  const boxes = new Set<ArrayBufferLike>();
+  for (const v of [...Object.values(scene), ...Object.values(scene.entities)]) if (ArrayBuffer.isView(v)) boxes.add(v.buffer);
+  let boxBytes = 0;
+  for (const x of boxes) boxBytes += x.byteLength;
   // 文字：中身の長さ（2 バイト/字）＋ 1 件ごとの入れ物（推定 120 バイト）
   for (const tx of scene.texts as unknown as Record<string, unknown>[]) {
     let s = 120;
@@ -100,14 +112,14 @@ async function child(path: string, mode: 'capped' | 'full'): Promise<void> {
   }
   const mu = process.memoryUsage();
   const out: ChildResult = {
-    file: basename(path), fileMB: MB(b.byteLength), mode,
+    file: basename(path), fileMB: MB(fileBytes), mode,
     loadMs: Math.round(loadMs), snapMs: Math.round(snapMs), kMs: Math.round(kMs),
     entities: scene.entities.count, segs: n, physSegs: scene.linePos.length / 4,
     curves: scene.curves ? Math.floor(scene.curves.length / 9) : 0, texts: scene.texts.length, tris: scene.triPos.length / 6,
     cut: scene.missing ? scene.missing.causes.map(String) : null,
-    cpu, gpuNow, k,
+    cpu, boxBytes, gpuNow, k,
     // 今の描き方は、持たない円の線分を UPLOAD_CHUNK_BYTES ずつ作りながら送る（位置 16 バイトあたり、ほかの欄も同じ本数）
-    temp: { kBuild: k.usable ? 0 : k.temp, nowUpload: Math.round((UPLOAD_CHUNK_BYTES / 16) * 28), file: b.byteLength },
+    temp: { kBuild: k.usable ? 0 : k.temp, nowUpload: Math.round((UPLOAD_CHUNK_BYTES / 16) * 28), file: fileBytes },
     measured: { baseRSS: before.VmRSS ?? 0, peakRSS: afterSnap.VmHWM ?? 0, rssAfterLoad: afterLoad.VmRSS ?? 0, rssAfterSnap: afterSnap.VmRSS ?? 0, heapUsed: mu.heapUsed, arrayBuffers: mu.arrayBuffers },
   };
   process.stdout.write(`${JSON.stringify(out)}\n`);
@@ -121,6 +133,8 @@ function report(r: ChildResult): string {
   lines.push(`■ ${r.file}（${r.fileMB}MB）・${r.mode === 'full' ? '上限なし（全部を表示するのに要る量）' : '今の上限（500 万本・150 万個）'}`);
   lines.push(`  図形 ${r.entities.toLocaleString()}・描く線分 ${r.segs.toLocaleString()}（本体が持つ実の線分 ${r.physSegs.toLocaleString()}）・円の式 ${r.curves.toLocaleString()}・文字 ${r.texts.toLocaleString()}・塗りの三角形 ${r.tris.toLocaleString()}${r.cut ? `・上限で欠けた（${r.cut.join('・')}）` : '・欠けなし'}`);
   lines.push(`  【数えた量・本体】合計 ${MB(cpuTotal)}MB：${Object.entries(r.cpu).map(([k, v]) => `${k} ${MB(v)}`).join('・')}（文字は推定）`);
+  const dataBytes = cpuTotal - r.cpu['吸着の索引'] - r.cpu['文字'];
+  lines.push(`    配列の入れ物（実際に確保した大きさ）：${MB(r.boxBytes)}MB（中身 ${MB(dataBytes)}MB との差 ${MB(r.boxBytes - dataBytes)}MB は、大きな入れ物の一部だけを使っている分）`);
   lines.push(`  【数えた量・GPU】今の描き方：線 ${MB(r.gpuNow.lines)}MB＋塗り ${MB(r.gpuNow.fills)}＋点 ${MB(r.gpuNow.dots)}＝${MB(gNow)}MB`
     + `／K：${kLines === null ? `使わない（${r.k?.usable}）` : `線データ ${MB(kLines)}MB（区切りと目次 ${MB(r.k!.order)}・線 ${MB(r.k!.lines)}・曲線と目印 ${MB(r.k!.curves)}、確保 ${MB(r.k!.alloc)}MB）＋塗り・点 ${MB(r.gpuNow.fills + r.gpuNow.dots)}MB`}`);
   lines.push(`  【数えた量・一時】K の表を作る間 ${MB(r.temp.kBuild)}MB・今の描き方で送る間 ${MB(r.temp.nowUpload)}MB・読み込み中のファイル ${MB(r.temp.file)}MB`);
@@ -146,7 +160,7 @@ if (args[0] === '--child') {
   const all: ChildResult[] = [];
   for (const f of args) {
     for (const mode of ['capped', 'full'] as const) {
-      const r = spawnSync(process.execPath, [...process.execArgv, '--max-old-space-size=12000', process.argv[1], '--child', f, mode], { encoding: 'utf8', maxBuffer: 1 << 26 });
+      const r = spawnSync(process.execPath, [...process.execArgv, '--max-old-space-size=12000', '--expose-gc', process.argv[1], '--child', f, mode], { encoding: 'utf8', maxBuffer: 1 << 26 });
       const line = r.stdout.split('\n').find((l) => l.startsWith('{'));
       if (r.status !== 0 || !line) {
         console.log(`■ ${basename(f)}・${mode}：失敗 ${r.status} ${r.stderr.split('\n').filter((l) => !/ExperimentalWarning|trace-warnings/.test(l)).slice(0, 3).join(' ')}`);
