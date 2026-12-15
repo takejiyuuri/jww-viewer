@@ -421,7 +421,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
   const isNow = (): { scene: boolean; index: boolean } => {
     const sc = app.scene;
     const m = app.shownMode;
-    const scene = !sc || (!!m && m.lazyCurves === usual.lazyCurves && (usual.lazyCurves || sc.linePos.length / 4 === segsOf(sc).count));
+    const scene = !sc || (!!m && m.lazyCurves === usual.lazyCurves && (usual.lazyCurves || sc.linePos.length / 4 === segsOf(sc).count) && app.shownKUsual);
     const ix = app.snapIndex as unknown as { levelMode?: boolean; curveCount?: number } | null;
     const index = !ix || (!!m && m.snapLevels === usual.snapLevels && m.snapCurves === usual.snapCurves
       && (usual.snapLevels || (!ix.levelMode && !ix.curveCount)));
@@ -503,7 +503,9 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
       mySeq = app.loadSeq + 1;
       // 形を渡すのは、ふだんの形と違う回だけ（ふだんの形の回は、ふだんの読み込みそのまま。改善前と同じ扱い）
       const want = on ? CPU_ON : CPU_OFF;
-      settled = app.load(buffer, name, !sample, undefined, cleanup || sameCpuMode(usual, want) ? undefined : { ...want });
+      // M（D-163）：比べる回は K の予定なし（線分 500 万本相当まで）でそろえる（本命も従来の形も同じ量の線を今の描き方で比べるため）。
+      // 後片付けの開き直しはふだんの読み込み（K の予定もふだんどおり）
+      settled = app.load(buffer, name, !sample, undefined, cleanup || sameCpuMode(usual, want) ? undefined : { ...want }, !cleanup);
       tok = app.lastMe;
     } finally {
       app.lcLoading = false;
@@ -623,6 +625,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     }
     // K（円を GPU で描く、段階 A-2）が入っていても、比べる間は本命も従来の形も今の描き方にそろえる（本体の形どうしを画素で比べるため）
     if (stage5().kDraw) { app.renderer.kPaused = true; rep.kPaused = true; }
+    if (app.kPlanWanted()) rep.noKPlan = true;
     for (const st of plan) {
       await tick(`${step + 1}/${plan.length} 回目を${st.on ? '本命' : '従来の形'}で開き直しています`);
       const r = await openOnce(st.key, st.sample, st.name, st.on, st.target);

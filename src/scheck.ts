@@ -21,7 +21,7 @@ import type { Scene } from './render/builder.ts';
 import { segsOf } from './render/segs.ts';
 import { SnapIndex, snapTable } from './measure/snap.ts';
 import type { LoadRequest, LoadResponse } from './jww/worker.ts';
-import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, type K2StopReason } from './kcheck2.ts';
+import { K2Control, K2_MAX_FILE_BYTES, overBudgetStop, K2_STOP, type K2StopReason } from './kcheck2.ts';
 import { mb, stage } from './stagelog.ts';
 
 /** もう一度読む（円の線分を持たない形）のは、この大きさ未満の図面だけ */
@@ -158,6 +158,7 @@ export async function runSnapCheck(input: SnapCheckInput, ctl: K2Control, progre
     rep.restored = true;
     return rep;
   }
+  { const why = overBudgetStop(input.scene); if (why) { rep.stopped = why; rep.restored = true; return rep; } }
   stage('sc', run, mb(input.fileBytes));
   let step = 0;
   let worker: Worker | null = null;

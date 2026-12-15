@@ -361,6 +361,8 @@ export interface LoadCheckReport {
   usualOn?: boolean;
   /** K（円を GPU で描く）の切り替えが入っていて、比べる間は今の描き方にそろえたなら true */
   kPaused?: boolean;
+  /** M（D-163）：ふだんは K の予定で開く設定なので、比べる回は K の予定なし（線分 500 万本相当まで）で開いたなら true */
+  noKPlan?: boolean;
   runs: LoadRun[];
   /** 本命と従来の形の指紋の比べ（同じ図面どうし、従来の形の 1 回目を基準に） */
   diffs: { label: string; d: PrintDiff }[];
@@ -452,6 +454,7 @@ export function loadReportText(r: LoadCheckReport, lastEndedInCheck: boolean): s
   if (r.error) lines.push(`調べられませんでした：${r.error}`);
   lines.push(`前回の起動は確かめ用の検査の途中で終わった：${lastEndedInCheck ? 'はい' : 'いいえ'}`);
   lines.push(`どれも端末に取ってある同じ図面を、ふだんと同じ道筋で開き直したもの（保存の状態をそろえている）。本命は第2段階＋3-1＋3-2 を入れた形、従来の形は 3 つとも切った形で、どちらもその 1 回の開き直しの間だけ。ふだんの形は${r.usualOn ? '本命（既定 ON）' : '従来の形（既定 OFF）'}`);
+  if (r.noKPlan) lines.push('描き方：ふだんは大きな図面を K の予定（線データの予算の中で全部持つ）で開く設定だが、比べる回は本命も従来の形も K の予定なし（線分 500 万本相当まで）でそろえた。後片付けではふだんの形で開き直した');
   if (r.kPaused) lines.push('描き方：K（円を GPU で描く）の切り替えが入っているが、比べる間は本命も従来の形も今の描き方にそろえた（本体の形どうしを画素まで比べるため）。終わったあと表示中の図面は K に戻した');
   lines.push('時間は ms。開き始め〜表示完了は、文字を描くのを待つ 400 ms を除いたもの。量は MB で、数えた量（端末の実メモリではない。実メモリは iPhone のアプリの中からは測れない）');
   for (const run of r.runs) lines.push(runLine(run));
