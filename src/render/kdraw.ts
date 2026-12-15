@@ -16,6 +16,7 @@
  */
 import { CURVE_STRIDE, type Scene } from './builder.ts';
 import { segsOf } from './segs.ts';
+import { K_ANCHOR_L as ANCHOR_L, K_BLOCK_SHIFT, K_TEX_W as TEX_W, anchorStepOf, kFarCheck, kRows } from './budget.ts';
 import {
   DASH_DOT, JOIN_MAX_TURN, LINE_FS, LINE_VS, NOT_JOINED, POINT_MIN, joinAt, lineWidthAt, link, type View,
 } from './renderer.ts';
@@ -29,21 +30,14 @@ import {
  * - 今の描き方に戻しても、その図面の描画・計測の精度が保証されたわけではない（今の描き方も同じ単精度の刻みを持つ）。
  * - 将来の課題：図形を近くの基準点からの差（相対座標）で持てば、遠い図面でも精度を上げられる見込み（今回は作らない）。
  */
-export const K_FAR_LIMIT = 1_000_000;
-
-/** 原点から遠いかどうか（K を使わない理由になるか）。maxAbs は横・縦の座標の大きさの最大 */
-export function kFarCheck(scene: Pick<Scene, 'bounds'>): { far: boolean; maxAbs: number } {
-  const b = scene.bounds;
-  const maxAbs = Math.max(Math.abs(b.minX), Math.abs(b.maxX), Math.abs(b.minY), Math.abs(b.maxY));
-  return { far: !(maxAbs <= K_FAR_LIMIT), maxAbs };
-}
+export { K_FAR_LIMIT, kFarCheck } from './budget.ts';
 
 /** 目印の点の間隔（図面座標、mm）。2026-12-07 承認の候補 100mm（ビルド22・23 の実機確認と同じ） */
-export const K_ANCHOR_L = 100;
+export const K_ANCHOR_L = ANCHOR_L;
 
-/** テクスチャ 1 行の件数 */
-export const K_TEX_W = 4096;
-const BLOCK_SHIFT = 6;
+/** テクスチャ 1 行の件数（式は budget.ts と共通） */
+export const K_TEX_W = TEX_W;
+const BLOCK_SHIFT = K_BLOCK_SHIFT;
 const TEX_NAMES = ['uLinePos', 'uLineAttr', 'uLineDist', 'uRuns', 'uBlock', 'uArcA', 'uArcB', 'uArcC', 'uArcD', 'uArcE'];
 /** 一度に GPU へ渡す行の数（作る一時の配列を小さくするため） */
 const ROWS_PER_SEND = 64;
@@ -280,11 +274,8 @@ export interface KStats {
 function anchorStep(cv: Float64Array, k: number, segs: number): number {
   const o = k * CURVE_STRIDE;
   const rmax = Math.max(Math.hypot(cv[o + 3], cv[o + 4]), Math.hypot(cv[o + 5], cv[o + 6]));
-  // 試作の設定 {anchorL: 100, smallR: 0}：半径が 0 を超える曲線は、弦の長さの合計が anchorL 以下になる kk 本ごとに目印
-  if (!(rmax > 0)) return 0;
-  const dd = Math.abs(cv[o + 8]) / segs;
-  const chordMax = 2 * rmax * Math.sin(Math.min(dd, Math.PI) / 2);
-  return Math.max(1, Math.min(Math.floor(K_ANCHOR_L / Math.max(chordMax, 1e-9)), Math.floor((Math.PI / 2) / Math.max(dd, 1e-12)), segs, 65535));
+  // 試作の設定 {anchorL: 100, smallR: 0}：半径が 0 を超える曲線は、弦の長さの合計が anchorL 以下になる kk 本ごとに目印（budget.ts と同じ式）
+  return anchorStepOf(rmax, Math.abs(cv[o + 8]), segs);
 }
 
 /** 表の中身（GPU へ渡す前。検査で試作の表と比べるためにも使う） */
@@ -301,10 +292,10 @@ export interface KSize {
  * curveRows・anchorRows：曲線の表と目印の点のテクスチャの行の数
  */
 export function kSize(n: number, lines: number, nRuns: number, curves: number, anchors: number, curveRows: number, anchorRows: number): KSize {
-  const rowsOf = (count: number): number => Math.ceil(Math.max(count, 1) / K_TEX_W);
-  const lineRows = rowsOf(lines), runRows = rowsOf(nRuns);
-  const blockRows = Math.ceil((Math.ceil(n / (1 << BLOCK_SHIFT)) + 2) / K_TEX_W);
-  const allocRows = lineRows * 4 + lineRows * 2 + lineRows + runRows * 2 + blockRows + curveRows * 16 + anchorRows * 4;
+  // 行の数は budget.ts の式（読み込みで予算を見るときと同じ）。曲線・目印は渡された行の数を使う
+  const r = kRows(n, lines, nRuns, 1, 1);
+  const blockRows = r.blockRows;
+  const allocRows = r.lineRows * 7 + r.runRows * 2 + blockRows + curveRows * 16 + anchorRows * 4;
   // 作る一時：行ごとに送る配列 2 つ＋（目次 か 曲線の表 4 つと目印の点）
   const chunk = ROWS_PER_SEND * K_TEX_W * (4 + 2) * 4;
   const tables = Math.max(blockRows * K_TEX_W * 4, curveRows * K_TEX_W * 16 * 4 + anchorRows * K_TEX_W * 16);
