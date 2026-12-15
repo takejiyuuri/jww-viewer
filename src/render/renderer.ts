@@ -426,6 +426,8 @@ export class NoWebGL2Error extends Error {
 
 export class Renderer {
   private gl: WebGL2RenderingContext;
+  /** 確かめ用の速さの検査（mcheck.ts、D-165）が、描き終えるのを待つのに使う */
+  get context(): WebGL2RenderingContext { return this.gl; }
   private lineProg!: WebGLProgram;
   private triProg!: WebGLProgram;
   private lineVao: WebGLVertexArrayObject | null = null;

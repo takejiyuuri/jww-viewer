@@ -504,6 +504,9 @@ export class App {
   shownSize = 0;
   /** 確かめ用の記録：いまの図面を開き終えた時刻（0 ならまだ） */
   private shownAt = 0;
+  /** 確かめ用（D-165）：いまの図面を選んでから描き終えるまでの時間（ms）。K が使えず読み直したときは読み直しの分も足す */
+  lastOpenMs = 0;
+  private openStartAt = 0;
   shownSample = false;
   /** 表示中の図面を K の予定なしで読んだ（段階 A-3：K が使えなかったので読み直した） */
   private shownNoK = false;
@@ -1036,6 +1039,9 @@ export class App {
    */
   load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode, noK = false): Promise<void> {
     this.loadSeq++;
+    // 確かめ用（D-165）：開くのにかかった時間を測り始める（検査が開き直す回は数えない。K が使えず読み直す回は最初からの合計）
+    if (check) this.openStartAt = 0;
+    else if (!noK) this.openStartAt = Date.now();
     // 預けていた前の図面の出し直しは、この読み込みが引き継ぐ（開ければ要らない。開けなければ、この読み込みの失敗で出し直す）
     this.restoreAfterPick = null;
     this.lastMe = null;
@@ -1233,6 +1239,10 @@ export class App {
     else if (persist && res.ok && res.buffer) void this.remember(name, res.buffer, key).then(settle);
     else settle();
     // 最初に描き終えたら（文字は少し遅れて描くので、それも待ってから）、開いている途中の印を消す
+    requestAnimationFrame(() => {
+      // 確かめ用：選んでから最初に描き終えるまで（読み直しのときは最初に選んでからの合計）
+      if (this.openStartAt) this.lastOpenMs = Date.now() - this.openStartAt;
+    });
     requestAnimationFrame(() => window.setTimeout(() => {
       stage('shown');
       this.shownAt = Date.now();
@@ -1476,6 +1486,8 @@ export class App {
     }
     this.noKNote = true;
     this.noKCarry = this.carryForNoK(scene, info, key);
+    // 開いてしばらく経ってから（描画面が戻ったときなど）の読み直しは、読み直しの時間だけを数える
+    if (!held) this.openStartAt = Date.now();
     void this.load(buffer, info.name, false, undefined, undefined, true);
   }
 

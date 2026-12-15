@@ -279,19 +279,39 @@ if (far) {
   nowCheck('6 1km 超', s, 'lines');
 }
 
+// 9. 確認用ビルドの「動かす速さを測る」（D-165）：いまの描き方（K）のまま測り、余分なデータを作らず、元の表示に戻す。
+//    swiftshader では 100MB 級の 1 こまが数秒かかるので、ここでは円のある小さい図面で働きだけを確かめる（速さは iPhone で測る）
+async function speedCheck(T) {
+  const sp = await page.evaluate(async () => {
+    const app = window.__jww;
+    const { runSpeedCheck, speedReportText } = await import('/src/mcheck.ts');
+    const { K2Control } = await import('/src/kcheck2.ts');
+    const sc = app.scene, before = { ...app.view }, m0 = app.renderer.lineMethod.method;
+    const r = await runSpeedCheck({ scene: sc, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH, frames: 8, current: () => app.scene === sc }, new K2Control());
+    app.requestDraw(true);
+    return { r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
+  });
+  check(`9 ${T}：動かす速さを測る（K のまま 6 つの動き・止めた所、エラーなし、表示と描き方はそのまま）`,
+    !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 6 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
+  console.log('--  ' + sp.text.split('\n').slice(1, 9).join(' ／ '));
+  check(`9 ${T}：測ったあとも画面に何か描かれている`, !(await blank()));
+}
+
 // 7. 小さい図面
 {
   await fresh({ kDraw: true, mDraw: true });
-  let good = 0;
+  let good = 0, speedDone = false;
   const bad = [];
   for (const f of small) {
     const o = await open(f);
     const s = await look();
     // 円・円弧の無い図面（持たない円が無い）は K を使わず今の描き方（今までと同じ）
     if (o.ok && s.kPlan && !s.badge && s.causes === null && (s.method === 'k' || s.fallback === 'not-lazy')) good++;
+    if (o.ok && s.method === 'k' && !speedDone) { speedDone = true; await speedCheck(`小さい図面 ${small.indexOf(f)}`); }
     else bad.push({ f: small.indexOf(f), ok: o.ok, kPlan: s.kPlan, method: s.method, fallback: s.fallback, causes: s.causes });
   }
   check(`7 小さい図面 ${small.length} 枚：M を入れても開け、欠けず、K の予定で K で描く（円・円弧の無い図面は今の描き方）`, good === small.length, bad);
+  check('9 円のある小さい図面で、動かす速さを測れた', speedDone);
   if (bigs.length) {
     const f = bigs.find((x) => fs.statSync(x).size > 100e6) ?? bigs[0];
     await fresh({ kDraw: true });
