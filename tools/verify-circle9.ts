@@ -201,6 +201,28 @@ function synthetic(mode: boolean): void {
     check(`${tag} 縮尺の違う円は違うレイヤグループで測る`, small.glayer !== big.glayer, { small: small.glayer, big: big.glayer });
     const ctr = index.query(0.3, 0.2, 1, opts());
     check(`${tag} 同心円の中心では、円周が近い円の印`, ctr.kind === 'center' && ctr.circle?.r === 4, ctr);
+    check(`${tag} 同心円の中心：測る縮尺は印の円のもの（レイヤグループ・縮尺が一致）`,
+      !!ctr.circle && ctr.glayer === groupOfCurve(ctr.circle.curve) && scene.scales[ctr.glayer] === scene.scales[groupOfCurve(ctr.circle.curve)],
+      { glayer: ctr.glayer, circleGroup: ctr.circle && groupOfCurve(ctr.circle.curve) });
+    const ctrBig = index.query(0.3, 0.2, 12, opts());
+    check(`${tag} 同心円の中心（吸着半径が大きいとき）も、印の円と測る縮尺が一致`,
+      ctrBig.kind === 'center' && !!ctrBig.circle && ctrBig.glayer === groupOfCurve(ctrBig.circle.curve), ctrBig);
+    // 並び順を入れ替えた同心円（先に見つかる中心と、印の円が違う縮尺になる並び）
+    for (const order of [0, 1]) {
+      const pair = [arc(0, 0, 10, { glayer: 0 }), arc(0, 0, 4, { glayer: 1 })];
+      const sc2 = buildScene(makeDoc({ arcs: order ? pair.reverse() : pair }, new Map(), [100, 50]));
+      const ix2 = new SnapIndex(sc2);
+      const g2 = (k: number): number => sc2.entities.group[sc2.curves[k * CURVE_STRIDE]];
+      for (const [fx, fy, want] of [[0.2, 0.1, 4], [0.1, 0.05, 4]] as const) {
+        const q = ix2.query(fx, fy, 1, opts());
+        check(`${tag} 同心円（並び ${order}）：中心で印の円 r${want}・縮尺が一致`,
+          q.kind === 'center' && q.circle?.r === want && q.glayer === g2(q.circle.curve) && sc2.scales[q.glayer] === sc2.scales[g2(q.circle.curve)], q);
+      }
+      // 直交で中心を選んだとき、印を付ける円は選んだ点と同じ縮尺のものだけ
+      const ax = ix2.queryOnAxis(0, -20, 'vertical', 0.1, 0.2, 1, opts());
+      check(`${tag} 直交・同心円（並び ${order}）：印の円と測る縮尺が一致`,
+        ax.kind === 'center' && (!ax.circle || ax.glayer === g2(ax.circle.curve)), ax);
+    }
     // 2 つの円の円周が近い所：指に近い円の 9 点
     const p = index.query(8.02, 0.01, 1, opts());
     check(`${tag} 重なった円：近い円（右の円の 180°）`, p.kind === 'quadrant' && p.circle?.r === 6 && p.angle === 180, p);
@@ -244,6 +266,30 @@ function synthetic(mode: boolean): void {
     // 中心から真上：90° の点（交点と同じ位置）
     const c = index.queryOnAxis(0, -20, 'vertical', 0.2, 5.1, 1, opts());
     check(`${tag} 直交：90° の点の位置`, c.kind !== 'free' && c.x === 0 && Math.abs(c.y - 5) < 1e-9, c);
+  }
+  // 8b. 直交・原点から遠い図面：倍精度の丸めを超えて拘束線から外れた点は、円周点にも 9 点の印の対象にもしない
+  {
+    const X = 1_000_000, Y = 2_000_000;
+    const scene = buildScene(makeDoc({ arcs: [arc(X, Y, 200)] }));
+    const index = new SnapIndex(scene);
+    const k = index.query(X + 200.05, Y, 1, opts());
+    const circle = k.circle;
+    check(`${tag} 遠い円：円周 0° に吸着（倍精度）`, k.kind === 'quadrant' && k.x === X + 200 && k.y === Y, k);
+    if (circle) {
+      const p = circlePoints(circle.cx, circle.cy, circle.r);
+      const [qx, qy] = p[2]; // 45°
+      // 基準が 45° の点の高さちょうど：円周点（か同じ位置の交点）
+      const on = index.queryOnAxis(X - 50, qy, 'horizontal', qx + 0.02, qy + 0.3, 1, opts());
+      check(`${tag} 遠い円・直交：拘束線の上にちょうどある 45° は吸着できる`, on.kind !== 'free' && Math.abs(on.x - qx) < 1e-6 && on.y === qy, on);
+      // 1e-7mm（丸めの分を大きく超え、前の判定 1e-9×座標＝2e-3mm より小さい）だけ外れた拘束線
+      for (const off of [1e-7, 1e-5, -1e-7]) {
+        const o = index.queryOnAxis(X - 50, qy + off, 'horizontal', qx + 0.02, qy + 0.3, 1, opts());
+        // 円周点にしない。印を付けるのは、選んだ点が 9 点のどれかと倍精度の丸めの分（64 ulp）以内のときだけ
+        const ulps = 64 * Number.EPSILON * Math.max(Math.abs(o.x), Math.abs(o.y));
+        const nearest = Math.min(...p.map(([px, py]) => Math.hypot(px - o.x, py - o.y)));
+        check(`${tag} 遠い円・直交：${off}mm 外れた拘束線では円周点にせず、印も付けない`, o.kind !== 'quadrant' && (o.circle === undefined || nearest <= ulps), { o, nearest, ulps });
+      }
+    }
   }
 }
 

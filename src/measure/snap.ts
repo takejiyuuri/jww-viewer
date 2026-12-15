@@ -43,6 +43,12 @@ export interface CircleSnapOptions {
   hold?: SnapCircle | null;
 }
 
+/** samePoint で同じ点とみなす隔たり（倍精度の 1 ulp の何倍か） */
+const SAME_ULPS = 64;
+
+/** 直交で円周点を「拘束線の上に正確にある」とみなす隔たり（倍精度の 1 ulp の何倍か。計算 2〜3 回ぶんの丸め） */
+const AXIS_ULPS = 16;
+
 /** 単精度の単独点と倍精度の中心の差の見込み（座標の大きさに掛ける。単精度の丸め 2^-24 より十分大きい） */
 const CENTER_TOL = 1e-6;
 
@@ -51,7 +57,8 @@ export const CIRCLE_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
 /** 同じ点とみなすか（倍精度の丸めの分だけ許す）。円の 9 点の印で、吸着中の点を見分けるのに使う */
 export function samePoint(ax: number, ay: number, bx: number, by: number): boolean {
-  const tol = 1e-9 * Math.max(1, Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by));
+  // 倍精度の丸めの分（座標の大きさの 2^-52 の数十倍）だけ。原点から遠い図面でも、それより離れた点は同じ点にしない
+  const tol = SAME_ULPS * Number.EPSILON * Math.max(1, Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by));
   return Math.abs(ax - bx) <= tol && Math.abs(ay - by) <= tol;
 }
 
@@ -1587,6 +1594,9 @@ export class SnapIndex {
           const dk = Math.abs(Math.hypot(x - s0.cx, y - s0.cy) - s0.r);
           if (dk < d && get(k)) { d = dk; target = s0; }
         }
+        // 印を出す円を切り替えたら、測る縮尺（レイヤグループ）もその円のものにする（D-160 審査 1）。位置は同じ中心
+        const g = entities.group[this.scene.curves[target!.curve * CURVE_STRIDE]];
+        if (g !== best.glayer) best = { ...best, glayer: g };
       }
     }
     // 円周がいちばん近い（同じなら先に見つけた）使える円
@@ -1812,7 +1822,9 @@ export class SnapIndex {
           const [qx, qy] = p[j];
           const v = horizontal ? qy : qx;
           const o = horizontal ? originY : originX;
-          if (Math.abs(v - o) > 1e-9 * Math.max(1, Math.abs(o))) continue;
+          // 倍精度の丸めの分を超えて離れていれば、拘束線の上の円周点ではない（原点から遠い図面でも同じ基準）
+          const tol = AXIS_ULPS * Number.EPSILON * Math.max(1, Math.abs(o), Math.abs(c.cx) + c.r, Math.abs(c.cy) + c.r);
+          if (Math.abs(v - o) > tol) continue;
           const d = along(qx, qy);
           if (d > radius) continue;
           const score = d * WEIGHT.quadrant;
@@ -1827,8 +1839,10 @@ export class SnapIndex {
         }
       }
       // 選んだ点（交点・中心など）が、どれかの円の 9 点と同じ位置なら、その円の印を出す（選んだ点の種類は変えない）
+      // 縮尺（レイヤグループ）が選んだ点と違う円の印は出さない（印の円と測る縮尺を食い違わせない。D-160 審査 1）
       if (!best.circle && best.kind !== 'free') {
         for (const c of usable) {
+          if (entities.group[this.scene.curves[c.curve * CURVE_STRIDE]] !== best.glayer) continue;
           if (circlePoints(c.cx, c.cy, c.r).some(([px, py]) => samePoint(px, py, best.x, best.y))) {
             best = { ...best, circle: c };
             break;
