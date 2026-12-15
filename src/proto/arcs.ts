@@ -123,43 +123,9 @@ export function withoutArcs(scene: Scene, set: ArcSet): Scene {
   return { ...scene, linePos: pos, lineColor: color, lineLayer: layer, lineStyle: style, lineDist: dist };
 }
 
-/**
- * 角 δ を上の桁（12 ビット）と残りに分ける。i·δ上 は単精度でも丸めなしで計算でき（i ≤ 720）、
- * 範囲を π/2 で割る計算を、大きな角を作らずに行える
- */
-export function splitAngle(d: number): [number, number] {
-  if (d === 0 || !Number.isFinite(d)) return [0, 0];
-  const e = Math.floor(Math.log2(Math.abs(d)));
-  const unit = 2 ** (e - 11);
-  const hi = Math.round(d / unit) * unit;
-  return [hi, Math.fround(d - hi)];
-}
-
-/**
- * 変種 C：GPU の cos・sin を使わない。π/2 での範囲の割り算を 3 段に分け（Cody–Waite）、残りの小さな角で多項式を計算する
- * （係数は cephes の単精度の sinf・cosf と同じ）。点 = c + U·cos(iδ) + V·sin(iδ)
- */
-export const CONIC_GLSL_C = `
-vec2 sincosI(float i, vec2 dd) {
-  float a = i * dd.x;
-  float q = floor(a * 0.6366197723675814 + 0.5);
-  float r = a - q * 1.5703125;
-  r = r - q * 4.837512969970703125e-4;
-  r = r - q * 7.54978995489188216e-8;
-  r = r + i * dd.y;
-  float z = r * r;
-  float sn = r + r * z * (-1.6666654611e-1 + z * (8.3321608736e-3 + z * -1.9515295891e-4));
-  float cs = 1.0 - 0.5 * z + z * z * (4.166664568298827e-2 + z * (-1.388731625493765e-3 + z * 2.443315711809948e-5));
-  int k = int(q) & 3;
-  if (k == 0) return vec2(cs, sn);
-  if (k == 1) return vec2(-sn, cs);
-  if (k == 2) return vec2(-cs, -sn);
-  return vec2(sn, -cs);
-}
-vec2 conicOffC(vec4 uv, vec2 dd, float i) {
-  vec2 c = sincosI(i, dd);
-  return uv.xy * c.x + uv.zw * c.y;
-}`;
+// 角の分け方と GPU の点の計算は、製品の K（render/kdraw.ts）と同じものを使う（試作と製品で 1 つの元）
+import { CONIC_GLSL_C, splitAngle } from '../render/kdraw.ts';
+export { CONIC_GLSL_C, splitAngle };
 
 /** 曲線の点の計算（GLSL）。variant A は θ = start + sweep·t をそのまま、B は start の cos・sin を倍精度で先に計算しておき、加法定理で回す */
 const CONIC_GLSL = (variant: 'A' | 'B') => `

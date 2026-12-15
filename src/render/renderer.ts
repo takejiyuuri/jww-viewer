@@ -2,6 +2,7 @@ import { DASH_STYLES, type Scene } from './geometry.ts';
 import { stage } from '../stagelog.ts';
 import { stage5 } from '../stage5.ts';
 import { segsOf } from './segs.ts';
+import { KBuildError, KLines, kPrecheck, kProgram, type KFallback, type KProgram, type KStats } from './kdraw.ts';
 
 /**
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
@@ -30,6 +31,8 @@ export const JOIN_TAN = Math.tan(JOIN_MAX_TURN / 2);
 export const NOT_JOINED = -32768;
 /** 線種の代わりに付ける、実点の丸の印 */
 const DOT_STYLE = 255;
+/** K を使わなかった理由の番号（処理の段階の記録の a） */
+const K_FALLBACK_CODE: Record<KFallback, number> = { off: 0, 'not-lazy': 1, 'no-curves': 2, far: 3, 'tex-size': 4, shader: 5, 'gl-memory': 6, error: 7, paused: 8 };
 
 /**
  * 破線の 1 ドットの長さ（CSS ピクセル）。Jw_cad は線種の模様を画面のドットで描くので、拡大・縮小しても変わらない。
@@ -456,6 +459,17 @@ export class Renderer {
   private checkMode = false;
   /** コンテキストが戻ったときに呼ばれる。再描画のきっかけに使う */
   onRestored: (() => void) | null = null;
+  /** K（円を GPU で描く、段階 A-2）：いまの図面の表。使っていなければ null（線分は今の描き方で描く） */
+  private kLines: KLines | null = null;
+  /** K のシェーダ（初めて使うときに作る。描画面が作り直されたら作り直す） */
+  private kProg: KProgram | null = null;
+  /** いまの図面の線の描き方：'k'＝K、'lines'＝今の描き方。K を使わなかった理由（切り替えが切ってあるときは 'off'） */
+  lineMethod: { method: 'k' | 'lines'; fallback?: KFallback; stats?: KStats } = { method: 'lines', fallback: 'off' };
+  /**
+   * true のあいだは K を使わない（確かめ用の「ふだんの開き方で比べる」が、本命と従来の形を同じ描き方で比べるため）。
+   * 終わったら false に戻し、表示中の図面を setScene し直す（checkui.ts）
+   */
+  kPaused = false;
 
   /** check が true なら確かめ用（K の検査）の描画面：処理の段階の記録に残さず、取り上げられても組み直さない */
   constructor(canvas: HTMLCanvasElement, opts: { check?: boolean } = {}) {
@@ -473,6 +487,14 @@ export class Renderer {
     this.gl = gl;
     this.setupPrograms();
     this.uploadPalette();
+    // K（段階 A-2）が入っているときは、最初の図面を開く前にシェーダを作っておく（開く時間に足さない）。
+    // 失敗したら何もしない（開くときに作り直してみて、だめなら理由 shader で今の描き方）
+    if (!this.checkMode && stage5().kDraw) {
+      setTimeout(() => {
+        if (this.kProg || this.isLost) return;
+        try { this.kProg = kProgram(this.gl); } catch { /* 開くときにもう一度 */ }
+      }, 0);
+    }
 
     // iOS ではタブを裏に回したり、他のアプリで GPU を使ったりすると
     // コンテキストが取り上げられる。既定では二度と戻らないので、自前で組み直す。
@@ -486,6 +508,9 @@ export class Renderer {
       this.triVao = null;
       this.dotVao = null;
       this.paletteTex = null;
+      // K の表と シェーダは描画面と一緒に消えた（戻ったら setScene で作り直す）
+      this.kLines = null;
+      this.kProg = null;
       this.lineCount = 0;
       this.triCount = 0;
       this.dotCount = 0;
@@ -637,6 +662,8 @@ export class Renderer {
     if (this.lineVao) gl.deleteVertexArray(this.lineVao);
     if (this.triVao) gl.deleteVertexArray(this.triVao);
     if (this.dotVao) gl.deleteVertexArray(this.dotVao);
+    this.kLines?.dispose();
+    this.kLines = null;
     this.lineVao = null;
     this.triVao = null;
     this.dotVao = null;
@@ -692,7 +719,13 @@ export class Renderer {
     let dist = scene.lineDist ?? new Float32Array(n);
     if (this.compact && this.compact.scene !== scene) this.compact = null;
     if (this.compact && style.length !== n) ({ style, dist } = expandStyle(this.compact.style, this.dashes));
-    if (lazy) {
+    // K（段階 A-2、既定 OFF）：使えれば線分は K の表で描き、今の線分のバッファは作らない。
+    // 使えない・作るのに失敗したら今の描き方（下）。今の描き方の量は今までの上限の中なので、予算を超えない
+    const k = this.tryK(scene, style, dist);
+    if (k) {
+      this.kLines = k;
+      this.lineCount = 0;
+    } else if (lazy) {
       // 持たない円の線分は、窓口で小分けに作りながら送る（全部の線分を一度に並べない）
       this.lazyLineAttributes(cornerBuf, scene, style, dist);
     } else {
@@ -752,6 +785,45 @@ export class Renderer {
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_BYTE, 0, 0);
 
     gl.bindVertexArray(null);
+  }
+
+  /**
+   * K を作ってみる（開発用の切り替え kDraw が入っているときだけ。確かめ用の描画面では使わない）。
+   * 使えない・失敗したら null を返し、理由を lineMethod と処理の段階の記録に残す（作りかけは KLines が消す）
+   */
+  private tryK(scene: Scene, style: Uint8Array, dist: Float32Array): KLines | null {
+    if (this.checkMode || !stage5().kDraw) {
+      this.lineMethod = { method: 'lines', fallback: 'off' };
+      return null;
+    }
+    if (this.kPaused) {
+      this.lineMethod = { method: 'lines', fallback: 'paused' };
+      return null;
+    }
+    const pre = kPrecheck(scene);
+    if (pre) {
+      this.lineMethod = { method: 'lines', fallback: pre };
+      stage('k-skip', K_FALLBACK_CODE[pre]);
+      return null;
+    }
+    try {
+      if (!this.kProg) {
+        try {
+          this.kProg = kProgram(this.gl);
+        } catch (e) {
+          throw new KBuildError('shader', e instanceof Error ? e.message : String(e));
+        }
+      }
+      const k = new KLines(this.gl, scene, style, dist);
+      this.lineMethod = { method: 'k', stats: k.stats };
+      stage('k-on', k.stats.curves / 1000, (k.stats.gpuBytes.order + k.stats.gpuBytes.lines + k.stats.gpuBytes.curves) / 1048576);
+      return k;
+    } catch (e) {
+      const reason: KFallback = e instanceof KBuildError ? e.reason : 'error';
+      this.lineMethod = { method: 'lines', fallback: reason };
+      stage('k-skip', K_FALLBACK_CODE[reason]);
+      return null;
+    }
   }
 
   /**
@@ -928,7 +1000,7 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, 0, this.triCount);
     }
 
-    if (this.lineCount > 0 || this.dotCount > 0 || this.lineHook) {
+    if (this.lineCount > 0 || this.dotCount > 0 || this.lineHook || this.kLines) {
       gl.useProgram(this.lineProg);
       gl.uniform1i(this.uLine.palette, 0);
       gl.uniform1uiv(this.uLine.layers, this.layerMask);
@@ -945,6 +1017,10 @@ export class Renderer {
       if (this.lineHook) {
         // 確かめ用（K の検査）：線分だけを別の描き方で描く。塗りの後・実点の前で、今と同じ順
         this.lineHook(view, w, h, dpr, widthScale, x, y);
+        gl.useProgram(this.lineProg);
+      } else if (this.kLines && this.kProg) {
+        // K：線分を K の表で描く。塗りの後・実点の前で、今と同じ順
+        this.kLines.draw(this.kProg, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes);
         gl.useProgram(this.lineProg);
       } else if (this.lineCount > 0) {
         gl.bindVertexArray(this.lineVao);

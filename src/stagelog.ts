@@ -52,6 +52,8 @@ export const STAGE_NAMES: Record<string, string> = {
   'parse-stop': '解析 打ち切り（ほかの図面に替わった）',
   gpu: 'GPU へ送る 始め（a=描画用データ MB）',
   'gpu-ok': 'GPU へ送る 終わり',
+  'k-on': '円を GPU で描く（K）を使う（a=曲線 千個、b=GPU の表 MB）',
+  'k-skip': '円を GPU で描く（K）を使わない（a=理由 1:円を持つ形 2:持たない円なし 3:原点から1km超 4:表が大きすぎ 5:シェーダ 6:GPUのメモリ 7:そのほか）',
   draw1: '最初の描画 終わり',
   shown: '文字まで描き終えた（開き終わり）',
   'show-fail': '表示の準備で止まった',
