@@ -43,6 +43,9 @@ export interface CircleSnapOptions {
   hold?: SnapCircle | null;
 }
 
+/** 単精度の単独点と倍精度の中心の差の見込み（座標の大きさに掛ける。単精度の丸め 2^-24 より十分大きい） */
+const CENTER_TOL = 1e-6;
+
 /** 円周点の角度（度）。circlePoints の [1]〜[8] の順 */
 export const CIRCLE_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315] as const;
 
@@ -1370,7 +1373,10 @@ export class SnapIndex {
     let bestScore = Infinity;
     /** 円の 9 点：いまの最良の候補が属する円の式（中心・線上・円周点のとき。ほかは -1） */
     let bestCurve = -1;
-    /** 円の 9 点：指から吸着半径以内に中心がある真円（同心円の中心で、どの円の印を出すかを決めるのに使う） */
+    /**
+     * 円の 9 点：指から吸着半径以内に中心がある真円（同心円の中心で、どの円の印を出すかを決めるのに使う）。
+     * 0 以上は式の番号。今の最良に勝てないので倍精度の中心を引かずに飛ばした単独点は -2 - 点の番号で入れ、要るときだけ引く
+     */
     const centerCurves: number[] = [];
 
     const consider = (
@@ -1405,6 +1411,16 @@ export class SnapIndex {
           const i = this.pItems[k];
           if (!this.pointVisible(i)) continue;
           if (circle) {
+            // 倍精度の中心は単精度の値と座標の 2^-24 倍ほどしか違わないので、それより十分広い余裕を見て遠い点は先に外す
+            // （答えは全部の点で倍精度の中心を引いたときと同じ。密集した図面で式を引く回数を減らす）
+            const fx = pts[i * 2], fy = pts[i * 2 + 1];
+            const tol = CENTER_TOL * Math.max(1, Math.abs(fx), Math.abs(fy));
+            const d32 = Math.hypot(fx - x, fy - y);
+            if (d32 > radius + tol) continue;
+            if ((d32 - tol) * WEIGHT.center >= bestScore) {
+              centerCurves.push(-2 - i);
+              continue;
+            }
             const [cx, cy, ck] = this.centerOf(i);
             consider(cx, cy, 'center', pg(i), false, ck);
             if (ck >= 0 && (cx - x) ** 2 + (cy - y) ** 2 <= r2) centerCurves.push(ck);
@@ -1500,20 +1516,33 @@ export class SnapIndex {
     let best = best0;
     let bestScore = score0;
     let bestCurve = curve0;
-    const usable = new Map<number, SnapCircle | null>();
-    const get = (k: number): SnapCircle | null => {
-      if (usable.has(k)) return usable.get(k)!;
+    // 円の形（真円か・中心・半径）は安く分かるので先に見る。全周が描かれているか・見えているかは線分を読むので、
+    // 円周点が今の最良より良くなるときと、印を出す円を決めるときだけ調べる（答えは全部の円を先に調べたときと同じ）
+    const shapes = new Map<number, SnapCircle | null>();
+    const shape = (k: number): SnapCircle | null => {
+      if (shapes.has(k)) return shapes.get(k)!;
       const c = this.roundCircle(k);
-      const ok = c && this.circleUsable(c, opts.minRadius) ? c : null;
-      usable.set(k, ok);
+      const ok = c && c.r >= opts.minRadius ? c : null;
+      shapes.set(k, ok);
       return ok;
+    };
+    const usable = new Map<number, boolean>();
+    const get = (k: number): SnapCircle | null => {
+      const c = shape(k);
+      if (!c) return null;
+      let ok = usable.get(k);
+      if (ok === undefined) {
+        ok = this.circleUsable(c, opts.minRadius);
+        usable.set(k, ok);
+      }
+      return ok ? c : null;
     };
     const hold = opts.hold ?? null;
     const curves = hold && !nearCurves.includes(hold.curve) ? [...nearCurves, hold.curve] : nearCurves;
-    let ringK = -1;
-    let ringD = Infinity;
+    /** 円周が吸着半径以内にある円（円周までの距離、curves の順） */
+    const rings: Array<[number, number]> = [];
     for (const k of curves) {
-      const c = get(k);
+      const c = shape(k);
       if (!c) continue;
       const g = entities.group[this.scene.curves[k * CURVE_STRIDE]];
       const p = circlePoints(c.cx, c.cy, c.r);
@@ -1523,16 +1552,14 @@ export class SnapIndex {
         if (d2 > r2) continue;
         const score = Math.sqrt(d2) * WEIGHT.quadrant;
         if (score < bestScore) {
+          if (!get(k)) break;
           bestScore = score;
           best = { x: p[j][0], y: p[j][1], kind: 'quadrant', glayer: g, angle: CIRCLE_ANGLES[j - 1] };
           bestCurve = k;
         }
       }
       const ring = Math.abs(Math.hypot(x - c.cx, y - c.cy) - c.r);
-      if (ring <= radius && ring < ringD) {
-        ringD = ring;
-        ringK = k;
-      }
+      if (ring <= radius) rings.push([ring, k]);
     }
     let target: SnapCircle | null = null;
     // 吸着先が円（中心・線上・円周点）なのに、その円が 9 点を使えない（小さい・一部しか出ていない）ときは印を出さない
@@ -1543,15 +1570,33 @@ export class SnapIndex {
       // 同心円の中心に吸着したときは、円周が指にいちばん近い円の印を出す
       if (target && best.kind === 'center') {
         let d = Math.abs(Math.hypot(x - target.cx, y - target.cy) - target.r);
-        for (const k of [...curves, ...centerCurves]) {
-          const c = get(k);
-          if (!c || c.cx !== target.cx || c.cy !== target.cy) continue;
-          const dk = Math.abs(Math.hypot(x - c.cx, y - c.cy) - c.r);
-          if (dk < d) { d = dk; target = c; }
+        const tol = CENTER_TOL * Math.max(1, Math.abs(target.cx), Math.abs(target.cy));
+        const pts = this.scene.snapPoint;
+        const centerK = (v: number): number => {
+          if (v >= -1) return v;
+          // 飛ばした単独点：中心が同じ所にあるものだけ倍精度の中心を引く（ほかは同心円になりえない）
+          const i = -2 - v;
+          if (Math.abs(pts[i * 2] - target!.cx) > tol || Math.abs(pts[i * 2 + 1] - target!.cy) > tol) return -1;
+          const [cx, cy, ck] = this.centerOf(i);
+          return ck >= 0 && (cx - x) ** 2 + (cy - y) ** 2 <= r2 ? ck : -1;
+        };
+        for (const k of [...curves, ...centerCurves.map(centerK)]) {
+          if (k < 0) continue;
+          const s0 = shape(k);
+          if (!s0 || s0.cx !== target.cx || s0.cy !== target.cy) continue;
+          const dk = Math.abs(Math.hypot(x - s0.cx, y - s0.cy) - s0.r);
+          if (dk < d && get(k)) { d = dk; target = s0; }
         }
       }
     }
-    if (!target && !onCircle && ringK >= 0) target = get(ringK);
+    // 円周がいちばん近い（同じなら先に見つけた）使える円
+    if (!target && !onCircle && rings.length > 0) {
+      const order = rings.map((_, i) => i).sort((a, b) => rings[a][0] - rings[b][0] || a - b);
+      for (const i of order) {
+        const c = get(rings[i][1]);
+        if (c) { target = c; break; }
+      }
+    }
     if (!target && !onCircle && hold) {
       const c = get(hold.curve);
       if (c && Math.hypot(x - c.cx, y - c.cy) <= c.r + radius) target = c;
