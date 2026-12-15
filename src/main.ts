@@ -53,6 +53,10 @@ const CIRCLE_MIN_PX = 8;
  * ルーペの中に収まる倍率にしておく（一辺 170px なら 85 ÷ 22 ≒ 3.8）。
  */
 const MAGNIFY = 3.5;
+/** 拡大鏡（I-066）：指と拡大鏡の枠のあいだに最低限あける距離（CSS ピクセル）。今までの指との間隔と同じ */
+const MAG_FINGER_GAP = 28;
+/** 拡大鏡（I-066）：隅を変えるとき、新しい隅にさらにあける余裕。すぐ元の隅へ戻る行ったり来たりを防ぐ */
+const MAG_SWITCH_ROOM = 56;
 
 const PAPER_NAMES = ['A0', 'A1', 'A2', 'A3', 'A4', '', '', '', '2A', '3A', '4A', '5A', '10m', '50m', '100m'];
 
@@ -85,6 +89,8 @@ const INFO_HOWTO = '<details id="info-howto" class="howto info-howto">'
   + `<ul class="tips">${HOWTO_ITEMS}</ul></details>`;
 
 type Tool = 'ruishin' | 'measure' | 'inspect';
+/** 拡大鏡を置く画面の隅（I-066）：左上・右上・左下・右下 */
+type MagCorner = 'tl' | 'tr' | 'bl' | 'br';
 
 /** 図面の見えている範囲を狭めているものの幅（CSS ピクセル） */
 interface Insets {
@@ -722,6 +728,13 @@ export class App {
   private circleHold: SnapCircle | null = null;
   private cursor: { x: number; y: number } | null = null;
   private magnifier: MagnifierBox | null = null;
+  /**
+   * 拡大鏡を置いている画面の隅（I-066）。長押しをまたいで覚えておき、指がその隅の拡大鏡に近づいたときだけ変える。
+   * null は隅に置けず指の近くに置いているとき（または、まだ一度も置いていないとき）
+   */
+  private magCorner: MagCorner | null = null;
+  /** 拡大鏡を隅に置けず、指の近くに置いているところ（I-066） */
+  private magNear = false;
 
   private frameHandle = 0;
   /** 図面を GPU へ送ったあと、最初に描き終えたら段階の記録に残す */
@@ -2599,6 +2612,7 @@ export class App {
   private startHold(cssX: number, cssY: number): void {
     if (!this.scene) return;
     this.holding = true;
+    this.magNear = false;
     // 開いているシートも避ける（シートの上に見えている図面でも長押しできるので）。シートで隠している計測などのパネルは避けない
     this.insets = this.measureInsets(true, true);
     if (navigator.vibrate) navigator.vibrate(8);
@@ -2691,10 +2705,71 @@ export class App {
   }
 
   /**
+   * 拡大鏡の置き場所（I-066、D-167）。指の位置に応じて、見えている範囲（上のバー・下のパネルとツールバー・
+   * 横向きで横に寄せたパネルとツールバー・開いているシート・画面の端の安全領域の内側）の 4 隅のどれかに置く。
+   * 大きさと倍率は今までと同じ。指に逐一ついて行かず、指が今の隅の拡大鏡に近づいたときだけ隅を変える。
+   * 変えるときは指から十分に離れた隅を選び、すぐまた戻ること（ちらつき）を防ぐ。
+   * 4 隅のどこも指にかかるとき（横向きでシートを開いた狭い画面など）は、今までどおり指の近くに置く。
+   * 計測・累進・属性・レイヤ選択の長押しで共通。吸着・計測は変えない（置き場所だけ）
+   */
+  private placeMagnifier(cssX: number, cssY: number): MagnifierBox {
+    const margin = 12;
+    const topLimit = this.insets.top;
+    const bottomLimit = this.insets.bottom;
+    const rightLimit = Math.max(this.insets.right, this.safeRight);
+    const leftEdge = Math.max(this.insets.left, this.safeLeft) + margin;
+    const roomH = this.cssH - topLimit - bottomLimit;
+    const roomW = this.cssW - rightLimit - leftEdge - margin;
+    // 大きさは今までと同じ式（縦向きの iPhone で幅の 6 割弱、最大 234px、見えている範囲に収まるまで小さく）
+    const size = Math.round(Math.max(64, Math.min(234, Math.min(this.cssW, this.cssH) * 0.572, roomH, roomW)));
+    const minX = leftEdge;
+    const maxX = this.cssW - rightLimit - size - margin;
+    const minY = topLimit;
+    const maxY = this.cssH - bottomLimit - size;
+    if (maxX < minX || maxY < minY) {
+      this.magNear = true;
+      return this.placeNearFinger(cssX, cssY);
+    }
+    const box = (c: MagCorner): MagnifierBox => ({
+      x: c === 'tl' || c === 'bl' ? minX : maxX,
+      y: c === 'tl' || c === 'tr' ? minY : maxY,
+      size,
+    });
+    // 指（の位置）から拡大鏡の枠までの距離。中に入っていれば 0
+    const clearance = (b: MagnifierBox): number => {
+      const dx = Math.max(b.x - cssX, 0, cssX - (b.x + b.size));
+      const dy = Math.max(b.y - cssY, 0, cssY - (b.y + b.size));
+      return Math.hypot(dx, dy);
+    };
+    // 今の隅は、指が枠から MAG_FINGER_GAP より離れているあいだはそのまま
+    // （指の近くに置いているあいだは、隅へ戻るのにも十分な余裕を求める。隅と指の近くを行ったり来たりしないため）
+    const stay = this.magNear ? MAG_FINGER_GAP + MAG_SWITCH_ROOM : MAG_FINGER_GAP;
+    if (this.magCorner && clearance(box(this.magCorner)) >= stay) {
+      this.magNear = false;
+      return box(this.magCorner);
+    }
+    // 変える（または初めて置く）ときは、上の隅を先に、指と反対の側を先に選ぶ（手で隠れにくく、目を動かす向きが決まる）
+    const awayLeft = cssX > (minX + maxX + size) / 2;
+    const order: MagCorner[] = awayLeft ? ['tl', 'tr', 'bl', 'br'] : ['tr', 'tl', 'br', 'bl'];
+    // 十分な余裕のある隅を選ぶ。無ければ（隅に置いているときだけ）指にかからない隅
+    const pick = order.find((c) => clearance(box(c)) >= MAG_FINGER_GAP + MAG_SWITCH_ROOM)
+      ?? (this.magNear ? undefined : order.find((c) => clearance(box(c)) >= MAG_FINGER_GAP));
+    if (!pick) {
+      // どの隅も指にかかる（横向きなど見えている範囲が狭いとき）：隅は覚えたまま、今までどおり指の近くに置く
+      this.magNear = true;
+      return this.placeNearFinger(cssX, cssY);
+    }
+    this.magCorner = pick;
+    this.magNear = false;
+    return box(pick);
+  }
+
+  /**
+   * 今までの置き方（1.5.0 まで）。4 隅のどこも指にかかるときだけ使う。
    * 拡大鏡は「指で隠れている場所」を見せるためのものなので、
    * 指と重ならない位置に必ず置く。横向きなど画面が低いときは指の左右に逃がす。
    */
-  private placeMagnifier(cssX: number, cssY: number): MagnifierBox {
+  private placeNearFinger(cssX: number, cssY: number): MagnifierBox {
     const margin = 12;
     const topLimit = this.insets.top;       // 上部のバー
     const bottomLimit = this.insets.bottom; // 下部のパネルとツールバー（開いているシートも）
@@ -2728,7 +2803,8 @@ export class App {
     const leftRoom = cssX - gap - leftEdge;
     const rightRoom = this.cssW - rightLimit - margin - (cssX + gap);
     const useLeft = cssX > mid ? leftRoom >= 64 || leftRoom >= rightRoom : !(rightRoom >= 64 || rightRoom >= leftRoom);
-    const s2 = Math.round(Math.max(48, Math.min(size, useLeft ? leftRoom : rightRoom)));
+    // 切り捨てる（四捨五入だと 1px 未満だけ指の側へはみ出す）
+    const s2 = Math.floor(Math.max(48, Math.min(size, useLeft ? leftRoom : rightRoom)));
     const y = Math.max(topLimit, Math.min(this.cssH - bottomLimit - s2, cssY - s2 / 2));
     const x = useLeft ? Math.max(leftEdge, cssX - gap - s2) : Math.min(this.cssW - rightLimit - margin - s2, cssX + gap);
     return { x, y, size: s2 };
