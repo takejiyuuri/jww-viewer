@@ -164,6 +164,32 @@ for (const f of bigs) {
 
   // 3. 描画面が戻ったときに K が作れない（GPU のメモリ不足）
   if (s.segs > 5_000_000) {
+    // I-108（D-165）：計測の記録を 3 つ（① 前のほうの図形だけ ② 後ろのほうの図形（読み直すと表示しない）を含む ③ 任意点だけ）と、
+    // 計測中の点（後ろのほうの図形）を置いておく
+    const made = await page.evaluate(async () => {
+      const app = window.__jww;
+      const { segsOf } = await import('/src/render/segs.ts');
+      const sc = app.scene, R = segsOf(sc), p = new Float64Array(2);
+      const snapAt = (from, step) => {
+        for (let i = from; i >= 0 && i < R.count; i += step) {
+          if (R.snap(i) === 0) continue;
+          R.pointOf(i, false, p);
+          const g = app.snapIndex.query(p[0], p[1], 0.5);
+          if (g.kind !== 'free') return { x: g.x, y: g.y, glayer: g.glayer, kind: g.kind, scale: null };
+        }
+        return null;
+      };
+      const a = snapAt(0, 1), b = snapAt(1000, 1), late = snapAt(R.count - 1, -1);
+      const rec = (no, points) => ({ no, mode: 'length', value: `${no}`, detail: '', points, scale: 1, fixedScale: false, scaleText: 'S=1/1', color: 'red', height: 2500, time: Date.now() });
+      app.records = [rec(1, [a, b]), rec(2, [a, late]), rec(3, [{ x: a.x + 1, y: a.y + 1, glayer: 0, kind: 'free', scale: null }, { x: a.x + 2, y: a.y + 3, glayer: 0, kind: 'free', scale: null }])];
+      app.nextRecordNo = 4;
+      app.points = [late];
+      // 累進の起点の控え（列の位置ごと）：前のほうの図形の上と、後ろのほうの図形の上
+      app.keptOrigins = new Map([['e2e-early', { x: a.x, y: a.y }], ['e2e-late', { x: late.x, y: late.y }]]);
+      app.updateRecordsUi();
+      return !!(a && b && late);
+    });
+    check(`3 ${T}：計測の記録を置けた（前のほうの図形・後ろのほうの図形・任意点）`, made);
     await page.evaluate(() => {
       const P = WebGL2RenderingContext.prototype;
       window.__origGetError = P.getError;
@@ -181,6 +207,26 @@ for (const f of bigs) {
     await closeSheets();
     check(`3 ${T}：一部未表示の内訳に線分の上限の原因が出る`, /線分/.test(txt), txt.slice(0, 160));
     check(`3 ${T}：画面に何か描かれている`, !(await blank()));
+    // I-108（D-165）：読み直しても計測の記録は消えない。表示しなくなった図形に乗った記録は一覧にだけ残し、図面の上に出さない
+    const c3 = await page.evaluate(() => {
+      const app = window.__jww;
+      const before = app.view.zoom;
+      app.focusRecord(2, false);
+      const after2 = { focus: app.focusNo, zoom: app.view.zoom };
+      app.focusRecord(1, false);
+      const after1 = app.focusNo;
+      app.clearFocus();
+      return {
+        n: app.records.length, outside: app.records.map((r) => !!r.outside), points: app.points.length,
+        badges: app.recordBadges().map((b) => b.no), after2, before, after1,
+        early: app.keptOrigins.has('e2e-early'), late: app.keptOrigins.has('e2e-late'),
+      };
+    });
+    check(`3 ${T}：読み直しても計測の記録は 3 件とも残る（I-108）`, c3.n === 3, c3);
+    check(`3 ${T}：表示しなくなった図形に乗った記録（②）だけ「表示していない図形の計測」になり、図面の上に出ない・押しても図面を動かさない`,
+      JSON.stringify(c3.outside) === '[false,true,false]' && JSON.stringify(c3.badges) === '[1,3]' && c3.after2.focus === null && c3.after2.zoom === c3.before && c3.after1 === 1, c3);
+    check(`3 ${T}：表示しなくなった図形の上の計測中の点・累進の起点は外し、表示している図形の上の起点は残す`, c3.points === 0 && c3.early && !c3.late, c3);
+    check(`3 ${T}：記録を残したことと、一覧にだけ残した件数を知らせる`, /計測の記録（3 件）と累進の状態は残しています/.test(s3.hint) && /うち 1 件は表示できなくなった図形の計測/.test(s3.hint), s3.hint);
   }
 }
 

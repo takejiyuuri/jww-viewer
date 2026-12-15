@@ -124,6 +124,11 @@ interface MeasureRecord {
   height: number;
   /** 記録した時刻 */
   time: number;
+  /**
+   * I-108（D-165）：K が使えず K の予定なしで読み直したとき、表示していない図形（一部未表示で外れた図形）に乗った点を含む記録。
+   * 値と内訳は一覧とコピーに残すが、図面の上には出さず（札・形を描かない）、押しても図面を動かさない（誤った位置・図形へつなぎ直さない）
+   */
+  outside?: boolean;
 }
 
 /** 覚えておける記録の数 */
@@ -350,6 +355,28 @@ function within<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/**
+ * I-108（D-165）：K が使えず同じ図面を K の予定なしで読み直すときに、計測・累進の状態を持ち越す控え（端末には書かない）。
+ * 読み直した図面は、前の図面の頭の部分（図形の番号が同じ）なので、表示している図形に乗った点はそのまま使える
+ */
+interface NoKCarry {
+  key: string | null;
+  name: string;
+  entities: number;
+  scales: Float64Array;
+  view: View;
+  points: MeasurePoint[];
+  records: MeasureRecord[];
+  nextRecordNo: number;
+  focusNo: number | null;
+  measureScale: number;
+  manualScale: boolean;
+  /** 列の位置（chainKeyOf）ごとの起点。いま動かしている列の起点も入れたもの */
+  origins: Map<string, Origin>;
+  activeKey: string | null;
+  ruishinOn: boolean;
+}
+
 /** 手放した前の図面の控え（G改） */
 interface Released {
   key: string;
@@ -497,6 +524,8 @@ export class App {
   private released: Released | null = null;
   /** 出し直せなかった図面の計測・累進の控え（Kept） */
   private kept: Kept | null = null;
+  /** I-108（D-165）：K の予定なしで読み直す間の、計測・累進の状態の控え */
+  private noKCarry: NoKCarry | null = null;
   /** いま進めている読み込み（前の図面の出し直しも）。無ければ null。ほかの読み込みに替わったかを見分ける */
   active: object | null = null;
   /** いま解析している作業場を打ち切る */
@@ -1180,7 +1209,7 @@ export class App {
     if (cancelledHere()) return;
     this.active = null;
     try {
-      this.onLoaded(res.scene, res.info, key, index);
+      this.onLoaded(res.scene, res.info, key, index, noK);
       this.shownMode = cpuMode(s5);
     } catch {
       showFailed();
@@ -1446,6 +1475,7 @@ export class App {
       return;
     }
     this.noKNote = true;
+    this.noKCarry = this.carryForNoK(scene, info, key);
     void this.load(buffer, info.name, false, undefined, undefined, true);
   }
 
@@ -1598,6 +1628,102 @@ export class App {
     this.textLayer.render(this.view);
     this.requestDraw(true);
     return k.records.length > 0 ? `前回の計測の記録（${k.records.length} 件）と累進の状態を戻しました` : '前回の計測と累進の状態を戻しました';
+  }
+
+  /** I-108（D-165）：K の予定なしで読み直す前に、計測・累進の状態を控える（何もなければ null） */
+  private carryForNoK(scene: Scene, info: LoadedInfo, key: string | null): NoKCarry | null {
+    const origins = new Map(this.keptOrigins);
+    for (const c of this.chains) {
+      const o = this.origins.get(c.id);
+      if (o) origins.set(chainKeyOf(c), o);
+    }
+    const active = this.activeChain >= 0 ? this.chainById(this.activeChain) : undefined;
+    const worth = this.records.length > 0 || this.points.length > 0 || origins.size > 0 || this.ruishinOn;
+    if (!worth) return null;
+    return {
+      key, name: info.name, entities: scene.entities.count, scales: scene.scales.slice(), view: { ...this.view },
+      points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
+      measureScale: this.measureScale, manualScale: this.manualScale, origins, activeKey: active ? chainKeyOf(active) : null,
+      ruishinOn: this.ruishinOn,
+    };
+  }
+
+  /**
+   * I-108（D-165）：読み直した図面でも、その点が表示している図形の上にあるか（吸着の索引で同じ位置に吸着する点があるか）。
+   * 隠したレイヤ・色の図形も「表示している図形」として数える（隠すのは利用者の選んだ見え方で、図形は図面の中にある）。
+   * 任意点（何もない場所）は図形に関係しないので常に使える
+   */
+  private carriedPointsShown(index: SnapIndex, list: MeasurePoint[][]): boolean[] {
+    index.setVisibleLayers(null);
+    index.setVisibleColors(null);
+    try {
+      return list.map((pts) => pts.every((p) => {
+        if (p.kind === 'free') return true;
+        const r = 1e-6 * Math.max(1, Math.abs(p.x), Math.abs(p.y));
+        const h = index.query(p.x, p.y, r);
+        return h.kind !== 'free' && Math.hypot(h.x - p.x, h.y - p.y) <= r;
+      }));
+    } finally {
+      index.setVisibleLayers(this.layerMask);
+      index.setVisibleColors(this.colorVisible);
+    }
+  }
+
+  /**
+   * I-108（D-165）：K の予定なしで読み直した同じ図面に、計測・累進の状態を当て直す。
+   * 表示している図形の上の点だけを使い、表示していない図形に乗った点を含む記録は一覧にだけ残す（図面の上に出さない）。
+   * 計測中の点・累進の起点で表示していない図形に乗ったものは外す（誤った位置・図形へつなぎ直さない）。知らせる文を返す
+   */
+  private applyNoKCarry(k: NoKCarry, scene: Scene, index: SnapIndex): string[] {
+    scene.scales.set(k.scales);
+    this.view = { ...k.view };
+    this.measureScale = k.measureScale;
+    this.manualScale = k.manualScale;
+    const recShown = this.carriedPointsShown(index, k.records.map((r) => r.points));
+    let outside = 0;
+    this.records = k.records.map((r, i) => {
+      if (recShown[i] && !r.outside) return r;
+      if (!r.outside) outside++;
+      return { ...r, outside: true };
+    });
+    this.nextRecordNo = k.nextRecordNo;
+    const focus = this.records.find((r) => r.no === k.focusNo);
+    this.focusNo = focus && !focus.outside ? focus.no : null;
+    const [pointsShown] = this.carriedPointsShown(index, [k.points]);
+    this.points = pointsShown ? k.points : [];
+    const keys = [...k.origins.keys()];
+    const originShown = this.carriedPointsShown(index, keys.map((key) => {
+      const o = k.origins.get(key)!;
+      return [{ x: o.x, y: o.y, glayer: 0, kind: 'endpoint' as const, scale: null }];
+    }));
+    // 起点は吸着した点（任意点は起点にならない）。表示していない図形の上の起点は外し、列の最初の端に戻す
+    const origins = new Map<string, Origin>();
+    let originsOut = 0;
+    keys.forEach((key, i) => {
+      if (originShown[i]) origins.set(key, k.origins.get(key)!);
+      else originsOut++;
+    });
+    this.keptOrigins = origins;
+    this.origins = new Map();
+    this.originPast = [];
+    this.originFuture = [];
+    this.rebuildChains(scene);
+    this.activeChain = k.activeKey ? this.chains.find((c) => chainKeyOf(c) === k.activeKey)?.id ?? -1 : -1;
+    this.setRuishinOn(k.ruishinOn);
+    this.applyRuishinTexts();
+    this.updateRuishinPanel();
+    this.updateRuishinMark();
+    this.updateRecordsUi();
+    this.updateReadout();
+    this.textLayer.render(this.view);
+    this.requestDraw(true);
+    stage('m-carry', k.records.length, outside);
+    const notes: string[] = [];
+    const n = this.records.length;
+    notes.push(n > 0 ? `計測の記録（${n} 件）と累進の状態は残しています` : '計測と累進の状態は残しています');
+    if (outside > 0) notes.push(`うち ${outside} 件は表示できなくなった図形の計測なので、記録の一覧にだけ残しています（図面の上には出しません）`);
+    if (!pointsShown || originsOut > 0) notes.push('表示できなくなった図形の上にあった計測中の点・累進の起点は外しました');
+    return notes;
   }
 
   /** 仮置きした図面を正式に保存する（一覧の記録を足すだけ）。できなければ、仮置きは消して知らせる */
@@ -1874,7 +2000,7 @@ export class App {
     this.logFirstDraw = true;
   }
 
-  private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null, built?: SnapIndex): void {
+  private onLoaded(scene: Scene, info: LoadedInfo, key: string | null = null, built?: SnapIndex, noK = false): void {
     // 吸着の索引は、いまの図面の状態を書き換える前に作る。壊れた座標などで作れなければここで止まり、前の図面がそのまま残る
     // （読み込みの流れでは、案内文を「計測機能を準備中」にしてから先に作って渡す）
     const index = built ?? buildSnapIndex(scene);
@@ -1921,6 +2047,13 @@ export class App {
     const reuse = kept !== null && key !== null && kept.key === key
       && scene.entities.count === kept.entities && segsOf(scene).count * 4 === kept.lineFloats && scene.scales.length === kept.scales.length;
     if (kept && !reuse) droppedRecords += kept.records.length;
+    // I-108（D-165）：K が使えず同じ図面を K の予定なしで読み直したときは、計測・累進の状態を持ち越す（下で当て直す）。
+    // 読み直した図面が前の図面の頭の部分（図形の数が同じか少ない・縮尺の数が同じ）のときだけ
+    const carry = this.noKCarry;
+    this.noKCarry = null;
+    const carried = carry !== null && noK && carry.key === key && carry.name === info.name && carry.records === this.records
+      && scene.entities.count <= carry.entities && scene.scales.length === carry.scales.length ? carry : null;
+    if (carried) droppedRecords -= carried.records.length;
     this.records = [];
     this.nextRecordNo = 1;
     this.focusNo = null;
@@ -1989,6 +2122,7 @@ export class App {
     // 隠れているものがあれば知らせる（前回隠した線色も、レイヤと同じく）
     const notes: string[] = [];
     if (reuse && kept) notes.push(this.applyKept(kept, scene));
+    if (carried) notes.push(...this.applyNoKCarry(carried, scene, index));
     const hiddenLayers = this.layers.hiddenCount(scene.layerCounts);
     if (hiddenLayers > 0) notes.push(`${hiddenLayers} 個のレイヤが非表示です`);
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);
@@ -3934,7 +4068,7 @@ export class App {
     const rows = this.records.map((r) => {
       const no = circled(r.no);
       const d = new Date(r.time);
-      const meta = [r.detail, r.mode === 'angle' ? '' : r.scaleText, `${d.getHours()}:${pad(d.getMinutes())}`].filter((t) => t !== '');
+      const meta = [r.outside ? OUTSIDE_NOTE : '', r.detail, r.mode === 'angle' ? '' : r.scaleText, `${d.getHours()}:${pad(d.getMinutes())}`].filter((t) => t !== '');
       return `<div class="recent-row record-row${r.no === this.focusNo ? ' current' : ''}">`
         + `<button class="recent-open" data-focus="${r.no}">`
         + `<span class="recent-name"><span class="record-no">${no}</span>${MODE_NAME[r.mode]} ${escapeHtml(r.value)}</span>`
@@ -4090,6 +4224,8 @@ export class App {
   private recordBadges(): Array<RecordBadge & { no: number }> {
     const out: Array<RecordBadge & { no: number }> = [];
     for (const r of this.records) {
+      // 表示できなくなった図形の計測（I-108）は図面の上に出さない
+      if (r.outside) continue;
       const focused = r.no === this.focusNo;
       if (!this.showBadges && !focused) continue;
       const a = this.recordAnchor(r);
@@ -4143,7 +4279,7 @@ export class App {
   /** 見せている記録の形（記録の色で描く）。無ければ null */
   private focusedShape(): OverlayState['focus'] {
     const r = this.records.find((x) => x.no === this.focusNo);
-    return r ? { points: r.points, mode: r.mode, scale: r.scale, fixedScale: r.fixedScale, height: r.height } : null;
+    return r && !r.outside ? { points: r.points, mode: r.mode, scale: r.scale, fixedScale: r.fixedScale, height: r.height } : null;
   }
 
   /**
@@ -4155,6 +4291,10 @@ export class App {
   private focusRecord(no: number, fromList: boolean): void {
     const r = this.records.find((x) => x.no === no);
     if (!r || !this.scene) return;
+    if (r.outside) {
+      this.hint(`${circled(no)} は表示できなくなった図形の計測なので、図面の上には出せません（値は記録の一覧とコピーに残っています）`);
+      return;
+    }
     this.focusNo = no;
     const sheet = el('records-panel');
     if (!sheet.classList.contains('hidden') && this.atBottom(sheet.getBoundingClientRect())) this.openSheet(null);
@@ -5795,8 +5935,11 @@ function circled(n: number): string {
 function recordLine(r: MeasureRecord): string {
   const scale = r.mode === 'angle' ? '' : r.scaleText;
   const detail = r.detail ? `（${r.detail}）` : scale ? ' ' : '';
-  return `${circled(r.no)} ${MODE_NAME[r.mode]} ${r.value}${detail}${scale}`;
+  return `${circled(r.no)} ${MODE_NAME[r.mode]} ${r.value}${detail}${scale}${r.outside ? `（${OUTSIDE_NOTE}）` : ''}`;
 }
+
+/** I-108（D-165）：表示できなくなった図形の計測の印（記録の一覧とコピー） */
+const OUTSIDE_NOTE = '表示していない図形の計測';
 
 /** クリップボードの仕組みが使えないときに、選んだ文を写す古いやり方。写せたら true */
 function copyByCommand(text: string): boolean {
