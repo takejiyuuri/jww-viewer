@@ -40,6 +40,8 @@ export const STAGE_NAMES: Record<string, string> = {
   'gl-rebuild-ok': 'GPU へ送り直し 終わり',
   receive: '渡された図面を受け取り中',
   open: '開く 始め（a=ファイル MB、b=形式 1:JWW 2:DXF 3:SXF 4:ZIP 0:不明）',
+  'pick-wait': '図面を読み出している途中に次の図面が選ばれたので、預けた（I-105：最後の選択を優先）',
+  'pick-next': '読み出しが終わったので、読み出したものは開かず、預けた図面を開き始めた',
   'release-skip': '前の図面を手放さない（a=前の MB）',
   release: '前の図面を手放す 始め（a=前の MB）',
   'release-ok': '前の図面を手放した（a=解放した配列 MB）',
