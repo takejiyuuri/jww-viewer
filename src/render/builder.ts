@@ -344,6 +344,11 @@ export const MAX_TRI_FLOATS = 1_000_000 * 6;
 export const MAX_ENTITIES = 1_500_000;
 export const MAX_TEXTS = 300_000;
 export const MAX_EXPANSIONS = 200_000;
+/**
+ * 段階 A-1（D-159）：量を数える道具（tools/measure-budget.ts）だけが、上限で切らずに「全部を表示するのに要る量」を数えるために上げる。
+ * アプリは変えない（既定は上の上限そのもの）
+ */
+export const buildLimits = { lineFloats: MAX_LINE_FLOATS, entities: MAX_ENTITIES };
 
 /** 打ち切ったときの警告（図面情報に出す。上限に当たっても実際に欠けた図形が無ければ出さない） */
 export const TRUNCATED_WARNING = '図形が多すぎたため、描画データを途中で打ち切りました';
@@ -798,7 +803,7 @@ export class Builder {
   ): number {
     // 上限に達したら打ち切りの印だけ立てる（書き始めた図形は閉じられるよう、ここでは積む。以後の部品は展開しない）。
     // 印を立てただけでは何も欠けていない。欠けたかどうかは、出さなかった所で lose・skip を呼んで数える
-    if (this.entKind.len >= MAX_ENTITIES) this.cut('entities');
+    if (this.entKind.len >= buildLimits.entities) this.cut('entities');
     else if (this.texts.length >= MAX_TEXTS) this.cut('texts');
     // 閉じないまま次の図形を書き始めた（図形の順に線分が並ぶ前提が崩れる）なら、範囲の欄を持つ形に切り替える
     if (this.open && !this.entLineStart) this.keepRanges();
@@ -968,7 +973,7 @@ export class Builder {
     // そのまま入れると範囲計算も索引も総崩れになるので、ここで落とす。
     if (!finite4(x1, y1, x2, y2)) return;
     // 上限は仮の番号の数で見る（持たない円の線分も数える。切れる所は今の形と同じ）
-    if (this.vLen * 4 >= MAX_LINE_FLOATS) {
+    if (this.vLen * 4 >= buildLimits.lineFloats) {
       this.cut('lines');
       this.lose('lines');
       // 寸法線は、累進寸法の列が欠けた寸法とつながっているかを見分けるために位置だけ覚えておく
