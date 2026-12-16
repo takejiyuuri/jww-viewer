@@ -253,6 +253,103 @@ for (const f of files) {
     console.log(`    アプリでドラッグ：動かす間 ${hows.join(',')}、離したあと ${after}`);
     check('アプリ：指で動かす間は写しをずらして見せる', hows.slice(1).every((h) => h === 'motion'), hows);
     check('アプリ：指を離したら正確な絵', after === 'exact', after);
+
+    // 7. D-173：動かす間の絵（近似）が出ている間に、計測・吸着・属性・レイヤ選択をしない（動かした直後にすぐタップしたときも）。
+    //    指の操作は 1 回の evaluate の中で続けて送る（間にこまを挟まない＝いちばん速いタップ）。
+    //    点を置く・選ぶ・吸着先を出す関数が呼ばれた瞬間に、画面に出ているのがどちらの絵かを書き留める
+    await page.evaluate(() => {
+      const app = window.__jww;
+      const r = app.renderer;
+      window.__acts = [];
+      for (const fn of ['addPoint', 'movePoint', 'select', 'pickLayerAt', 'setOrigin', 'updateHold']) {
+        const orig = app[fn].bind(app);
+        app[fn] = (...a) => { window.__acts.push({ fn, how: r.lastFrame.how, motion: r.motion }); return orig(...a); };
+      }
+    });
+    const quick = async (mode, scenario, x0, y0, tx, ty) => {
+      await page.waitForTimeout(350);
+      return page.evaluate(async ({ scenario, x0, y0, tx, ty }) => {
+        const app = window.__jww;
+        const r = app.renderer;
+        const stage = document.getElementById('stage');
+        const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+        const ev = (type, x, y) => stage.dispatchEvent(new PointerEvent(type, { pointerId: 41, isPrimary: true, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true }));
+        window.__acts.length = 0;
+        const n0 = app.points.length;
+        let before = '';
+        let atDown = '';
+        let expect = null;
+        if (scenario === 'drag') {
+          // 動かして（1 回目で 8 画素を超える）、近似の絵が出ている所で指を離し、すぐ別の所をタップする
+          ev('pointerdown', x0, y0);
+          for (let k = 1; k <= 4; k++) { ev('pointermove', x0 + k * 12, y0 + k * 8); await frame(); }
+          before = r.lastFrame.how;
+          ev('pointerup', x0 + 48, y0 + 32);
+          ev('pointerdown', tx, ty);
+          atDown = r.lastFrame.how;
+          expect = app.snapFor(tx, ty, null);
+          ev('pointerup', tx, ty);
+        } else if (scenario === 'wheel') {
+          // ホイールで拡大して、近似の絵が出ている所ですぐタップする
+          stage.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, clientX: x0, clientY: y0, bubbles: true, cancelable: true }));
+          await frame();
+          before = r.lastFrame.how;
+          ev('pointerdown', tx, ty);
+          atDown = r.lastFrame.how;
+          expect = app.snapFor(tx, ty, null);
+          ev('pointerup', tx, ty);
+        } else {
+          // 指を少しずつ（8 画素以内）動かし続け、近似の絵が出ている間に長押しになる。そのまま離す
+          ev('pointerdown', x0, y0);
+          let k = 0;
+          // 1 画素ずつ 6 回まで（合わせて 8 画素以内なので長押しは消えない）
+          while (k < 6 && !app.holding) { k++; ev('pointermove', x0 + k, y0); await frame(); if (!app.holding) before = r.lastFrame.how; await new Promise((res) => setTimeout(res, 30)); }
+          for (let i = 0; i < 40 && !app.holding; i++) await new Promise((res) => setTimeout(res, 10));
+          atDown = app.holding ? 'holding' : 'not-holding';
+          await frame();
+          const holdFrame = r.lastFrame.how;
+          ev('pointerup', x0 + k, y0);
+          atDown += '/' + holdFrame;
+        }
+        await frame();
+        const acts = window.__acts.slice();
+        let pointOk = null;
+        if (app.points.length > n0 && scenario !== 'hold') {
+          const p = app.points[app.points.length - 1];
+          const q = expect;
+          pointOk = !!q && Math.abs(p.x - q.x) < 1e-9 * Math.max(1, Math.abs(q.x)) && Math.abs(p.y - q.y) < 1e-9 * Math.max(1, Math.abs(q.y));
+        }
+        return { before, atDown, acts, added: app.points.length - n0, pointOk, after: r.lastFrame.how };
+      }, { scenario, x0, y0, tx, ty });
+    };
+    const want = { measure: ['addPoint'], inspect: ['select'], layer: ['pickLayerAt'] };
+    const modes = [['measure', '#btn-tool-measure', '計測'], ['inspect', '#btn-tool-inspect', '属性'], ['layer', '#btn-layers', 'レイヤ選択']];
+    let spot = 0;
+    for (const [mode, btn, jp] of modes) {
+      await page.click(btn);
+      await page.waitForTimeout(300);
+      for (const [scenario, sj] of [['drag', '動かしてすぐタップ'], ['wheel', 'ホイールで拡大してすぐタップ'], ['hold', '少し動かしながら長押し']]) {
+        spot++;
+        const x0 = Math.round(vp.width * (0.3 + 0.05 * (spot % 4))), y0 = Math.round(vp.height * 0.25);
+        const tx = Math.round(vp.width * (0.25 + 0.04 * spot)), ty = Math.round(vp.height * (0.2 + 0.02 * (spot % 5)));
+        const v = await quick(mode, scenario, x0, y0, tx, ty);
+        const acts = v.acts.map((a) => `${a.fn}:${a.how}`).join(' ');
+        console.log(`    ${jp}・${sj}：前 ${v.before}、触れた瞬間 ${v.atDown}、呼ばれた操作 [${acts}]、点 +${v.added}${v.pointOk === null ? '' : v.pointOk ? '（吸着先と同じ）' : '（吸着先と違う）'}`);
+        check(`アプリ ${jp}・${sj}：前提として近似の絵が出ていた`, v.before === 'motion', v.before);
+        check(`アプリ ${jp}・${sj}：近似の絵の間に操作が行われない`, v.acts.every((a) => a.how !== 'motion' && !a.motion), v.acts);
+        if (scenario !== 'hold') {
+          // same は、前に正確に描いた絵をそのまま置いたもの（正確な絵）
+          check(`アプリ ${jp}・${sj}：触れた瞬間に正確な絵になっている`, v.atDown === 'exact' || v.atDown === 'same', v.atDown);
+          const did = v.acts.some((a) => want[mode].includes(a.fn));
+          check(`アプリ ${jp}・${sj}：タップの操作そのものは行われる`, did || (mode === 'measure' && v.added === 0), v.acts);
+        } else {
+          check(`アプリ ${jp}・${sj}：長押しになり、そのとき正確な絵`, v.atDown === 'holding/exact' || v.atDown === 'holding/same', v.atDown);
+          check(`アプリ ${jp}・${sj}：長押しの吸着先・選びは正確な絵のときに出す`, v.acts.some((a) => a.fn === 'updateHold'), v.acts);
+        }
+        if (v.pointOk !== null) check(`アプリ ${jp}・${sj}：置いた点は正確な吸着先と同じ`, v.pointOk, v);
+      }
+      if (mode === 'layer') await page.click(btn);
+    }
   }
   served.delete(key);
 }
