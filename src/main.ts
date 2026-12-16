@@ -2721,6 +2721,9 @@ export class App {
       this.downAt = performance.now();
       this.moved = 0;
       clearTimeout(this.holdTimer);
+      // 段階 B-2（D-173）：動かす間の絵（近似）が出ているときに触れたら、何かを選ぶ・置く前に、その場で正確な図面を描く。
+      // 計測・吸着・属性・レイヤ選択は、近似の絵が出ている間には行わない（動かした直後にすぐタップしたときも）
+      this.settleMotionNow();
 
       // 色の一覧を閉じるためのタッチは、図面を動かすだけにする（点をつまんだり、長押しで置いたりしない）
       if (this.swallowTap) return;
@@ -2811,8 +2814,12 @@ export class App {
 
   private onUp(e: PointerEvent): void {
     this.pointers.delete(e.pointerId);
-    // 段階 B-2：指を全部離したら、すぐ正確な図面を描く
-    if (this.pointers.size === 0) this.settleMotion();
+    // 段階 B-2：指を全部離したら、すぐ正確な図面を描く。
+    // タップや長押しで何かを選ぶ・置くかもしれないとき（D-173）は、次のこまを待たずにこの場で描いてから行う
+    if (this.pointers.size === 0) {
+      if (this.holding || this.moved < 9) this.settleMotionNow();
+      else this.settleMotion();
+    }
     // 残った指で基準の 2 点が入れ替わると倍率が飛ぶので、その場で張り直す
     this.pinch = this.pointers.size >= 2 ? this.pinchState() : null;
 
@@ -2986,6 +2993,19 @@ export class App {
     this.motionTimer = window.setTimeout(() => this.settleMotion(), MOTION_SETTLE_MS);
   }
 
+  /** 段階 B-2（D-173）：近似の絵が出ていれば、次のこまを待たずにその場で正確な図面を描く */
+  private settleMotionNow(): void {
+    clearTimeout(this.motionTimer);
+    this.motionTimer = 0;
+    this.renderer.motion = false;
+    if (!this.renderer.showingMotion) return;
+    if (this.frameHandle) {
+      cancelAnimationFrame(this.frameHandle);
+      this.frameHandle = 0;
+    }
+    this.draw();
+  }
+
   private settleMotion(): void {
     clearTimeout(this.motionTimer);
     this.motionTimer = 0;
@@ -3023,6 +3043,8 @@ export class App {
 
   private startHold(cssX: number, cssY: number): void {
     if (!this.scene) return;
+    // 段階 B-2（D-173）：吸着先や拡大鏡を出す前に、動かす間の絵（近似）をやめて正確な図面にする
+    this.settleMotionNow();
     this.holding = true;
     // 開いているシートも避ける（シートの上に見えている図面でも長押しできるので）。シートで隠している計測などのパネルは避けない
     this.insets = this.measureInsets(true, true);

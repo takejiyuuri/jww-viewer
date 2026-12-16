@@ -1060,6 +1060,11 @@ export class Renderer {
     this.cullIndex = index && scene && scene === this.scene ? index : null;
   }
 
+  /** 段階 B-2：いま画面に出ているのが動かす間の絵（近似）か */
+  get showingMotion(): boolean {
+    return this.lastFrame.how === 'motion';
+  }
+
   /** 段階 B-1・B-2：裏へ回るとき。作りかけの表をやめ（使っている表は残す）、動かす間の状態を外す */
   pauseWork(): void {
     clearTimeout(this.cullPump);
