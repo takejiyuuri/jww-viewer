@@ -402,6 +402,9 @@ export function addCheckTools(app: App): void {
     void runSpeedCheck({
       scene, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH,
       current: () => app.scene === scene,
+      // 段階 B-0：ふだんの 1 こま全体・文字の描き直し・重ね描きも測る。拡大鏡はアプリと同じくらいの大きさ・倍率
+      appFrame: (v, part) => app.checkFrame(v, part),
+      magnifier: { size: Math.round(Math.max(64, Math.min(234, Math.min(app.cssW, app.cssH) * 0.572))), magnify: 3.5 },
     }, ctl, (text) => k2Say(`動かす速さを測っています：${text}`)).then((r) => {
       speedText = [modeText(app), speedReportText(r), checkHeader()].join('\n');
       k2Say(r.error ? `測れませんでした：${r.error}` : r.stopped ? `止めました：${r.stopped}` : '測り終わりました。「速さの結果をコピー」を押してください');

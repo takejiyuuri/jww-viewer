@@ -13,6 +13,10 @@
  *   **既定 OFF**（D-159：既定 ON は別承認）。開発用の記録に {"kDraw":true}、または自動検査で VITE_KDRAW=on のときだけ入る
  * - mDraw（段階 A-3、D-163）：M。kDraw・lazyCurves と一緒に入っているとき、線分の上限（500 万本）を K の量の予算に替えて読む
  *   （render/budget.ts）。**既定 OFF**（D-163）。開発用の記録に {"mDraw":true}、または自動検査で VITE_MDRAW=on のときだけ入る
+ * - kCull（段階 B-1、D-170）：K で描くとき、吸着の索引で見える範囲の線分だけを番号表に詰めて描く（render/kcull.ts）。
+ *   **既定 OFF**。開発用の記録に {"kCull":true}、または VITE_KCULL=on のときだけ入る
+ * - motionImage（段階 B-2、D-170）：指で動かす間だけ直前の正確な絵をずらして見せ、止めたら 0.5 秒以内に正確に描く（render/motion.ts）。
+ *   計測・吸着はいつも正確なデータで行う。**既定 OFF**。開発用の記録に {"motionImage":true}、または VITE_BMOTION=on のときだけ入る
  *
  * lazyCurves・snapLevels・snapCurves の 3 つ（CPU 本命）は、D-142 で既定 ON にした（それまでは既定 OFF で確かめていた）。
  * 従来の形へ戻す手段：
@@ -31,6 +35,10 @@ export interface Stage5 {
   snapCurves: boolean;
   kDraw: boolean;
   mDraw: boolean;
+  /** 段階 B-1（D-170）：K で描くとき、見える範囲の線分だけを詰めた番号表で描く（render/kcull.ts）。既定 OFF */
+  kCull: boolean;
+  /** 段階 B-2（D-170）：指で動かす間は直前の正確な絵をずらして見せ、止めたら正確に描く（render/motion.ts）。既定 OFF */
+  motionImage: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
@@ -48,6 +56,10 @@ const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }
 /** M の既定（D-163 で既定 OFF）。自動検査を M で流すときだけ VITE_MDRAW=on にする */
 const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW === 'on';
 
+/** 段階 B-1・B-2 の既定（D-170 で既定 OFF、確認用ビルドだけ ON）。自動検査や確認用ビルドで VITE_KCULL=on・VITE_BMOTION=on のときだけ入る */
+const KCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KCULL === 'on';
+const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_BMOTION === 'on';
+
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
   release: true,
@@ -58,6 +70,8 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   snapCurves: STAGE5_BASE_ON,
   kDraw: KDRAW_BASE_ON,
   mDraw: MDRAW_BASE_ON,
+  kCull: KCULL_BASE_ON,
+  motionImage: BMOTION_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -82,7 +96,7 @@ function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {

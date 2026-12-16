@@ -52,6 +52,8 @@ const SNAP_RADIUS = 22;
  * ルーペの中に収まる倍率にしておく（一辺 170px なら 85 ÷ 22 ≒ 3.8）。
  */
 const MAGNIFY = 3.5;
+/** 段階 B-2（D-170）：表示を動かすのが止まってから、正確な図面を描き直すまでの時間（ms、暫定。文字の描き直しの 110ms と同じくらい） */
+const MOTION_SETTLE_MS = 120;
 
 const PAPER_NAMES = ['A0', 'A1', 'A2', 'A3', 'A4', '', '', '', '2A', '3A', '4A', '5A', '10m', '50m', '100m'];
 
@@ -783,6 +785,8 @@ export class App {
   /** 図面を GPU へ送ったあと、最初に描き終えたら段階の記録に残す */
   private logFirstDraw = false;
   private textTimer = 0;
+  /** 段階 B-2：動かすのが止まったら正確な図面を描き直すための時計 */
+  private motionTimer = 0;
   private hintTimer = 0;
   private hintHideTimer = 0;
 
@@ -866,6 +870,9 @@ export class App {
       if (document.visibilityState === 'hidden') {
         this.k2Ctl?.stop('hidden');
         this.stopLoadCheck('hidden');
+        // 段階 B-1・B-2：作りかけの表をやめ、動かす間の状態を外す（戻ったら最初の 1 こまから作り直す）
+        this.renderer.pauseWork();
+        this.settleMotion();
       }
     });
     window.addEventListener('pagehide', () => stage('pagehide'));
@@ -1564,7 +1571,7 @@ export class App {
     this.shownSize = r.size;
     this.shownSample = r.sample;
     this.shownNoK = r.noK;
-    this.uploadScene(scene);
+    this.uploadScene(scene, index);
     // 色・レイヤの見え方を出し直したデータへ当て直す（累進の列は同じ寸法から作ったものなので、そのまま使う）
     this.applyDisplay();
     this.updateMissingUi();
@@ -2006,9 +2013,11 @@ export class App {
   }
 
   /** 描画用データを GPU へ送り、文字を用意する（段階の記録も） */
-  private uploadScene(scene: Scene): void {
+  private uploadScene(scene: Scene, index: SnapIndex): void {
     stage('gpu', mb(sceneBytes(scene)));
     this.renderer.setScene(scene);
+    // 段階 B-1：見える範囲の線分を選ぶのに、この図面の吸着の索引を使う（新しい索引は作らない）
+    this.renderer.setCullIndex(index, scene);
     this.textLayer.setTexts(scene.texts);
     stage('gpu-ok');
     this.logFirstDraw = true;
@@ -2024,7 +2033,7 @@ export class App {
     this.closeConfirm(false);
     this.drawingNo++;
     this.cleared = null;
-    this.uploadScene(scene);
+    this.uploadScene(scene, index);
     this.snapIndex = index;
     this.loadChains(scene);
     // 前に読み込めなかったときの最初の画面が出ていたら、図面の上に残さない
@@ -2545,7 +2554,28 @@ export class App {
 
     this.textLayer.syncTransform(this.view);
     this.clipTextForMagnifier();
+    this.drawOverlay(magView);
+  }
 
+  /**
+   * 確かめ用（段階 B-0、D-170）：view で 1 こまを描く。'frame'＝ふだんの 1 こま全体（図面・拡大鏡・文字の位置合わせ・計測の札など）、
+   * 'text'＝文字の描き直し（止めて 110ms 後に走る分）、'overlay'＝計測の札などの重ね描きだけ。表示の位置は元に戻す
+   */
+  checkFrame(view: View, part: 'frame' | 'text' | 'overlay'): void {
+    if (!this.scene) return;
+    const keep = this.view;
+    this.view = { ...view };
+    try {
+      if (part === 'frame') this.draw();
+      else if (part === 'text') this.textLayer.render(this.view);
+      else this.drawOverlay(null);
+    } finally {
+      this.view = keep;
+    }
+  }
+
+  /** 計測の札・吸着の印・囲いなどの重ね描き（図面と文字の上の別の画面） */
+  private drawOverlay(magView: { x: number; y: number; zoom: number } | null): void {
     // 全体を見ていて「前の範囲」に戻れるあいだは、その範囲を囲って見せる（札は上のバーに隠れない所へ）
     const back = this.canGoBack() ? this.backRect : null;
     // 囲いを描くかどうかは、囲う範囲を決めたときと同じ「見えている範囲」で決める。
@@ -2750,6 +2780,7 @@ export class App {
       // パン
       this.view.cx -= (dx * this.dpr) / this.view.zoom;
       this.view.cy += (dy * this.dpr) / this.view.zoom;
+      this.markMotion();
       this.requestDraw(true);
       return;
     }
@@ -2769,12 +2800,15 @@ export class App {
         this.view.cy = world.y - (h / 2 - now.midY * this.dpr) / this.view.zoom;
       }
       this.pinch = now;
+      this.markMotion();
       this.requestDraw(true);
     }
   }
 
   private onUp(e: PointerEvent): void {
     this.pointers.delete(e.pointerId);
+    // 段階 B-2：指を全部離したら、すぐ正確な図面を描く
+    if (this.pointers.size === 0) this.settleMotion();
     // 残った指で基準の 2 点が入れ替わると倍率が飛ぶので、その場で張り直す
     this.pinch = this.pointers.size >= 2 ? this.pinchState() : null;
 
@@ -2934,7 +2968,26 @@ export class App {
     const h = this.cssH * this.dpr;
     this.view.cx = world.x - (e.clientX * this.dpr - w / 2) / this.view.zoom;
     this.view.cy = world.y - (h / 2 - e.clientY * this.dpr) / this.view.zoom;
+    this.markMotion();
     this.requestDraw(true);
+  }
+
+  /**
+   * 段階 B-2（D-170）：指（やホイール）で表示を動かしている。止まって MOTION_SETTLE_MS たつか、指を全部離したら、正確な図面を描き直す。
+   * 切り替えが切ってあれば描画の側が絵を使わないので、何も変わらない
+   */
+  private markMotion(): void {
+    this.renderer.motion = true;
+    clearTimeout(this.motionTimer);
+    this.motionTimer = window.setTimeout(() => this.settleMotion(), MOTION_SETTLE_MS);
+  }
+
+  private settleMotion(): void {
+    clearTimeout(this.motionTimer);
+    this.motionTimer = 0;
+    if (!this.renderer.motion) return;
+    this.renderer.motion = false;
+    this.requestDraw();
   }
 
   private setZoom(z: number): void {

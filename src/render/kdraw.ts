@@ -91,6 +91,9 @@ export function kVertexSource(): string {
 precision highp float;
 precision highp int;
 layout(location = 0) in vec2 aCorner;
+// 段階 B-1（D-170）：詰めた番号表で描くとき、この線分の番号（uUseIdx が false なら使わない）
+layout(location = 1) in uint aIdx;
+uniform bool uUseIdx;
 uniform highp sampler2D uLinePos;
 uniform highp usampler2D uLineAttr;
 uniform highp sampler2D uLineDist;
@@ -119,7 +122,7 @@ vec2 offK(vec4 uv, vec2 dd, float t, int kk) {
   ivec2 aJoin_;
   float aDist_;
   uint aColorIndex_, aLayer_, aStyle_;
-  uint inst = uint(gl_InstanceID);
+  uint inst = uUseIdx ? aIdx : uint(gl_InstanceID);
   uint b = inst >> ${BLOCK_SHIFT}u;
   int lo = int(texelFetch(uBlock, at(b), 0).x), hi = int(texelFetch(uBlock, at(b + 1u), 0).x);
   // lo..hi の中で start <= inst の最後の区切り
@@ -200,7 +203,7 @@ export interface KProgram {
 export function kProgram(gl: WebGL2RenderingContext): KProgram {
   const prog = link(gl, kVertexSource(), LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash']) {
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
@@ -620,6 +623,7 @@ export class KLines {
   draw(
     p: KProgram, view: View, x: number, y: number, w: number, h: number, dpr: number, widthScale: number,
     paletteTex: WebGLTexture | null, layerMask: Uint32Array, dashes: Uint32Array,
+    cull: { vao: WebGLVertexArrayObject; count: number } | null = null,
   ): void {
     if (this.disposed) return;
     const gl = this.gl, u = p.u;
@@ -645,8 +649,12 @@ export class KLines {
     gl.uniform1f(u.uDot, DASH_DOT * dpr * widthScale);
     gl.uniform1f(u.uPointMin, POINT_MIN * dpr * widthScale);
     gl.uniform4uiv(u.uDash, dashes);
-    gl.bindVertexArray(this.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.stats.segments);
+    // 段階 B-1：詰めた番号表があれば、その番号の線分だけを番号の順に描く（無ければ全部を番号の順に）
+    gl.uniform1i(u.uUseIdx, cull ? 1 : 0);
+    // 番号の入力を使わないときも、整数の型の既定値にしておく（WebGL2 は入力の型が合わないと描かない）
+    if (!cull) gl.vertexAttribI4ui(1, 0, 0, 0, 0);
+    gl.bindVertexArray(cull ? cull.vao : this.vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cull ? cull.count : this.stats.segments);
     gl.bindVertexArray(null);
     // ほかの描画のために、使ったテクスチャの組を外して TEXTURE0 に戻す
     for (let i = 0; i < TEX_NAMES.length; i++) {

@@ -3,7 +3,9 @@ import { stage } from '../stagelog.ts';
 import { stage5 } from '../stage5.ts';
 import { segsOf } from './segs.ts';
 import { KBuildError, KLines, kPrecheck, kProgram, type KFallback, type KProgram, type KStats } from './kdraw.ts';
-import { nowOverBudget } from './budget.ts';
+import { GPU_LINE_BUDGET, NOW_SEG_GPU_BYTES, nowOverBudget } from './budget.ts';
+import { KCull, needRect, type CullIndex, type Rect } from './kcull.ts';
+import { MotionImage } from './motion.ts';
 
 /**
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
@@ -424,6 +426,24 @@ export class NoWebGL2Error extends Error {
   }
 }
 
+/**
+ * 段階 B-1・B-2（D-170）の目安の値（どれも暫定。確かめ用の検査で変えて比べられるように書き換えられる形にしてある）
+ * - cullMinSegs：これより線分の少ない図面では詰めた番号表を作らない（全部を描いても速い）
+ * - cullPad：表を作る範囲を、見える範囲の幅・高さのこの割合ずつ広げる（少し動かしても作り直さない）
+ * - cullSkipFrac：見える範囲が図面全体の範囲のこの割合以上なら作らない（全体表示に近いと減らない）
+ * - cullStepMs：表の作り直しに 1 こまで使う時間（ms、D-170 の暫定目標 4ms）
+ * - cullMaxSegs：表に入れる本数の上限（多すぎる範囲は全部を描くのと変わらない）。図面の線分の半分と GPU の予算でも抑える
+ * - motionMinSegs：これより少ない本数で描ける表示では、動かす間も正確に描く（B-2 の絵を使わない）
+ */
+export const drawTune = {
+  cullMinSegs: 300_000,
+  cullPad: 0.25,
+  cullSkipFrac: 0.5,
+  cullStepMs: 4,
+  cullMaxSegs: 4_000_000,
+  motionMinSegs: 1_000_000,
+};
+
 export class Renderer {
   private gl: WebGL2RenderingContext;
   /** 確かめ用の速さの検査（mcheck.ts、D-165）が、描き終えるのを待つのに使う */
@@ -466,6 +486,24 @@ export class Renderer {
   private kLines: KLines | null = null;
   /** K のシェーダ（初めて使うときに作る。描画面が作り直されたら作り直す） */
   private kProg: KProgram | null = null;
+  /** 段階 B-1：詰めた番号表を作るのに使う吸着の索引（いまの図面のもの。図面が変わったら外す） */
+  private cullIndex: CullIndex | null = null;
+  /** 段階 B-1：画面用と拡大鏡用の詰めた番号表（使えるときに作る） */
+  private kCull: KCull | null = null;
+  private kCullInset: KCull | null = null;
+  private cullPump = 0;
+  /** 段階 B-1：使えない理由（確かめ用の画面に出す。使えていれば null） */
+  cullOff: string | null = 'off';
+  /** 段階 B-2：動かす間の絵（使えるときに作る） */
+  private motionImg: MotionImage | null = null;
+  /** 段階 B-2：使えない理由（使えていれば null） */
+  motionOff: string | null = 'off';
+  /** 段階 B-2：いま指で動かしているか（画面の側が付け外しする）。true のあいだは、遅い表示なら絵をずらして見せる */
+  motion = false;
+  /** 段階 B-2：絵の元になる状態の番号（図面・色・レイヤ・背景・画面の大きさが変わるたびに増やす） */
+  private serial = 0;
+  /** 段階 B-0・B-2：直近のこまの描き方（確かめ用の検査で使う） */
+  lastFrame: { how: 'exact' | 'motion' | 'same'; segs: number; culled: boolean } = { how: 'exact', segs: 0, culled: false };
   /**
    * いまの図面の線の描き方：'k'＝K、'lines'＝今の描き方、'none'＝線を描いていない（K が使えず、今の描き方では予算を超える図面。
    * 段階 A-3）。K を使わなかった理由（切り替えが切ってあるときは 'off'）
@@ -536,6 +574,9 @@ export class Renderer {
       // K の表と シェーダは描画面と一緒に消えた（戻ったら setScene で作り直す）
       this.kLines = null;
       this.kProg = null;
+      this.dropCull();
+      this.motionImg = null;
+      this.serial++;
       this.lineCount = 0;
       this.triCount = 0;
       this.dotCount = 0;
@@ -597,6 +638,7 @@ export class Renderer {
   /** 背景色（0〜255） */
   setBackground(rgb: [number, number, number]): void {
     this.background = [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
+    this.serial++;
   }
 
   /**
@@ -606,6 +648,7 @@ export class Renderer {
    */
   setPalette(rgba: Uint8Array): void {
     this.palette = rgba;
+    this.serial++;
     if (this.isLost) return;
     this.uploadPalette();
   }
@@ -620,6 +663,7 @@ export class Renderer {
       if (visible[k]) mask[k >> 5] |= 1 << (k & 31);
     }
     this.layerMask = mask;
+    this.serial++;
   }
 
   private uploadPalette(): void {
@@ -689,6 +733,8 @@ export class Renderer {
     if (this.dotVao) gl.deleteVertexArray(this.dotVao);
     this.kLines?.dispose();
     this.kLines = null;
+    this.dropCull();
+    this.serial++;
     this.lineVao = null;
     this.triVao = null;
     this.dotVao = null;
@@ -714,6 +760,8 @@ export class Renderer {
 
   clearScene(): void {
     this.scene = null;
+    this.cullIndex = null;
+    this.motionImg?.release();
     this.compact = null;
     this.overBudget = null;
     if (this.isLost) return;
@@ -721,6 +769,8 @@ export class Renderer {
   }
 
   setScene(scene: Scene): void {
+    // 吸着の索引は前の図面のもの（新しい図面の索引は画面の側が setCullIndex で渡し直す）。コンテキストの作り直しで同じ図面を積み直すときは残す
+    if (this.scene !== scene) this.cullIndex = null;
     this.scene = scene;
     if (this.isLost) return;
     const gl = this.gl;
@@ -978,12 +1028,190 @@ export class Renderer {
     gl.vertexAttribDivisor(6, 1);
   }
 
+  private swCache: { at: number; v: { kCull: boolean; motionImage: boolean } } | null = null;
+  /** 段階 B-1・B-2 の切り替え（こまごとに開発用の記録を読まないよう、0.5 秒ごとに読み直す） */
+  /** 検査だけで使う：切り替えを開発用の記録によらず決める（null なら記録のとおり） */
+  swOverride: { kCull: boolean; motionImage: boolean } | null = null;
+  private sw(): { kCull: boolean; motionImage: boolean } {
+    if (this.swOverride) return this.swOverride;
+    const now = performance.now();
+    if (!this.swCache || now - this.swCache.at > 500) {
+      const s5 = stage5();
+      this.swCache = { at: now, v: { kCull: s5.kCull, motionImage: s5.motionImage } };
+    }
+    return this.swCache.v;
+  }
+
+  private lastDpr = 0;
+  /** 状態の番号（端末の画素の比が変わっても増やす） */
+  private serialFor(dpr: number): number {
+    if (dpr !== this.lastDpr) { this.lastDpr = dpr; this.serial++; }
+    return this.serial;
+  }
+
+  /**
+   * 段階 B-1：いまの図面の吸着の索引を渡す（画面の側が、図面を GPU に送ったあとに呼ぶ）。
+   * scene がいまの図面でなければ使わない。null で外す
+   */
+  setCullIndex(index: CullIndex | null, scene: Scene | null): void {
+    this.dropCull();
+    this.cullIndex = index && scene && scene === this.scene ? index : null;
+  }
+
+  /** 段階 B-1・B-2：裏へ回るとき。作りかけの表をやめ（使っている表は残す）、動かす間の状態を外す */
+  pauseWork(): void {
+    clearTimeout(this.cullPump);
+    this.cullPump = 0;
+    this.kCull?.cancel();
+    this.kCullInset?.cancel();
+    this.motion = false;
+  }
+
+  private dropCull(): void {
+    clearTimeout(this.cullPump);
+    this.cullPump = 0;
+    this.kCull?.dispose();
+    this.kCullInset?.dispose();
+    this.kCull = null;
+    this.kCullInset = null;
+  }
+
+  /** 段階 B-0・B-1：詰めた番号表の様子（確かめ用の画面と検査に出す。無ければ null） */
+  get cullInfo(): { main: KCull | null; inset: KCull | null; off: string | null } {
+    return { main: this.kCull, inset: this.kCullInset, off: this.cullOff };
+  }
+
+  /** 段階 B-2：動かす間の絵の様子（確かめ用の画面と検査に出す） */
+  get motionInfo(): { img: MotionImage | null; off: string | null } {
+    return { img: this.motionImg, off: this.motionOff };
+  }
+
+  /** 段階 B-1・B-2 が GPU に足して持てる量（K の表・今の描き方の線データと合わせて GPU の線データの予算の中） */
+  private extraBudget(): number {
+    const used = this.kLines ? this.kLines.stats.allocBytes : this.lineCount * NOW_SEG_GPU_BYTES;
+    return Math.max(0, GPU_LINE_BUDGET - used);
+  }
+
+  /** 段階 B-2：動かす間の絵（使えなければ null。理由は motionOff） */
+  private motionFor(w: number, h: number): MotionImage | null {
+    if (this.checkMode || this.lineHook || !this.sw().motionImage) { this.motionOff = 'off'; this.motionImg?.release(); return null; }
+    if (!this.scene) { this.motionOff = '図面なし'; return null; }
+    const need = MotionImage.bytesFor(w, h);
+    if (need > this.extraBudget()) { this.motionOff = 'GPU の予算が足りない'; this.motionImg?.release(); return null; }
+    try {
+      this.motionImg ??= new MotionImage(this.gl);
+    } catch (e) {
+      this.motionOff = `作れない（${e instanceof Error ? e.message : String(e)}）`;
+      return null;
+    }
+    if (this.motionImg.stats.failed) { this.motionOff = this.motionImg.stats.failed; return null; }
+    this.motionOff = null;
+    return this.motionImg;
+  }
+
+  /** このビューを正確に描くと何本の線分を描くか（見積もり。B-2 で絵を使うかを決める） */
+  private segsFor(view: View, w: number, h: number, dpr: number): number {
+    if (this.kLines) {
+      const c = this.kCull?.current;
+      if (c && this.kCull!.covers(needRect(view.cx, view.cy, view.zoom, w, h, dpr))) return c.count;
+      return this.kLines.stats.segments;
+    }
+    return this.lineCount;
+  }
+
+  /**
+   * 段階 B-1：このビューポートを描くのに使う詰めた番号表（無ければ null＝全部を描く）。
+   * 見える範囲を覆う表があればそれを使う。無い・もうすぐ外れる・拡大して表が広すぎるときは作り直しを頼み、このこまで少し進める
+   */
+  private cullFor(view: View, w: number, h: number, dpr: number, widthScale: number, inset: boolean): { vao: WebGLVertexArrayObject; count: number } | null {
+    if (this.probe) return null;
+    const c = this.ensureCull(inset);
+    if (!c) return null;
+    const need = needRect(view.cx, view.cy, view.zoom, w, h, dpr, widthScale);
+    const b = this.scene!.bounds;
+    const area = Math.max(1e-30, (b.maxX - b.minX) * (b.maxY - b.minY));
+    const nw = need[2] - need[0], nh = need[3] - need[1];
+    // 見える範囲が図面のかなりの部分なら作らない（全部を描くのとほぼ同じ）
+    const visFrac = (Math.max(0, Math.min(need[2], b.maxX) - Math.max(need[0], b.minX)) * Math.max(0, Math.min(need[3], b.maxY) - Math.max(need[1], b.minY))) / area;
+    if (visFrac >= drawTune.cullSkipFrac || c.tooBigAt(view.zoom)) {
+      c.cancel();
+      c.stats.fullFrames++;
+      return null;
+    }
+    let cur = c.current;
+    const pw = nw * drawTune.cullPad, ph = nh * drawTune.cullPad;
+    const covered = !!cur && c.covers(need);
+    // 作り直しを頼むか：覆っていない・広げた分の半分より外へ出た・表を作ったときより 2.5 倍を超えて拡大した
+    const inner: Rect | null = cur ? [cur.rect[0] + pw * 0.5, cur.rect[1] + ph * 0.5, cur.rect[2] - pw * 0.5, cur.rect[3] - ph * 0.5] : null;
+    const nearEdge = !inner || !(need[0] >= inner[0] && need[1] >= inner[1] && need[2] <= inner[2] && need[3] <= inner[3]);
+    const want = !covered || nearEdge || view.zoom > cur!.zoom * 2.5;
+    if (want && !c.pendingCovers(need)) c.request([need[0] - pw, need[1] - ph, need[2] + pw, need[3] + ph], view.zoom);
+    if (c.pending) {
+      try {
+        c.step(drawTune.cullStepMs);
+      } catch {
+        // 作れなかった（GPU のメモリなど）。このこまは全部を描く。表はもう作らない
+        this.cullOff = '表を作れなかった';
+        this.dropCull();
+        return null;
+      }
+      if (c.pending) this.schedulePump();
+    }
+    cur = c.current;
+    if (cur && c.covers(need)) {
+      c.stats.usedFrames++;
+      return cur;
+    }
+    c.stats.fullFrames++;
+    return null;
+  }
+
+  /** 段階 B-1：表を作れる状態なら作って返す（使えない理由は cullOff） */
+  private ensureCull(inset: boolean): KCull | null {
+    const k = this.kLines;
+    if (this.checkMode || !this.sw().kCull) { this.cullOff = 'off'; return null; }
+    if (!k || !this.scene) { this.cullOff = 'K で描いていない'; return null; }
+    const ix = this.cullIndex;
+    if (!ix || ix.levels < 2) { this.cullOff = '吸着の索引が何段かの升目でない'; return null; }
+    const n = k.stats.segments;
+    if (n < drawTune.cullMinSegs) { this.cullOff = '線分が少ない（全部を描いても速い）'; return null; }
+    const have = inset ? this.kCullInset : this.kCull;
+    if (have) { this.cullOff = null; return have; }
+    // 予算：B-2 の絵の分を先に取り、残りを画面用 3：拡大鏡用 1 に分ける（どちらも 2 つずつ持つので 8 バイト／本）
+    const img = this.sw().motionImage ? MotionImage.bytesFor(this.canvas.width, this.canvas.height) : 0;
+    const left = Math.max(0, this.extraBudget() - img);
+    const cap = Math.min(Math.floor(n / 2), inset ? Math.floor(drawTune.cullMaxSegs / 4) : drawTune.cullMaxSegs, Math.floor((left * (inset ? 0.25 : 0.75)) / 8));
+    if (Math.floor(n / 2) < 65536) { this.cullOff = '線分が少ない（全部を描いても速い）'; return null; }
+    if (cap < 65536) { this.cullOff = 'GPU の予算が足りない'; return null; }
+    const c = new KCull(this.gl, n, ix, cap);
+    if (inset) this.kCullInset = c; else this.kCull = c;
+    this.cullOff = null;
+    return c;
+  }
+
+  /** 描かないあいだも、作りかけの表を少しずつ進める（1 回 cullStepMs、こまの合間に） */
+  private schedulePump(): void {
+    if (this.cullPump) return;
+    this.cullPump = window.setTimeout(() => {
+      this.cullPump = 0;
+      if (this.isLost) return;
+      let more = false;
+      for (const c of [this.kCull, this.kCullInset]) {
+        if (!c?.pending) continue;
+        try { c.step(drawTune.cullStepMs); } catch { this.cullOff = '表を作れなかった'; this.dropCull(); return; }
+        more ||= c.pending;
+      }
+      if (more) this.schedulePump();
+    }, 8);
+  }
+
   resize(cssW: number, cssH: number, dpr: number): void {
     const w = Math.max(1, Math.round(cssW * dpr));
     const h = Math.max(1, Math.round(cssH * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+      this.serial++;
     }
     this.gl.viewport(0, 0, w, h);
   }
@@ -994,8 +1222,49 @@ export class Renderer {
   draw(view: View, dpr: number): void {
     if (this.isLost) return;
     const gl = this.gl;
+    const W = this.canvas.width, H = this.canvas.height;
+    gl.viewport(0, 0, W, H);
+    // 段階 B-2：同じ表示なら写しを置く。指で動かしている間で、正確に描くと遅い表示なら、写しをずらして見せる
+    const m = this.motionFor(W, H);
+    const segs = this.segsFor(view, W, H, dpr);
+    if (m && m.valid(this.serialFor(dpr), W, H) && (m.sameView(view) || (this.motion && segs >= drawTune.motionMinSegs))) {
+      const how = m.draw(view, this.background);
+      this.lastFrame = { how, segs: 0, culled: false };
+      gl.viewport(0, 0, W, H);
+      return;
+    }
+    this.paint(view, 0, 0, W, H, dpr);
+    if (m) {
+      m.stats.exactFrames++;
+      m.capture(view, this.serialFor(dpr), W, H);
+    }
+  }
+
+  /** 確かめ用（B-0）：描く部分。ふだんは全部 */
+  private parts = { fills: true, lines: true, dots: true };
+  /** 確かめ用（B-0）：true のあいだは B-1 の表を使わない（今の描き方の内訳を測るため） */
+  private probe = false;
+
+  /**
+   * 確かめ用（B-0、D-170）：描く部分（塗り・線・実点）を選んで、B-1 の表も B-2 の絵も使わずに 1 こまを描く。
+   * tiny なら左下の 1 画素だけに描く（頂点の計算の重さだけを見る。画素を塗る量はほぼ 0）
+   */
+  drawParts(view: View, dpr: number, parts: { fills: boolean; lines: boolean; dots: boolean }, tiny: boolean): void {
+    if (this.isLost) return;
+    const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    this.paint(view, 0, 0, this.canvas.width, this.canvas.height, dpr);
+    this.parts = parts;
+    this.probe = true;
+    if (tiny) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1); }
+    try {
+      this.paint(view, 0, 0, this.canvas.width, this.canvas.height, dpr);
+    } finally {
+      if (tiny) gl.disable(gl.SCISSOR_TEST);
+      this.parts = { fills: true, lines: true, dots: true };
+      this.probe = false;
+      // 絵の写しは使えない（部分だけ描いた）
+      this.motionImg?.invalidate();
+    }
   }
 
   /**
@@ -1009,14 +1278,15 @@ export class Renderer {
     gl.scissor(x, y, w, h);
     gl.viewport(x, y, w, h);
     // 拡大して見ている場所なので、線もそれらしく太くする
-    this.paint(view, x, y, w, h, dpr, 1.6);
+    this.paint(view, x, y, w, h, dpr, 1.6, true);
     gl.disable(gl.SCISSOR_TEST);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
 
   /** 左下が (x, y)、大きさ w × h のビューポート（デバイスピクセル）に描く */
-  private paint(view: View, x: number, y: number, w: number, h: number, dpr: number, widthScale = 1): void {
+  private paint(view: View, x: number, y: number, w: number, h: number, dpr: number, widthScale = 1, inset = false): void {
     const gl = this.gl;
+    if (!inset) this.lastFrame = { how: 'exact', segs: 0, culled: false };
 
     gl.clearColor(this.background[0], this.background[1], this.background[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1027,7 +1297,7 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.paletteTex);
 
-    if (this.triCount > 0) {
+    if (this.triCount > 0 && this.parts.fills) {
       // パレットに塗り用の色が続いていれば、塗りはそちらで描く
       const colors = this.scene?.colorGroup?.length ?? 0;
       const fillOffset = colors > 0 && this.palette.length >= colors * 8 ? colors : 0;
@@ -1041,7 +1311,7 @@ export class Renderer {
       gl.drawArrays(gl.TRIANGLES, 0, this.triCount);
     }
 
-    if (this.lineCount > 0 || this.dotCount > 0 || this.lineHook || this.kLines) {
+    if ((this.lineCount > 0 || this.dotCount > 0 || this.lineHook || this.kLines) && (this.parts.lines || this.parts.dots)) {
       gl.useProgram(this.lineProg);
       gl.uniform1i(this.uLine.palette, 0);
       gl.uniform1uiv(this.uLine.layers, this.layerMask);
@@ -1055,20 +1325,25 @@ export class Renderer {
       gl.uniform1f(this.uLine.dot, DASH_DOT * dpr * widthScale);
       gl.uniform1f(this.uLine.pointMin, POINT_MIN * dpr * widthScale);
       gl.uniform4uiv(this.uLine.dash, this.dashes);
-      if (this.lineHook) {
+      if (!this.parts.lines) {
+        // 確かめ用（B-0）：線を描かない
+      } else if (this.lineHook) {
         // 確かめ用（K の検査）：線分だけを別の描き方で描く。塗りの後・実点の前で、今と同じ順
         this.lineHook(view, w, h, dpr, widthScale, x, y);
         gl.useProgram(this.lineProg);
       } else if (this.kLines && this.kProg) {
-        // K：線分を K の表で描く。塗りの後・実点の前で、今と同じ順
-        this.kLines.draw(this.kProg, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes);
+        // K：線分を K の表で描く。塗りの後・実点の前で、今と同じ順。段階 B-1：見える範囲の番号表があればその線分だけ
+        const cull = this.cullFor(view, w, h, dpr, widthScale, inset);
+        if (!inset) this.lastFrame = { how: 'exact', segs: cull ? cull.count : this.kLines.stats.segments, culled: !!cull };
+        this.kLines.draw(this.kProg, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes, cull);
         gl.useProgram(this.lineProg);
       } else if (this.lineCount > 0) {
+        if (!inset) this.lastFrame = { how: 'exact', segs: this.lineCount, culled: false };
         gl.bindVertexArray(this.lineVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lineCount);
       }
       // 実点は線の上に描く
-      if (this.dotCount > 0 && this.dotVao) {
+      if (this.dotCount > 0 && this.dotVao && this.parts.dots) {
         gl.bindVertexArray(this.dotVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.dotCount);
       }

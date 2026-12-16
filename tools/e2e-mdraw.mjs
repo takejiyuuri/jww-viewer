@@ -311,8 +311,8 @@ async function speedCheck(T) {
     app.requestDraw(true);
     return { r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
   });
-  check(`9 ${T}：動かす速さを測る（K のまま 6 つの動き・止めた所、エラーなし、表示と描き方はそのまま）`,
-    !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 6 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
+  check(`9 ${T}：動かす速さを測る（K のまま 8 つの動き＋計測中 2 つ・止めた所・B-0 の内訳・B-1/B-2 の比べ、エラーなし、表示と描き方はそのまま）`,
+    !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 10 && sp.r.parts.length === 3 && sp.r.modes.length >= 2 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
   console.log('--  ' + sp.text.split('\n').slice(1, 9).join(' ／ '));
   check(`9 ${T}：測ったあとも画面に何か描かれている`, !(await blank()));
 }

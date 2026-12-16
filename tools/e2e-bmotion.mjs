@@ -1,0 +1,262 @@
+// 段階 B-2（D-170）：動かす間は直前の正確な絵をずらして見せ、止めたら正確に描く（render/motion.ts）を、ブラウザで確かめる。
+//   node tools/e2e-bmotion.mjs [図面のパス ...]   （無ければ samples/ の .jww すべて）
+// 1. 同じ表示（止めたまま、計測で指を動かしている間など）は写しをそのまま置き、正確に描いた絵と 1 画素も違わない
+// 2. 動かしている間は写しをずらして見せる：ちょうど整数の画素だけずらしたときは、重なる所が正確な絵と同じ・空いた所は背景色。
+//    拡大・縮小のときのぼやけ（正確な絵との違い）と、空く所の割合を記録する
+// 3. 止めたら（motion を外す）正確な絵に戻る（全部を描いた絵と 1 画素も違わない）
+// 4. レイヤ・色・背景・画面の大きさ・図面が変わったら写しを使わない（古い絵を出さない）
+// 5. 切り替え OFF・確かめ用の描画面では使わない。描画面を取り上げられたら作り直す
+// 6. アプリで指で動かすと、動かす間は絵、離すと正確な絵（文字の画面と計測の札はふだんどおり）
+// 図面の名前や中身は結果に出さない（数と時間だけ）
+import { chromium, devices } from 'playwright';
+import path from 'node:path';
+import fs from 'node:fs';
+import http from 'node:http';
+import { startServer } from './serve.mjs';
+import { sampleFiles } from './samples.mjs';
+
+const files = process.argv.slice(2).length ? process.argv.slice(2) : sampleFiles();
+const W = 720, H = 1080, DPR = 2;
+
+const srv = await startServer({ port: 5344, host: false, quiet: true });
+const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--js-flags=--max-old-space-size=8192'] });
+const context = await browser.newContext({ ...devices['iPhone 14 Pro'], hasTouch: true });
+const page = await context.newPage();
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+
+let failures = 0;
+const check = (msg, ok, info) => {
+  if (ok) console.log(`OK  ${msg}`);
+  else { failures++; console.log(`NG  ${msg}`, info === undefined ? '' : JSON.stringify(info)); }
+};
+
+const served = new Map();
+const fileSrv = http.createServer((req, res) => {
+  const key = decodeURIComponent((req.url ?? '').split('/').pop() ?? '');
+  const f = served.get(key);
+  if (!f) { res.writeHead(404); res.end(); return; }
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Access-Control-Allow-Origin': '*', 'Content-Length': fs.statSync(f).size });
+  fs.createReadStream(f).pipe(res);
+});
+await new Promise((r) => fileSrv.listen(0, '127.0.0.1', r));
+const fileBase = `http://127.0.0.1:${fileSrv.address().port}/`;
+
+await page.goto(srv.url, { waitUntil: 'networkidle' });
+
+const inPage = async (arg) => {
+  const { key, name, W, H, DPR, fileBase } = arg;
+  const { loadDrawing } = await import('/src/formats/load.ts');
+  const { lineTable, buildLimits } = await import('/src/render/builder.ts');
+  const { Renderer, drawTune } = await import('/src/render/renderer.ts');
+  const { segsOf } = await import('/src/render/segs.ts');
+  const { buildPalette, BACKGROUND_RGB, DEFAULT_DISPLAY } = await import('/src/render/theme.ts');
+  localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true, mDraw: true }));
+  drawTune.motionMinSegs = 0;
+  let buf = await (await fetch(`${fileBase}${encodeURIComponent(key)}`)).arrayBuffer();
+  lineTable.lazy = true; buildLimits.kPlan = true; buildLimits.kMaxRows = 16384;
+  const scene = (await loadDrawing(buf, name)).scene;
+  buf = null;
+  const out = { name, segs: segsOf(scene).count, r: {} };
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance', desynchronized: true });
+  let look = { bg: BACKGROUND_RGB.dark, palette: buildPalette(scene.colors, scene.colorGroup, new Set(), DEFAULT_DISPLAY), layers: new Uint8Array(256).fill(1) };
+  const setup = (r) => { r.setBackground(look.bg); r.setPalette(look.palette); r.setLayerVisibility(look.layers); };
+  const rFull = new Renderer(canvas); rFull.swOverride = { kCull: false, motionImage: false };
+  const rM = new Renderer(canvas); rM.swOverride = { kCull: false, motionImage: true };
+  setup(rFull); setup(rM);
+  rFull.setScene(scene); rM.setScene(scene);
+  const A = new Uint8Array(W * H * 4), B = new Uint8Array(W * H * 4);
+  const read = (into) => gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, into);
+  const ndiff = (a, c) => { let d = 0; for (let q = 0; q < a.length; q += 4) if (a[q] !== c[q] || a[q + 1] !== c[q + 1] || a[q + 2] !== c[q + 2]) d++; return d; };
+  const isBg = (a, q) => a[q] === look.bg[0] && a[q + 1] === look.bg[1] && a[q + 2] === look.bg[2];
+  const b = scene.bounds;
+  const fit = Math.min(W / (b.maxX - b.minX || 1), H / (b.maxY - b.minY || 1)) * 0.94;
+  const v0 = { cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2, zoom: fit };
+  const full = (v) => { rFull.draw(v, DPR); read(A); };
+  const mDraw = (v) => { rM.draw(v, DPR); read(B); return rM.lastFrame.how; };
+
+  // 1. 正確に描く → 同じ表示は写しを置く
+  full(v0);
+  rM.motion = false;
+  const h0 = mDraw(v0);
+  const h1 = mDraw(v0);
+  out.r.same = { first: h0, second: h1, d: ndiff(A, B) };
+  // 2. 整数の画素だけずらす（右へ 37・上へ 23 デバイス画素）
+  rM.motion = true;
+  const dx = 37, dy = 23;
+  const vs = { cx: v0.cx - dx / fit, cy: v0.cy - dy / fit, zoom: fit };
+  full(vs);
+  const h2 = mDraw(vs);
+  // 重なる所（写しの中）は同じ、外は背景色。写しは v0 の絵なので、vs では右へ dx・上へ dy ずれて見える
+  let inDiff = 0, outNotBg = 0, outN = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const q = (y * W + x) * 4;
+    const inside = x >= dx && y >= dy;
+    if (inside) { if (A[q] !== B[q] || A[q + 1] !== B[q + 1] || A[q + 2] !== B[q + 2]) inDiff++; }
+    else { outN++; if (!isBg(B, q)) outNotBg++; }
+  }
+  out.r.shift = { how: h2, inDiff, outNotBg, outN, outFrac: +(outN / (W * H) * 100).toFixed(1) };
+  // 拡大（1.5 倍）・縮小（0.7 倍）：ぼやけ（正確な絵と色が 48 より離れた画素）と空く所
+  const blur = (k, shift) => {
+    const v = { cx: v0.cx + shift / fit, cy: v0.cy, zoom: fit * k };
+    full(v);
+    const how = mDraw(v);
+    let lit = 0, far = 0, blank = 0;
+    for (let q = 0; q < A.length; q += 4) {
+      const litA = !isBg(A, q);
+      if (litA) lit++;
+      if (Math.max(Math.abs(A[q] - B[q]), Math.abs(A[q + 1] - B[q + 1]), Math.abs(A[q + 2] - B[q + 2])) > 48) far++;
+    }
+    // 空く所（写しの外）：縮小すると周り、移動すると片側
+    const kk = 1 / k;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const sx = (x - W / 2) * kk + W / 2 + shift, sy = (y - H / 2) * kk + H / 2;
+      if (sx < 0 || sy < 0 || sx > W || sy > H) blank++;
+    }
+    return { how, k, litPct: +(lit / (W * H) * 100).toFixed(2), farPct: +(far / (W * H) * 100).toFixed(2), blankPct: +(blank / (W * H) * 100).toFixed(1) };
+  };
+  out.r.zoomIn = blur(1.5, 0);
+  out.r.zoomOut = blur(0.7, 0);
+  out.r.pan = blur(1, 120);
+  // 3. 止めた → 正確な絵
+  rM.motion = false;
+  const vEnd = { cx: v0.cx + 120 / fit, cy: v0.cy, zoom: fit };
+  full(vEnd);
+  out.r.settle = { how: mDraw(vEnd), d: ndiff(A, B) };
+  // 4. 状態が変わったら写しを使わない
+  const changed = (label, change) => {
+    change();
+    full(vEnd);
+    const how = mDraw(vEnd);
+    return { label, how, d: ndiff(A, B) };
+  };
+  out.r.changes = [
+    changed('レイヤ', () => { look.layers = new Uint8Array(256).map((_, i) => (i % 2)); setup(rFull); setup(rM); }),
+    changed('色', () => { look.palette = buildPalette(scene.colors, scene.colorGroup, new Set([scene.lineColor?.[0] ?? 1]), DEFAULT_DISPLAY); setup(rFull); setup(rM); }),
+    changed('背景', () => { look = { bg: BACKGROUND_RGB.light, palette: buildPalette(scene.colors, scene.colorGroup, new Set(), { ...DEFAULT_DISPLAY, background: 'light' }), layers: new Uint8Array(256).fill(1) }; setup(rFull); setup(rM); }),
+    changed('画素の比', () => { rM.draw(vEnd, 3); rFull.draw(vEnd, 3); }),
+  ];
+  // 画面の大きさが変わった（向き）：同じ表示でも写しを使わない
+  canvas.width = H; canvas.height = W;
+  rM.resize(H / DPR, W / DPR, DPR);
+  const A2 = new Uint8Array(W * H * 4), B2 = new Uint8Array(W * H * 4);
+  rFull.draw(vEnd, DPR); gl.readPixels(0, 0, H, W, gl.RGBA, gl.UNSIGNED_BYTE, A2);
+  rM.draw(vEnd, DPR); gl.readPixels(0, 0, H, W, gl.RGBA, gl.UNSIGNED_BYTE, B2);
+  out.r.resize = { how: rM.lastFrame.how, d: ndiff(A2, B2) };
+  canvas.width = W; canvas.height = H; rM.resize(W / DPR, H / DPR, DPR);
+  // 動かしている間でも、表示が速く描ける（線分が少ない）ときは正確に描く
+  drawTune.motionMinSegs = out.segs + 1;
+  rM.motion = true;
+  rM.draw(v0, DPR);
+  const vFast = { cx: v0.cx + 50 / fit, cy: v0.cy, zoom: fit };
+  out.r.fastExact = rM.draw(vFast, DPR) ?? rM.lastFrame.how;
+  out.r.fastExact = rM.lastFrame.how;
+  drawTune.motionMinSegs = 0;
+  rM.motion = false;
+  // 量
+  const mi = rM.motionInfo;
+  out.r.mem = { gpuMB: mi.img ? +(mi.img.gpuBytes / 1e6).toFixed(2) : 0, stats: mi.img?.stats ?? null, off: mi.off };
+  // 5. 切り替え OFF・確かめ用の描画面
+  rM.swOverride = { kCull: false, motionImage: false };
+  rM.motion = true;
+  rM.draw(v0, DPR); rM.draw(vs, DPR);
+  out.r.off = { how: rM.lastFrame.how, off: rM.motionInfo.off };
+  const rC = new Renderer(canvas, { check: true }); rC.swOverride = { kCull: false, motionImage: true };
+  setup(rC); rC.setScene(scene); rC.motion = true; rC.draw(v0, DPR); rC.draw(vs, DPR);
+  out.r.check = { how: rC.lastFrame.how, off: rC.motionInfo.off };
+  rC.clearScene();
+  // 描画面を取り上げられて戻る
+  rM.swOverride = { kCull: false, motionImage: true };
+  rM.motion = false;
+  rM.draw(v0, DPR);
+  const ext = gl.getExtension('WEBGL_lose_context');
+  if (ext) {
+    ext.loseContext();
+    await new Promise((r) => setTimeout(r, 50));
+    out.r.lostDrop = rM.motionInfo.img === null;
+    ext.restoreContext();
+    await new Promise((r) => setTimeout(r, 300));
+    setup(rFull); setup(rM);
+    full(v0);
+    const ha = mDraw(v0), hb = mDraw(v0);
+    out.r.restored = { first: ha, second: hb, d: ndiff(A, B) };
+  }
+  rFull.clearScene(); rM.clearScene();
+  return out;
+};
+
+for (const f of files) {
+  const key = path.basename(f);
+  served.set(key, f);
+  const r = await page.evaluate(inPage, { key, name: key, W, H, DPR, fileBase });
+  const label = `${r.segs.toLocaleString()} 本`;
+  const x = r.r;
+  console.log(`--- 図面（${label}）`);
+  check(`${label} 同じ表示は写しを置き、正確な絵と 1 画素も違わない`, x.same.first === 'exact' && x.same.second === 'same' && x.same.d === 0, x.same);
+  check(`${label} 整数の画素だけ動かすと、重なる所は正確な絵とほぼ同じ（違う画素 ${x.shift.inDiff}＝単精度の丸め分、0.1% 以内）・空いた所は背景色（空き ${x.shift.outFrac}%）`, x.shift.how === 'motion' && x.shift.inDiff <= (W - 37) * (H - 23) * 0.001 && x.shift.outNotBg === 0, x.shift);
+  for (const [lab, v] of [['拡大 1.5 倍', x.zoomIn], ['縮小 0.7 倍', x.zoomOut], ['120 画素の移動', x.pan]]) {
+    console.log(`    ${lab}：写しをずらして見せた（${v.how}）、正確な絵と大きく違う画素 ${v.farPct}%（線のある画素 ${v.litPct}%）、空く所 ${v.blankPct}%`);
+    check(`${label} ${lab}：動かす間は写しを使う`, v.how === 'motion', v);
+  }
+  check(`${label} 止めたら正確な絵（全部を描いた絵と 1 画素も違わない）`, x.settle.how === 'exact' && x.settle.d === 0, x.settle);
+  for (const c of x.changes) check(`${label} ${c.label}を変えたら写しを使わず正確に描く`, c.how === 'exact' && c.d === 0, c);
+  check(`${label} 画面の大きさが変わったら写しを使わない`, x.resize.how === 'exact' && x.resize.d === 0, x.resize);
+  check(`${label} 速く描ける表示では、動かす間も正確に描く`, x.fastExact === 'exact', x.fastExact);
+  console.log(`    量：写しの絵 GPU ${x.mem.gpuMB}MB、${JSON.stringify(x.mem.stats)}`);
+  check(`${label} 切り替え OFF なら使わない`, x.off.how === 'exact' && x.off.off === 'off', x.off);
+  check(`${label} 確かめ用の描画面では使わない`, x.check.how === 'exact', x.check);
+  if (x.restored) {
+    check(`${label} 描画面を取り上げられたら写しを捨てる`, x.lostDrop);
+    check(`${label} 戻ったら正確に描いてから写しを使う`, x.restored.first === 'exact' && x.restored.second === 'same' && x.restored.d === 0, x.restored);
+  }
+  served.delete(key);
+}
+
+// 6. アプリで指で動かす（切り替えを入れて図面を開き、ドラッグする）
+{
+  const f = files[0];
+  const key = path.basename(f);
+  served.set(key, f);
+  await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true, mDraw: true, kCull: true, motionImage: true })));
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.evaluate(async () => { const { drawTune } = await import('/src/render/renderer.ts'); drawTune.motionMinSegs = 0; });
+  await page.setInputFiles('#file', f);
+  const opened = await page.evaluate(async () => {
+    const app = window.__jww;
+    if (!app) return { error: 'アプリが見つからない' };
+    for (let i = 0; i < 600 && !app.scene; i++) await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 500));
+    return { ok: !!app.scene, method: app.renderer.lineMethod.method };
+  });
+  if (opened.error || !opened.ok) {
+    console.log('    アプリの確かめは飛ばした（アプリの受け口が見つからない）', JSON.stringify(opened));
+  } else {
+    const vp = page.viewportSize();
+    const cx = Math.round(vp.width / 2), cy = Math.round(vp.height / 2);
+    const hows = [];
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    for (let k = 1; k <= 8; k++) {
+      await page.mouse.move(cx + k * 6, cy + k * 4);
+      await page.waitForTimeout(40);
+      hows.push(await page.evaluate(() => (window.__jww).renderer.lastFrame.how));
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const after = await page.evaluate(() => (window.__jww).renderer.lastFrame.how);
+    console.log(`    アプリでドラッグ：動かす間 ${hows.join(',')}、離したあと ${after}`);
+    check('アプリ：指で動かす間は写しをずらして見せる', hows.slice(1).every((h) => h === 'motion'), hows);
+    check('アプリ：指を離したら正確な絵', after === 'exact', after);
+  }
+  served.delete(key);
+}
+
+check('ページのエラーなし', errors.length === 0, errors.slice(0, 5));
+console.log(failures ? `\n${failures} 件 NG` : '\nすべて OK');
+await browser.close();
+fileSrv.close();
+await srv.close();
+process.exit(failures ? 1 : 0);
