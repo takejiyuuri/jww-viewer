@@ -53,6 +53,8 @@ const inPage = async (arg) => {
   const { segsOf } = await import('/src/render/segs.ts');
   const { buildPalette, BACKGROUND_RGB, DEFAULT_DISPLAY } = await import('/src/render/theme.ts');
   localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true, mDraw: true }));
+  // 1〜5 は本数で決める形で確かめる（時間で決める形は 6 で確かめる）
+  drawTune.motionByTime = false;
   drawTune.motionMinSegs = 0;
   let buf = await (await fetch(`${fileBase}${encodeURIComponent(key)}`)).arrayBuffer();
   lineTable.lazy = true; buildLimits.kPlan = true; buildLimits.kMaxRows = 16384;
@@ -177,12 +179,58 @@ const inPage = async (arg) => {
     ext.loseContext();
     await new Promise((r) => setTimeout(r, 50));
     out.r.lostDrop = rM.motionInfo.img === null;
+    out.r.lostCost = rM.exactCostInfo === null;
     ext.restoreContext();
     await new Promise((r) => setTimeout(r, 300));
     setup(rFull); setup(rM);
     full(v0);
     const ha = mDraw(v0), hb = mDraw(v0);
     out.r.restored = { first: ha, second: hb, d: ndiff(A, B) };
+  }
+  // 6. D-176：動かす間に絵を使うかを、正確な 1 こまを GPU が描き終えるまでの時間で決める
+  {
+    const T = { ...drawTune };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // 測りかけが終わるのを待ってから描き、その 1 こまの時間が残るまで待つ
+    const measure = async (v) => {
+      for (let i = 0; i < 600 && rM['costProbe']; i++) await sleep(10);
+      const prev = rM['exactCost'];
+      rM.draw(v, DPR);
+      for (let i = 0; i < 600 && rM['exactCost'] === prev; i++) await sleep(10);
+      return rM['exactCost'] === prev ? null : rM.exactCostInfo;
+    };
+    const at = (px) => ({ cx: v0.cx + px / fit, cy: v0.cy, zoom: fit });
+    drawTune.motionByTime = true;
+    // (a) 本数の決めなら「正確に描く」でも、時間が遅ければ絵を使う
+    drawTune.motionMinSegs = out.segs + 1; drawTune.motionSlowMs = 0; drawTune.motionFastMs = -1;
+    rM.motion = false;
+    const c1 = await measure(at(11));
+    rM.motion = true; rM.draw(at(31), DPR);
+    const slowHow = rM.lastFrame.how;
+    // (b) 本数の決めなら「絵」でも、時間が速ければ正確に描く
+    drawTune.motionMinSegs = 0; drawTune.motionSlowMs = 1e9; drawTune.motionFastMs = 1e9;
+    rM.motion = false;
+    const c2 = await measure(at(53));
+    rM.motion = true; rM.draw(at(71), DPR);
+    const fastHow = rM.lastFrame.how;
+    // (c) 行ったり来たりしない：24ms 以上で絵、16ms 以下でだけ戻す
+    drawTune.motionSlowMs = 24; drawTune.motionFastMs = 16;
+    const key = rM['costKey'](W, H, DPR);
+    const seq = [30, 20, 10, 20, 30, 17].map((ms) => { rM['noteExactCost'](key, ms); return rM.exactCostInfo.slow; });
+    // (d) 状態や画面の大きさが変わったら、前の時間は使わず本数で決める
+    rM['noteExactCost'](key, 500);
+    drawTune.motionMinSegs = out.segs + 1;
+    const before = rM['motionWanted'](out.segs, W, H, DPR);
+    rM.setBackground(look.bg);
+    const afterSerial = rM['motionWanted'](out.segs, W, H, DPR);
+    const k2 = rM['costKey'](W, H, DPR);
+    rM['noteExactCost'](k2, 500);
+    const afterResize = rM['motionWanted'](out.segs, H, W, DPR);
+    const afterDpr = rM['motionWanted'](out.segs, W, H, DPR + 1);
+    Object.assign(drawTune, T);
+    drawTune.motionByTime = false;
+    rM.motion = false;
+    out.r.byTime = { c1, slowHow, c2, fastHow, seq, before, afterSerial, afterResize, afterDpr };
   }
   rFull.clearScene(); rM.clearScene();
   return out;
@@ -208,8 +256,19 @@ for (const f of files) {
   console.log(`    量：写しの絵 GPU ${x.mem.gpuMB}MB、${JSON.stringify(x.mem.stats)}`);
   check(`${label} 切り替え OFF なら使わない`, x.off.how === 'exact' && x.off.off === 'off', x.off);
   check(`${label} 確かめ用の描画面では使わない`, x.check.how === 'exact', x.check);
+  {
+    const t = x.byTime;
+    console.log(`    時間で決める：正確な 1 こま ${t.c1 ? Math.round(t.c1.ms) : '?'}ms／${t.c2 ? Math.round(t.c2.ms) : '?'}ms を測った、行ったり来たり ${t.seq.join(',')}`);
+    check(`${label} 時間で決める：正確な 1 こまの時間を、描き終わりを待たずに測れる`, !!t.c1 && !!t.c2 && t.c1.ms > 0 && t.c2.ms > 0, t);
+    check(`${label} 時間で決める：本数が少なくても、正確に描くのが遅ければ動かす間は絵`, t.slowHow === 'motion', t);
+    check(`${label} 時間で決める：本数が多くても、正確に描くのが速ければ動かす間も正確に描く`, t.fastHow === 'exact', t);
+    check(`${label} 時間で決める：24ms 以上で絵、16ms 以下でだけ正確に戻す（あいだは前の決めのまま）`, JSON.stringify(t.seq) === JSON.stringify([true, true, false, false, true, true]), t.seq);
+    check(`${label} 時間で決める：レイヤ・色・背景などが変わったら前の時間は使わない`, t.before === true && t.afterSerial === false, t);
+    check(`${label} 時間で決める：画面の大きさ・画素の比が変わったら前の時間は使わない`, t.afterResize === false && t.afterDpr === false, t);
+  }
   if (x.restored) {
     check(`${label} 描画面を取り上げられたら写しを捨てる`, x.lostDrop);
+    check(`${label} 描画面を取り上げられたら、測った時間も捨てる`, x.lostCost, x.lostCost);
     check(`${label} 戻ったら正確に描いてから写しを使う`, x.restored.first === 'exact' && x.restored.second === 'same' && x.restored.d === 0, x.restored);
   }
   served.delete(key);
@@ -224,7 +283,7 @@ for (const f of files) {
   served.set(key, f);
   await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true, mDraw: true, kCull: true, motionImage: true })));
   await page.reload({ waitUntil: 'networkidle' });
-  await page.evaluate(async () => { const { drawTune } = await import('/src/render/renderer.ts'); drawTune.motionMinSegs = 0; });
+  await page.evaluate(async () => { const { drawTune } = await import('/src/render/renderer.ts'); drawTune.motionMinSegs = 0; drawTune.motionByTime = false; });
   await page.setInputFiles('#file', f);
   const opened = await page.evaluate(async () => {
     const app = window.__jww;
@@ -253,6 +312,23 @@ for (const f of files) {
     console.log(`    アプリでドラッグ：動かす間 ${hows.join(',')}、離したあと ${after}`);
     check('アプリ：指で動かす間は写しをずらして見せる', hows.slice(1).every((h) => h === 'motion'), hows);
     check('アプリ：指を離したら正確な絵', after === 'exact', after);
+
+    // 6b. D-176：アプリでも時間で決める（本数の決めなら正確に描く設定で、時間が遅いと決まれば絵を使う）
+    {
+      await page.evaluate(async () => { const { drawTune } = await import('/src/render/renderer.ts'); drawTune.motionByTime = true; drawTune.motionMinSegs = 1e12; drawTune.motionSlowMs = 0; drawTune.motionFastMs = -1; });
+      await page.mouse.move(cx, cy); await page.mouse.down(); await page.mouse.move(cx + 14, cy + 9); await page.mouse.up();
+      await page.waitForTimeout(400);
+      const hows2 = [];
+      await page.mouse.move(cx, cy); await page.mouse.down();
+      for (let k = 1; k <= 5; k++) { await page.mouse.move(cx - k * 12, cy - k * 8); await page.waitForTimeout(40); hows2.push(await page.evaluate(() => (window.__jww).renderer.lastFrame.how)); }
+      await page.mouse.up();
+      await page.waitForTimeout(250);
+      const after2 = await page.evaluate(() => ({ how: (window.__jww).renderer.lastFrame.how, cost: (window.__jww).renderer.exactCostInfo }));
+      console.log(`    アプリ（時間で決める）：動かす間 ${hows2.join(',')}、離したあと ${after2.how}、正確な 1 こま ${after2.cost ? Math.round(after2.cost.ms) + 'ms' : '?'}`);
+      check('アプリ（時間で決める）：正確に描くのが遅いと決まれば、本数が少なくても動かす間は絵', hows2.slice(1).every((h) => h === 'motion') && !!after2.cost, hows2);
+      check('アプリ（時間で決める）：指を離したら正確な絵', after2.how === 'exact', after2);
+      await page.evaluate(async () => { const { drawTune } = await import('/src/render/renderer.ts'); drawTune.motionByTime = false; drawTune.motionMinSegs = 0; drawTune.motionSlowMs = 24; drawTune.motionFastMs = 16; });
+    }
 
     // 7. D-173：動かす間の絵（近似）が出ている間に、計測・吸着・属性・レイヤ選択をしない（動かした直後にすぐタップしたときも）。
     //    指の操作は 1 回の evaluate の中で続けて送る（間にこまを挟まない＝いちばん速いタップ）。

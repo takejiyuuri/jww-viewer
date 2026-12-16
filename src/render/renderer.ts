@@ -434,7 +434,11 @@ export class NoWebGL2Error extends Error {
  * - cullSkipFrac：見える範囲が図面全体の範囲のこの割合以上なら作らない（全体表示に近いと減らない）
  * - cullStepMs：表の作り直しに 1 こまで使う時間（ms、D-170 の暫定目標 4ms）
  * - cullMaxSegs：表に入れる本数の上限（多すぎる範囲は全部を描くのと変わらない）。図面の線分の半分と GPU の予算でも抑える
- * - motionMinSegs：これより少ない本数で描ける表示では、動かす間も正確に描く（B-2 の絵を使わない）
+ * - motionMinSegs：これより少ない本数で描ける表示では、動かす間も正確に描く（B-2 の絵を使わない）。
+ *   motionByTime が true で、同じ状態・同じ画面の大きさで正確な 1 こまの時間を測れているときは、本数ではなく時間で決める（D-176）
+ * - motionByTime：正確な 1 こまを GPU が描き終えるまでの時間で、動かす間に絵を使うかを決める（D-176）
+ * - motionSlowMs：正確な 1 こまがこの時間（ms）以上かかったら、動かす間は絵を使う
+ * - motionFastMs：絵を使っている状態から正確に描く状態へ戻すのは、この時間（ms）以下で描けたときだけ（あいだは前の決めのまま＝行ったり来たりしない）
  */
 export const drawTune = {
   cullMinSegs: 300_000,
@@ -444,6 +448,9 @@ export const drawTune = {
   cullStepMs: 4,
   cullMaxSegs: 4_000_000,
   motionMinSegs: 1_000_000,
+  motionByTime: true,
+  motionSlowMs: 24,
+  motionFastMs: 16,
 };
 
 export class Renderer {
@@ -578,6 +585,9 @@ export class Renderer {
       this.kProg = null;
       this.dropCull();
       this.motionImg = null;
+      // 段階 B-2（D-176）：測りかけの印は描画面と一緒に消えた。測った時間も捨てる（戻ったら測り直す）
+      this.costProbe = null;
+      this.exactCost = null;
       this.serial++;
       this.lineCount = 0;
       this.triCount = 0;
@@ -1060,6 +1070,63 @@ export class Renderer {
     this.cullIndex = index && scene && scene === this.scene ? index : null;
   }
 
+  /**
+   * 段階 B-2（D-176）：正確な 1 こまを GPU が描き終えるまでの時間。key は状態の番号と画面の大きさ（図面・レイヤ・色・背景・
+   * 画素の比・描画面の作り直し・画面の大きさが変われば番号か大きさが変わるので、古い値は使わない）。slow は絵を使う決め
+   */
+  private exactCost: { key: string; ms: number; slow: boolean; n: number } | null = null;
+  /** 測りかけの 1 こま（GPU の印 fenceSync を置き、描き終わりを待たずに後から見に行く。画面の処理は止めない） */
+  private costProbe: { sync: WebGLSync; t0: number; key: string } | null = null;
+
+  /** 段階 B-2（D-176）：確かめ用。正確な 1 こまの時間の見積もり */
+  get exactCostInfo(): { ms: number; slow: boolean; n: number } | null {
+    return this.exactCost ? { ms: this.exactCost.ms, slow: this.exactCost.slow, n: this.exactCost.n } : null;
+  }
+
+  private costKey(W: number, H: number, dpr: number): string {
+    return `${this.serialFor(dpr)}:${W}x${H}`;
+  }
+
+  /** 段階 B-2：動かしている間に絵を使うか。同じ状態で時間を測れていれば時間で、まだなら本数で決める */
+  private motionWanted(segs: number, W: number, H: number, dpr: number): boolean {
+    const c = this.exactCost;
+    if (drawTune.motionByTime && c && c.key === this.costKey(W, H, dpr)) return c.slow;
+    return segs >= drawTune.motionMinSegs;
+  }
+
+  /** 段階 B-2（D-176）：いま描いた正確な 1 こまの終わりを GPU の印で後から見て、かかった時間を残す */
+  private probeExactCost(t0: number, key: string): void {
+    if (this.costProbe || this.isLost) return;
+    const gl = this.gl;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return;
+    gl.flush();
+    this.costProbe = { sync, t0, key };
+    const check = (): void => {
+      const p = this.costProbe;
+      if (!p || p.sync !== sync) return;
+      if (this.isLost) { this.costProbe = null; return; }
+      const now = performance.now();
+      const done = gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED;
+      if (!done && now - p.t0 < 2000) { window.setTimeout(check, 4); return; }
+      gl.deleteSync(sync);
+      this.costProbe = null;
+      this.noteExactCost(p.key, now - p.t0);
+    };
+    window.setTimeout(check, 4);
+  }
+
+  private noteExactCost(key: string, ms: number): void {
+    const c = this.exactCost;
+    if (!c || c.key !== key) {
+      this.exactCost = { key, ms, slow: ms >= drawTune.motionSlowMs, n: 1 };
+      return;
+    }
+    // 行ったり来たりしないように、遅いと決めたら速いときだけ戻す
+    const slow = c.slow ? ms > drawTune.motionFastMs : ms >= drawTune.motionSlowMs;
+    this.exactCost = { key, ms, slow, n: c.n + 1 };
+  }
+
   /** 段階 B-2：いま画面に出ているのが動かす間の絵（近似）か */
   get showingMotion(): boolean {
     return this.lastFrame.how === 'motion';
@@ -1234,16 +1301,19 @@ export class Renderer {
     // 段階 B-2：同じ表示なら写しを置く。指で動かしている間で、正確に描くと遅い表示なら、写しをずらして見せる
     const m = this.motionFor(W, H);
     const segs = this.segsFor(view, W, H, dpr);
-    if (m && m.valid(this.serialFor(dpr), W, H) && (m.sameView(view) || (this.motion && segs >= drawTune.motionMinSegs))) {
+    if (m && m.valid(this.serialFor(dpr), W, H) && (m.sameView(view) || (this.motion && this.motionWanted(segs, W, H, dpr)))) {
       const how = m.draw(view, this.background);
       this.lastFrame = { how, segs: 0, culled: false };
       gl.viewport(0, 0, W, H);
       return;
     }
+    const t0 = performance.now();
     this.paint(view, 0, 0, W, H, dpr);
     if (m) {
       m.stats.exactFrames++;
       m.capture(view, this.serialFor(dpr), W, H);
+      // 絵を使える形のときだけ測る（確かめ用の描画面・切り替え OFF では測らない）
+      this.probeExactCost(t0, this.costKey(W, H, dpr));
     }
   }
 

@@ -13,6 +13,7 @@
  */
 import type { View } from './render/renderer.ts';
 import type { Renderer } from './render/renderer.ts';
+import { drawTune } from './render/renderer.ts';
 import type { Scene } from './render/builder.ts';
 import { segsOf } from './render/segs.ts';
 import { timeStats } from './render/kcull.ts';
@@ -237,6 +238,8 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
     if (mi.img) {
       const s = mi.img.stats;
       rep.cull.push(`B-2 の絵：GPU ${r1(mi.img.gpuBytes / 1e6)}MB（画面 1 枚分）、ずらして見せたこま ${s.motionFrames}・同じ表示で置いたこま ${s.sameFrames}・正確に描いたこま ${s.exactFrames}・写した回数 ${s.captures}${s.failed ? `、写せない：${s.failed}` : ''}`);
+      const ec = R.exactCostInfo;
+      if (ec) rep.cull.push(`B-2 の決め（D-176）：正確な 1 こまを GPU が描き終えるまで 約 ${r1(ec.ms)}ms（最後に測った値、測った回数 ${ec.n}）→ 動かす間は${ec.slow ? '絵を使う' : '正確に描く'}（${drawTune.motionSlowMs}ms 以上で絵、${drawTune.motionFastMs}ms 以下で正確に戻す）`);
     } else if (mi.off && mi.off !== 'off') {
       rep.cull.push(`B-2 を使えない：${mi.off}`);
     }
