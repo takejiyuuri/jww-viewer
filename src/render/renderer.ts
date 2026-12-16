@@ -430,6 +430,7 @@ export class NoWebGL2Error extends Error {
  * 段階 B-1・B-2（D-170）の目安の値（どれも暫定。確かめ用の検査で変えて比べられるように書き換えられる形にしてある）
  * - cullMinSegs：これより線分の少ない図面では詰めた番号表を作らない（全部を描いても速い）
  * - cullPad：表を作る範囲を、見える範囲の幅・高さのこの割合ずつ広げる（少し動かしても作り直さない）
+ * - cullZoomUp：表を作ったときよりこの倍率を超えて拡大したら作り直す（広い表のまま描くと、見えない線まで描くため）
  * - cullSkipFrac：見える範囲が図面全体の範囲のこの割合以上なら作らない（全体表示に近いと減らない）
  * - cullStepMs：表の作り直しに 1 こまで使う時間（ms、D-170 の暫定目標 4ms）
  * - cullMaxSegs：表に入れる本数の上限（多すぎる範囲は全部を描くのと変わらない）。図面の線分の半分と GPU の予算でも抑える
@@ -438,6 +439,7 @@ export class NoWebGL2Error extends Error {
 export const drawTune = {
   cullMinSegs: 300_000,
   cullPad: 0.25,
+  cullZoomUp: 1.5,
   cullSkipFrac: 0.5,
   cullStepMs: 4,
   cullMaxSegs: 4_000_000,
@@ -1141,10 +1143,10 @@ export class Renderer {
     let cur = c.current;
     const pw = nw * drawTune.cullPad, ph = nh * drawTune.cullPad;
     const covered = !!cur && c.covers(need);
-    // 作り直しを頼むか：覆っていない・広げた分の半分より外へ出た・表を作ったときより 2.5 倍を超えて拡大した
+    // 作り直しを頼むか：覆っていない・広げた分の半分より外へ出た・表を作ったときより cullZoomUp 倍を超えて拡大した
     const inner: Rect | null = cur ? [cur.rect[0] + pw * 0.5, cur.rect[1] + ph * 0.5, cur.rect[2] - pw * 0.5, cur.rect[3] - ph * 0.5] : null;
     const nearEdge = !inner || !(need[0] >= inner[0] && need[1] >= inner[1] && need[2] <= inner[2] && need[3] <= inner[3]);
-    const want = !covered || nearEdge || view.zoom > cur!.zoom * 2.5;
+    const want = !covered || nearEdge || view.zoom > cur!.zoom * drawTune.cullZoomUp;
     if (want && !c.pendingCovers(need)) c.request([need[0] - pw, need[1] - ph, need[2] + pw, need[3] + ph], view.zoom);
     if (c.pending) {
       try {
