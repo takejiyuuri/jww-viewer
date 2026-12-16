@@ -198,7 +198,7 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
         }
         mode.gestures.push({ label: gl, frames: stats(t) });
         if (motion && !withInset) {
-          // 止めた：正確な絵を描く（アプリでは止めてから 120ms 待って描く）
+          // 止めた：正確な絵を描く（アプリでは指を離すとすぐ、離さずに止めたら 200ms 待って描く）
           R.motion = false;
           const t0 = performance.now();
           R.draw(views[views.length - 1], dpr); sync();
@@ -272,7 +272,7 @@ export function speedReportText(r: SpeedReport): string {
     lines.push('', `□ ${m.label}（1 こま、GPU が描き終えるまで）${m.note ? `　※${m.note}` : ''}`);
     for (const gs of m.gestures) lines.push(`  ${gs.label}：${f(gs.frames)}`);
     lines.push(`  止めた所の正確な絵（16倍）：${r1(m.still)}ms`);
-    if (m.settle !== null) lines.push(`  止めてから正確な絵まで：待ち 120ms＋描く ${r1(m.settle)}ms（いちばん遅い動き）`);
+    if (m.settle !== null) lines.push(`  止めてから正確な絵まで：指を離したらすぐ（離さずに止めたら 200ms 待つ）＋描く ${r1(m.settle)}ms（いちばん遅い動き）`);
   }
   if (r.cull.length) lines.push('', ...r.cull);
   lines.push('', '目安（D-170）：第 1 目標 1 こま 33ms 以下、理想 16ms 以下、止めて正確な絵まで 0.5 秒以内（暫定）。表の作り直しは 1 こま 4ms 以内（暫定）');
