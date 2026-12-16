@@ -56,9 +56,9 @@ const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }
 /** M の既定。**確認用ビルド（feature/100mb-tf1、D-165）だけ既定 ON**（通常ビルドは D-163 のとおり既定 OFF）。自動検査で VITE_MDRAW=off のときだけ切る */
 const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW !== 'off';
 
-/** 段階 B-1・B-2 の既定（D-170 で既定 OFF、確認用ビルドだけ ON）。自動検査や確認用ビルドで VITE_KCULL=on・VITE_BMOTION=on のときだけ入る */
-const KCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KCULL === 'on';
-const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_BMOTION === 'on';
+/** 段階 B-1・B-2 の既定。**確認用ビルド（feature/100mb-tf2、D-170）だけ既定 ON**（通常ビルドは既定 OFF）。自動検査で VITE_KCULL=off・VITE_BMOTION=off のときだけ切る */
+const KCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KCULL !== 'off';
+const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_BMOTION !== 'off';
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
