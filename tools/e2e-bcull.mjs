@@ -15,7 +15,9 @@ import { startServer } from './serve.mjs';
 import { sampleFiles } from './samples.mjs';
 
 const files = process.argv.slice(2).length ? process.argv.slice(2) : sampleFiles();
-const W = 720, H = 1080, DPR = 2;
+// BCULL_LIGHT=1：100MB 級をソフトウェアの GPU（SwiftShader）で流すときの軽い形（画面を小さく・見る所とこまを減らす。確かめる中身は同じ）
+const LIGHT = process.env.BCULL_LIGHT === '1';
+const W = LIGHT ? 540 : 720, H = LIGHT ? 810 : 1080, DPR = LIGHT ? 1.5 : 2;
 
 const srv = await startServer({ port: 5343, host: false, quiet: true });
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--js-flags=--max-old-space-size=8192'] });
@@ -46,7 +48,7 @@ const fileBase = `http://127.0.0.1:${fileSrv.address().port}/`;
 await page.goto(srv.url, { waitUntil: 'networkidle' });
 
 const inPage = async (arg) => {
-  const { key, name, W, H, DPR, fileBase } = arg;
+  const { key, name, W, H, DPR, fileBase, LIGHT } = arg;
   const { loadDrawing } = await import('/src/formats/load.ts');
   const { lineTable, buildLimits } = await import('/src/render/builder.ts');
   const { Renderer, drawTune } = await import('/src/render/renderer.ts');
@@ -124,9 +126,9 @@ const inPage = async (arg) => {
   const fit = Math.min(W / (b.maxX - b.minX || 1), H / (b.maxY - b.minY || 1)) * 0.94;
   const centers = [];
   for (let k = 0; k < 6; k++) { g.pointOf(Math.floor(g.count * (k + 0.5) / 6), false, p2); centers.push([p2[0], p2[1]]); }
-  const zooms = [1, 2, 4, 8, 16, 64];
+  const zooms = LIGHT ? [1, 4, 8, 16, 64] : [1, 2, 4, 8, 16, 64];
   for (const z of zooms) {
-    for (let k = 0; k < (z === 1 ? 1 : centers.length); k++) {
+    for (let k = 0; k < (z === 1 ? 1 : LIGHT ? 3 : centers.length); k++) {
       const v = z === 1 ? { cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2, zoom: fit } : { cx: centers[k][0], cy: centers[k][1], zoom: fit * z };
       const r = frame(v, { settle: true });
       out.views.push({ z, k, ...r });
@@ -171,7 +173,7 @@ const inPage = async (arg) => {
     const st = rCull.cullInfo.main.stats;
     out.moves.push({ label, frames: views.length, bad, worst, culledFrames, fullFrames, starts: st.starts - before.starts, done: st.done - before.done, cancels: st.cancels - before.cancels });
   };
-  const FR = 40;
+  const FR = LIGHT ? 12 : 40;
   const [px, py] = centers[1];
   for (const z of [16, 8, 4]) {
     moveSeq(`${z}倍で続けて移動`, Array.from({ length: FR }, (_, k) => ({ cx: px + (W * 1.5 * k / FR) / (fit * z), cy: py + (H * 0.4 * k / FR) / (fit * z), zoom: fit * z })));
@@ -227,7 +229,7 @@ for (const f of files) {
   const key = path.basename(f);
   served.set(key, f);
   const t = Date.now();
-  const r = await page.evaluate(inPage, { key, name: key, W, H, DPR, fileBase });
+  const r = await page.evaluate(inPage, { key, name: key, W, H, DPR, fileBase, LIGHT });
   const label = `${r.segs.toLocaleString()} 本`;
   console.log(`--- 図面（${label}、描き方 ${r.method}${r.kAllocMB ? `、K ${r.kAllocMB}MB` : ''}、索引 ${r.indexMs}ms、${Math.round((Date.now() - t) / 1000)} 秒）`);
   if (r.method !== 'k') { console.log('    K で描いていないので飛ばす'); continue; }

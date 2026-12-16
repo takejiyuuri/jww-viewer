@@ -215,9 +215,11 @@ for (const f of files) {
   served.delete(key);
 }
 
-// 6. アプリで指で動かす（切り替えを入れて図面を開き、ドラッグする）
+// 6. アプリで指で動かす（切り替えを入れて図面を開き、ドラッグする）。
+//    いちばん小さい図面で行う（ソフトウェアの GPU では 100MB 級の 1 こまに数秒かかり、指の動きが長押し扱いになるため。
+//    大きい図面での動きは上の 1〜5 で描く側を確かめている）
 {
-  const f = files[0];
+  const f = [...files].sort((a, b) => fs.statSync(a).size - fs.statSync(b).size)[0];
   const key = path.basename(f);
   served.set(key, f);
   await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true, mDraw: true, kCull: true, motionImage: true })));
@@ -240,7 +242,8 @@ for (const f of files) {
     await page.mouse.move(cx, cy);
     await page.mouse.down();
     for (let k = 1; k <= 8; k++) {
-      await page.mouse.move(cx + k * 6, cy + k * 4);
+      // 1 回目で 8 画素を超えて動かす（長押しにしない）
+      await page.mouse.move(cx + k * 12, cy + k * 8);
       await page.waitForTimeout(40);
       hows.push(await page.evaluate(() => (window.__jww).renderer.lastFrame.how));
     }
