@@ -109,7 +109,10 @@ function bText(app: App): string {
     : ci.off === 'off' ? 'B-1 は切' : `B-1 は使わない（${ci.off}）`;
   const b2 = mi.img ? `B-2 は絵を持っている（GPU ${mb(mi.img.gpuBytes)}MB）`
     : mi.off === 'off' ? 'B-2 は切' : mi.off ? `B-2 は使わない（${mi.off}）` : 'B-2 はまだ絵がない';
-  return `${b1}・${b2}`;
+  // D-176：動かす間に絵を使うかは、正確な 1 こまの時間で決める
+  const ec = app.renderer.exactCostInfo;
+  const b3 = ec ? `正確な 1 こま 約 ${Math.round(ec.ms)}ms（動かす間は${ec.slow ? '絵' : '正確に描く'}）` : '';
+  return `${b1}・${b2}${b3 ? '・' + b3 : ''}`;
 }
 
 /** 要点（D-142 3）：結果のいちばん上に出す */
