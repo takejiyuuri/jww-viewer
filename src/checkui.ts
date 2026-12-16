@@ -95,7 +95,21 @@ function kmText(app: App, sc: NonNullable<App['scene']>): string {
   const causes = sc.missing?.causes.join('・') ?? 'なし';
   const open = app.lastOpenMs > 0 ? `${(app.lastOpenMs / 1000).toFixed(1)} 秒` : '-';
   return `K・M：ふだんは K ${s5.kDraw ? '入' : '切'}・M ${s5.mDraw ? '入' : '切'}・表示中の図面は ${sc.kPlan ? 'K の予定で読んだ' : 'K の予定なしで読んだ'}・描き方 ${how}`
-    + `・図形 ${sc.entities.count.toLocaleString()} 個・一部未表示の原因 ${causes}・開くのにかかった時間 ${open}`;
+    + `・図形 ${sc.entities.count.toLocaleString()} 個・一部未表示の原因 ${causes}・開くのにかかった時間 ${open}`
+    + ` ／ 段階B：ふだんは B-1 ${s5.kCull ? '入' : '切'}・B-2 ${s5.motionImage ? '入' : '切'}・${bText(app)}`;
+}
+
+/** D-170：段階 B-1・B-2 の様子（使えているか・使えない理由・持っている量） */
+function bText(app: App): string {
+  const ci = app.renderer.cullInfo;
+  const mi = app.renderer.motionInfo;
+  const mb = (b: number): string => (b / 1e6).toFixed(1);
+  const b1 = ci.off === null || ci.main
+    ? `B-1 は表を使える（画面用 GPU ${mb(ci.main?.gpuBytes ?? 0)}MB・拡大鏡用 ${mb(ci.inset?.gpuBytes ?? 0)}MB）`
+    : ci.off === 'off' ? 'B-1 は切' : `B-1 は使わない（${ci.off}）`;
+  const b2 = mi.img ? `B-2 は絵を持っている（GPU ${mb(mi.img.gpuBytes)}MB）`
+    : mi.off === 'off' ? 'B-2 は切' : mi.off ? `B-2 は使わない（${mi.off}）` : 'B-2 はまだ絵がない';
+  return `${b1}・${b2}`;
 }
 
 /** 要点（D-142 3）：結果のいちばん上に出す */
