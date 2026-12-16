@@ -100,8 +100,16 @@ const inPage = async (arg) => {
     paint(rCull);
     if (opt.settle) {
       const c = rCull.cullInfo;
-      while (k < 400 && ((c.main && c.main.pending) || (c.inset && c.inset.pending))) { paint(rCull); k++; }
-      paint(rCull);
+      // 表づくりは描くこまと関係なく進むので、待つ間は描かずに作るだけ進める（大きい図面で全部を何百回も描かない）。
+      // 作り終えたら 1 こま描き、そこで新しい作り直しが始まったらもう一度（最大 8 回）
+      for (let round = 0; round < 8 && ((c.main && c.main.pending) || (c.inset && c.inset.pending)); round++) {
+        while (k < 100000 && ((c.main && c.main.pending) || (c.inset && c.inset.pending))) {
+          if (c.main?.pending) c.main.step(4);
+          if (c.inset?.pending) c.inset.step(4);
+          k++;
+        }
+        paint(rCull);
+      }
     }
     const culled = rCull.lastFrame.culled, segs = rCull.lastFrame.segs;
     read(B);
@@ -174,7 +182,8 @@ const inPage = async (arg) => {
   canvas.width = H; canvas.height = W;
   const A2 = new Uint8Array(W * H * 4), B2 = new Uint8Array(W * H * 4);
   rFull.draw(v16, DPR); gl.readPixels(0, 0, H, W, gl.RGBA, gl.UNSIGNED_BYTE, A2);
-  for (let k = 0; k < 400 && (rCull.draw(v16, DPR), rCull.cullInfo.main.pending); k++) { /* 作り終えるまで */ }
+  rCull.draw(v16, DPR);
+  for (let k = 0; k < 100000 && rCull.cullInfo.main.pending; k++) rCull.cullInfo.main.step(4); /* 作り終えるまで（描かずに作るだけ進める） */
   rCull.draw(v16, DPR); gl.readPixels(0, 0, H, W, gl.RGBA, gl.UNSIGNED_BYTE, B2);
   out.misc.rotate = { d: ndiff(A2, B2), culled: rCull.lastFrame.culled };
   canvas.width = W; canvas.height = H;
