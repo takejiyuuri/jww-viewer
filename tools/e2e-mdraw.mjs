@@ -307,13 +307,24 @@ async function speedCheck(T) {
     const { runSpeedCheck, speedReportText } = await import('/src/mcheck.ts');
     const { K2Control } = await import('/src/kcheck2.ts');
     const sc = app.scene, before = { ...app.view }, m0 = app.renderer.lineMethod.method;
+    // D-179（I-113）：測る倍率がアプリの全体表示と合っているか。描いた倍率を全部記録する（拡大鏡は別の関数なので入らない）
+    const zs = [], R = app.renderer, draw0 = R.draw;
+    R.draw = function (v, d) { zs.push(v.zoom); return draw0.call(this, v, d); };
     const r = await runSpeedCheck({ scene: sc, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH, frames: 8, current: () => app.scene === sc }, new K2Control());
+    R.draw = draw0;
     app.requestDraw(true);
-    return { r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
+    // アプリ自身の描き直し（いまの表示の倍率）は除く。測る側の「全体」＝測る側でいちばん小さい倍率
+    const mine = zs.filter((z) => z !== before.zoom);
+    const zmin = Math.min(...mine);
+    const zoom = { fit: before.zoom, zmin, ratio: zmin / before.zoom, dpr: app.dpr, levels: [...new Set(mine.map((z) => Math.round((z / zmin) * 1000) / 1000))].filter((x) => [1, 2, 4, 8, 16].includes(x)) };
+    return { zoom, r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
   });
   check(`9 ${T}：動かす速さを測る（K のまま 8 つの動き＋計測中 2 つ・止めた所・B-0 の内訳・B-1/B-2 の比べ、エラーなし、表示と描き方はそのまま）`,
     !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 10 && sp.r.parts.length === 3 && sp.r.modes.length >= 2 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
   console.log('--  ' + sp.text.split('\n').slice(1, 9).join(' ／ '));
+  // 全体＝アプリの全体表示とほぼ同じ（アプリは上下のバーを避けるので少し小さい：比 1〜1.35）。ビルド36 までは画素の比 3 で 1/3 だった
+  console.log(`--  倍率：アプリの全体 ${sp.zoom.fit.toPrecision(4)}・測った全体 ${sp.zoom.zmin.toPrecision(4)}（比 ${sp.zoom.ratio.toFixed(3)}、画素の比 ${sp.zoom.dpr}）、全体の何倍で移動・拡大したか ${sp.zoom.levels.join('・')}`);
+  check(`9 ${T}：測る「全体」がアプリの全体表示とほぼ同じ倍率（画素の比 ${sp.zoom.dpr}）、2・4・8・16 倍もその倍数`, sp.zoom.ratio >= 1 && sp.zoom.ratio <= 1.35 && [1, 2, 4, 8, 16].every((x) => sp.zoom.levels.includes(x)), sp.zoom);
   check(`9 ${T}：測ったあとも画面に何か描かれている`, !(await blank()));
   // D-177：B-0 の追加の行（拡大鏡の内訳・線の種類・太さ・画素数・MSAA）と、測った順番・最初と最後の同じ 1 こま
   const rows = sp.r.parts.flatMap((p) => p.rows.map((x) => x.label));
