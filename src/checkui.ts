@@ -9,7 +9,7 @@ import type { Scene } from './render/geometry.ts';
 import { segsOf } from './render/segs.ts';
 import { BACKGROUND_RGB, buildPalette } from './render/theme.ts';
 import { CPU_OFF, CPU_ON, cpuMode, modeCode, sameCpuMode, stage5, stage5DevRaw } from './stage5.ts';
-import { runSpeedCheck, speedReportText } from './mcheck.ts';
+import { runMagCheck, magReportText, runSpeedCheck, speedReportText } from './mcheck.ts';
 import { loadRecent } from './storage.ts';
 import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -151,6 +151,8 @@ export function addCheckTools(app: App): void {
     '<button type="button" class="chip small" id="btn-check-draw-copy" hidden>描き方の比べの結果をコピー</button>',
     '<button type="button" class="chip small" id="btn-check-speed">動かす速さを測る（いまの描き方のまま）</button>',
     '<button type="button" class="chip small" id="btn-check-speed-copy" hidden>速さの結果をコピー</button>',
+    '<button type="button" class="chip small" id="btn-check-mag">計測中の拡大鏡の方式を比べる</button>',
+    '<button type="button" class="chip small" id="btn-check-mag-copy" hidden>拡大鏡の比べの結果をコピー</button>',
     '</div>',
     '<p class="sub check-result" id="check-result"></p>',
   ].join('');
@@ -191,7 +193,7 @@ export function addCheckTools(app: App): void {
     if (a3) a3.disabled = running;
     const a3copy = document.getElementById('btn-check-a3-copy') as HTMLButtonElement | null;
     if (a3copy) a3copy.hidden = running || !a3Text;
-    for (const id of ['btn-check-snap', 'btn-check-draw', 'btn-check-speed']) {
+    for (const id of ['btn-check-snap', 'btn-check-draw', 'btn-check-speed', 'btn-check-mag']) {
       const b = document.getElementById(id) as HTMLButtonElement | null;
       if (b) b.disabled = running;
     }
@@ -201,6 +203,8 @@ export function addCheckTools(app: App): void {
     if (dc) dc.hidden = running || !drawText;
     const spc = document.getElementById('btn-check-speed-copy') as HTMLButtonElement | null;
     if (spc) spc.hidden = running || !speedText;
+    const mgc = document.getElementById('btn-check-mag-copy') as HTMLButtonElement | null;
+    if (mgc) mgc.hidden = running || !magText;
     const stop = document.getElementById('btn-check-k2-stop') as HTMLButtonElement | null;
     const copy = document.getElementById('btn-check-k2-copy') as HTMLButtonElement | null;
     if (start) start.disabled = running;
@@ -213,11 +217,13 @@ export function addCheckTools(app: App): void {
     syncCopyLabel('btn-check-snap-copy', snapText);
     syncCopyLabel('btn-check-draw-copy', drawText);
     syncCopyLabel('btn-check-speed-copy', speedText);
+    syncCopyLabel('btn-check-mag-copy', magText);
   };
   let a3Text = '';
   let snapText = '';
   let drawText = '';
   let speedText = '';
+  let magText = '';
   const k2Say = (text: string): void => {
     app.checkSayText = text;
     const r = document.getElementById('check-result');
@@ -432,6 +438,29 @@ export function addCheckTools(app: App): void {
     });
   });
   box.querySelector('#btn-check-speed-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-speed-copy', speedText, '速さの結果をコピーしました'));
+  // D-177：計測中（拡大鏡）の速さを、拡大鏡の方式（M-1〜M-3）ごとに比べる
+  box.querySelector('#btn-check-mag')!.addEventListener('click', () => {
+    const scene = app.scene;
+    if (!scene) { k2Say('先に図面を開いてください'); return; }
+    if (app.k2Ctl) return;
+    const ctl = new K2Control();
+    app.k2Ctl = ctl;
+    k2Buttons();
+    k2Say('拡大鏡の方式を比べています…（数分。終わるまで画面に触らずにお待ちください）');
+    void runMagCheck({
+      scene, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH,
+      current: () => app.scene === scene,
+      magnifier: { size: Math.round(Math.max(64, Math.min(234, Math.min(app.cssW, app.cssH) * 0.572))), magnify: 3.5 },
+    }, ctl, (text) => k2Say(`拡大鏡の方式を比べています：${text}`)).then((r) => {
+      magText = [modeText(app), magReportText(r), checkHeader()].join('\n');
+      k2Say(r.error ? `測れませんでした：${r.error}` : r.stopped ? `止めました：${r.stopped}` : '比べ終わりました。「拡大鏡の比べの結果をコピー」を押してください');
+    }).catch((e: unknown) => k2Say(`測れませんでした：${e instanceof Error ? e.message : String(e)}`)).finally(() => {
+      app.k2Ctl = null;
+      app.requestDraw(true);
+      k2Buttons();
+    });
+  });
+  box.querySelector('#btn-check-mag-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-mag-copy', magText, '拡大鏡の比べの結果をコピーしました'));
   box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-k2-copy', app.k2Text, '円の描き方の比べの結果をコピーしました'));
 }
 

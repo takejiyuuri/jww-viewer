@@ -18,7 +18,7 @@ import { CURVE_STRIDE, type Scene } from './builder.ts';
 import { segsOf } from './segs.ts';
 import { K_ANCHOR_L as ANCHOR_L, K_BLOCK_SHIFT, K_TEX_W as TEX_W, anchorStepOf, kFarCheck, kRows } from './budget.ts';
 import {
-  DASH_DOT, JOIN_MAX_TURN, LINE_FS, LINE_VS, NOT_JOINED, POINT_MIN, joinAt, lineWidthAt, link, type View,
+  DASH_DOT, DOT_STYLE, JOIN_MAX_TURN, LINE_FS, LINE_VS, NOT_JOINED, POINT_MIN, joinAt, lineWidthAt, link, type View,
 } from './renderer.ts';
 
 /**
@@ -204,6 +204,29 @@ export function kProgram(gl: WebGL2RenderingContext): KProgram {
   const prog = link(gl, kVertexSource(), LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
   for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx']) {
+    u[name] = gl.getUniformLocation(prog, name);
+  }
+  return { prog, u };
+}
+
+/**
+ * 確かめ用（B-0、D-177）：線の種類だけを描く K のプログラム（uKind：0＝全部、1＝円・円弧、2＝直線の実線、3＝直線の破線・点線、
+ * 4＝そのほか〈実点〉）。ふだんの描画では使わない（ふだんのプログラムは kProgram のまま）
+ */
+export function kProgramKind(gl: WebGL2RenderingContext): KProgram {
+  let src = kVertexSource();
+  const swap = (a: string, b: string): void => {
+    if (!src.includes(a)) throw new Error(`線の種類のプログラムを作れない（${a.slice(0, 30)}）`);
+    src = src.replace(a, b);
+  };
+  swap('uniform vec2 uEyeL;', 'uniform vec2 uEyeL;\nuniform int uKind;');
+  swap('uvec2 run = texelFetch(uRuns, at(uint(lo)), 0).xy;', 'uvec2 run = texelFetch(uRuns, at(uint(lo)), 0).xy;\n  bool isArc_ = (run.y & 1u) != 0u;');
+  swap('gl_Position = vec4(clip + side + cap, 0.0, 1.0);', `gl_Position = vec4(clip + side + cap, 0.0, 1.0);
+  int kind_ = isArc_ ? 1 : vDashUnit == 0u ? 2 : vDashUnit == ${DOT_STYLE}u ? 4 : 3;
+  if (uKind != 0 && uKind != kind_) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
+  const prog = link(gl, src, LINE_FS);
+  const u: Record<string, WebGLUniformLocation | null> = {};
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uKind']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
