@@ -11,7 +11,7 @@
 import { Renderer, type View } from './render/renderer.ts';
 import type { Scene } from './render/builder.ts';
 import { RunCull, strokeMargin } from './proto/runcull.ts';
-import { K2Control, K2_MAX_FILE_BYTES, K2_STOP, type K2StopReason } from './kcheck2.ts';
+import { K2Control, K2_MAX_FILE_BYTES, overBudgetStop, K2_STOP, type K2StopReason } from './kcheck2.ts';
 import { mb, stage } from './stagelog.ts';
 
 export interface A3Input {
@@ -109,6 +109,7 @@ export async function runA3Check(input: A3Input, ctl: K2Control, progress?: (tex
     rep.stopped = `大きい図面（${Math.round(mb(input.fileBytes))} MB）なので調べませんでした（150MB 以上の図面では行いません）`;
     return rep;
   }
+  { const why = overBudgetStop(input.scene); if (why) { rep.stopped = why; return rep; } }
   stage('a3', run, mb(input.fileBytes));
   let step = 0;
   let canvas: HTMLCanvasElement | null = document.createElement('canvas');

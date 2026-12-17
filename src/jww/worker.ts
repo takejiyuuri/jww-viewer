@@ -1,7 +1,8 @@
 import type { Scene } from '../render/geometry.ts';
 import type { LoadedInfo } from '../formats/info.ts';
 import { loadDrawing } from '../formats/load.ts';
-import { entityTable, lineTable } from '../render/builder.ts';
+import { buildLimits, entityTable, lineTable } from '../render/builder.ts';
+import { kFarCheck, nowOverBudget } from '../render/budget.ts';
 import type { DetectedFormat } from '../formats/detect.ts';
 
 export type { LayerState, LayerInfo, LayerGroupInfo, LoadedInfo } from '../formats/info.ts';
@@ -17,6 +18,12 @@ export interface LoadRequest {
   compactTable?: boolean;
   /** 円・円弧の線分を持たない形で作る（段階5-6 第2段階。省けば今の形） */
   lazyCurves?: boolean;
+  /**
+   * 段階 A-3（M）：K で描く予定で読む（線分の数の代わりに量の予算で止める）。画面の側が、M・K・CPU 本命が入っていて、
+   * 確かめ用の比べでも K なしの読み直しでもないときだけ立てる。kMaxRows はその端末のテクスチャの大きさの上限
+   */
+  kPlan?: boolean;
+  kMaxRows?: number;
 }
 
 export type LoadResponse =
@@ -24,11 +31,20 @@ export type LoadResponse =
   | { ok: false; error: string };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
-  const { buffer, name, format, keep, compactTable, lazyCurves } = ev.data;
+  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows } = ev.data;
   entityTable.compact = compactTable ?? true;
   lineTable.lazy = lazyCurves ?? false;
+  buildLimits.kPlan = (kPlan ?? false) && lineTable.lazy;
+  buildLimits.kMaxRows = kMaxRows ?? 0;
   try {
-    const { scene, info } = await loadDrawing(buffer, name, format ?? undefined);
+    let { scene, info } = await loadDrawing(buffer, name, format ?? undefined);
+    // M：K の予定で読んだが、原点から 1km を超えて K を使えない図面（暫定の決まり）で、今の描き方の予算を超えていたら、
+    // K の予定なしで読み直す（今の描き方で描けるのは 500 万本まで。読み込みの途中では図面の範囲がまだ分からないため）
+    if (scene.kPlan && kFarCheck(scene).far && nowOverBudget(scene.segCount ?? scene.linePos.length / 4)) {
+      buildLimits.kPlan = false;
+      ({ scene, info } = await loadDrawing(buffer, name, format ?? undefined));
+      scene.kPlanDropped = 'far';
+    }
 
     // 型付き配列は複製せずに受け渡す（数十万要素あるので複製すると重い）
     const transfer: Transferable[] = [

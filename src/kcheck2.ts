@@ -12,6 +12,8 @@ import { Renderer, type View } from './render/renderer.ts';
 import type { Scene } from './render/builder.ts';
 import { KPull2Drawer, K_FAR_LIMIT, kFarCheck } from './proto/kpull2.ts';
 import { mb, stage } from './stagelog.ts';
+import { segsOf } from './render/segs.ts';
+import { NOW_MAX_SEGMENTS, nowOverBudget } from './render/budget.ts';
 
 export interface KDrawInput {
   scene: Scene;
@@ -40,6 +42,14 @@ export interface KDrawInput {
 
 /** この大きさ以上の図面（200MB 近く）では、当面この検査をしない（検査は今の描き方の写しも作るので、メモリを一時に多く使う） */
 export const K2_MAX_FILE_BYTES = 150 * 1024 * 1024;
+
+/** M（D-163）：比べる検査は今の描き方の写しも作るので、今の描き方の予算（線分 500 万本相当）を超える図面では行わない。
+ *  超えるときは止める理由の文、超えないときは null。 */
+export function overBudgetStop(scene: Scene): string | null {
+  const n = segsOf(scene).count;
+  if (!nowOverBudget(n)) return null;
+  return `線分が ${n.toLocaleString()} 本あり、今の描き方の予算（${NOW_MAX_SEGMENTS.toLocaleString()} 本相当）を超える図面なので調べませんでした`;
+}
 
 /** 止める理由（段階の記録の a の番号） */
 export const K2_STOP = { user: 1, hidden: 2, other: 3, lost: 4, error: 5 } as const;
@@ -147,6 +157,7 @@ export async function runKDrawCheck(input: KDrawInput, ctl: K2Control, progress?
     rep.stopped = `大きい図面（${Math.round(mb(input.fileBytes))} MB）なので調べませんでした（200MB 近い図面では当面行いません）`;
     return rep;
   }
+  { const why = overBudgetStop(input.scene); if (why) { rep.stopped = why; return rep; } }
   if (far.far) {
     // 暫定の安全対策：原点から 1km を超える図面は K を使わない（ふだんの描き方に組み込むときも同じ決まりにする）
     rep.method = '今';

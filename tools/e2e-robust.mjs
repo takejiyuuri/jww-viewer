@@ -244,6 +244,17 @@ for (const s of SCREENS) {
     for (let i = 0; i < 10; i++) entities.push({ dim: [0, 100 + i * 10, 100, 100 + i * 10], value: '100' });
     for (let i = 0; i < 3; i++) entities.push({ ref: 2, at: [0, 500 + i * 10] });
     const file = { name: 'circles.jww', mimeType: 'application/octet-stream', buffer: Buffer.from(makeJww({ entities, defs: [{ no: 2, entities: [{ line: [0, 0, 5, 0] }] }] })) };
+    // 段階 A-3：M（K の予定で量の予算で止める）が入っている版では、この図面は予算の中なので全部表示する。
+    // それを確かめてから、線分の上限で止まる形（M を切る＝K を使えない端末と同じ読み方）でこの先を確かめる
+    const mOn = await page.evaluate(async () => { const s = (await import('/src/stage5.ts')).stage5(); return s.mDraw && s.kDraw; });
+    if (mOn) {
+      await page.setInputFiles('#file', { ...file, name: 'circles-m.jww' });
+      await titled('circles-m.jww');
+      const m = await page.evaluate(() => ({ kPlan: !!window.__jww.scene.kPlan, missing: window.__jww.scene.missing ?? null, method: window.__jww.renderer.lineMethod.method }));
+      const uiM = await missingUi();
+      check('M が入っていれば、線分 500 万本を超える円の図面も K の予定で全部表示し「⚠ 一部未表示」を出さない', m.kPlan && m.missing === null && m.method === 'k' && !uiM.line, { ...m, line: uiM.line });
+      await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ mDraw: false })));
+    }
     await page.setInputFiles('#file', file);
     await titled('circles.jww');
     const ui = await missingUi();
@@ -332,6 +343,8 @@ for (const s of SCREENS) {
       picked.tag && /累計は列の全体ではありません/.test(picked.body), picked);
     await page.evaluate(() => { const a = window.__jww; a.activeChain = -1; a.setRuishinOn(false); });
     await page.click('#btn-tool-measure');
+    // 線分の上限の確かめのために切った M を戻す（M が入っている版だけ切っていた）
+    await page.evaluate(() => { if (localStorage.getItem('jww-viewer:dev-stage5') === '{"mDraw":false}') localStorage.removeItem('jww-viewer:dev-stage5'); });
   }
 
   // 端末に保存した図面（次に起動したとき開くものと、最近の一覧の中身）が、元のファイルと 1 バイトも違わないか（SHA-256）

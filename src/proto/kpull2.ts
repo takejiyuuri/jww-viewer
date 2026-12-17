@@ -6,29 +6,16 @@
 // シェーダが番号で読みに行く（vertex pulling）。円の点は画面の中心から計算する。大きな円は線分のまま。
 import { CURVE_STRIDE, type Scene } from '../render/geometry.ts';
 import {
-  DASH_DOT, JOIN_MAX_TURN, LINE_FS, LINE_VS, NOT_JOINED, POINT_MIN, joinAt, joinTangents, lineWidthAt, link, type Renderer, type View,
+  DASH_DOT, JOIN_MAX_TURN, LINE_FS, NOT_JOINED, POINT_MIN, joinAt, joinTangents, lineWidthAt, link, type Renderer, type View,
 } from '../render/renderer.ts';
-import { CONIC_GLSL_C, collectArcs, splitAngle, subsetArcs, type ArcSet } from './arcs.ts';
+import { collectArcs, splitAngle, subsetArcs, type ArcSet } from './arcs.ts';
+import { kVertexSource } from '../render/kdraw.ts';
 /** 半径がこれを超える曲線は、目印の点を使わないときは線分のまま描く（GPU の単精度で中心から計算すると誤差が大きい） */
 export const K_BIG_RADIUS = 4000;
 
-/**
- * 暫定の安全対策（2026-12-07 承認。恒久の仕様ではない）：原点から遠い図面では K を使わず、今の描き方（線分）で描く。
- * - 判定に使う値：図面のデータ上の座標（Scene の座標。JWW・SXF は用紙の上の mm＝縮尺をかける前、DXF は図面の単位のまま）。
- *   部品（ブロック）は展開したあとの座標。文字・点・塗りも含めた全部の図形の範囲（Scene.bounds）で調べる。
- * - 横（x）か縦（y）の座標の大きさ（プラスでもマイナスでも）が 1,000,000（1km）を「超える」図面は今の描き方。ちょうど 1km は K を使う。
- * - 理由：単精度（GPU の計算）の刻みは座標の大きさに比例し、1km で約 0.06mm、10km で約 1mm。10km の試しで K のほうが少し悪い見え方があった。
- * - 今の描き方に戻しても、その図面の描画・計測の精度が保証されたわけではない（今の描き方も同じ単精度の刻みを持つ）。
- * - 将来の課題：図形を近くの基準点からの差（相対座標）で持てば、遠い図面でも精度を上げられる見込み（今回は作らない）。
- */
-export const K_FAR_LIMIT = 1_000_000;
-
-/** 原点から遠いかどうか（K を使わない理由になるか）。maxAbs は横・縦の座標の大きさの最大 */
-export function kFarCheck(scene: Pick<Scene, 'bounds'>): { far: boolean; maxAbs: number } {
-  const b = scene.bounds;
-  const maxAbs = Math.max(Math.abs(b.minX), Math.abs(b.maxX), Math.abs(b.minY), Math.abs(b.maxY));
-  return { far: !(maxAbs <= K_FAR_LIMIT), maxAbs };
-}
+// 原点から 1km の暫定の決まりと K のシェーダは、製品の K（render/kdraw.ts）と同じもの（試作と製品で 1 つの元）
+import { K_FAR_LIMIT, kFarCheck } from '../render/kdraw.ts';
+export { K_FAR_LIMIT, kFarCheck };
 
 const TEX_W = 4096;
 const BLOCK_SHIFT = 6;
@@ -39,111 +26,7 @@ const hilo = (x: number): [number, number] => {
   return [h, Math.fround(x - h)];
 };
 
-function vs(): string {
-  const head = `#version 300 es
-precision highp float;
-precision highp int;
-layout(location = 0) in vec2 aCorner;
-uniform highp sampler2D uLinePos;
-uniform highp usampler2D uLineAttr;
-uniform highp sampler2D uLineDist;
-uniform highp usampler2D uRuns;
-uniform highp usampler2D uBlock;
-uniform highp sampler2D uArcA;
-uniform highp sampler2D uArcB;
-uniform highp sampler2D uArcC;
-uniform highp usampler2D uArcD;
-uniform highp sampler2D uArcE;
-uniform vec2 uEyeH;
-uniform vec2 uEyeL;
-${CONIC_GLSL_C}
-ivec2 at(uint i) { return ivec2(int(i % ${TEX_W}u), int(i / ${TEX_W}u)); }
-// 目印からの点：kk>0 なら U(cos t−1) + V sin t（cos t−1 は −sin²/(1+cos) で、小さな角でも桁を落とさない）
-vec2 offK(vec4 uv, vec2 dd, float t, int kk) {
-  vec2 c = sincosI(t, dd);
-  if (kk == 0) return uv.xy * c.x + uv.zw * c.y;
-  float cm1 = -(c.y * c.y) / (1.0 + c.x);
-  return uv.xy * cm1 + uv.zw * c.y;
-}
-`;
-  let body = LINE_VS.slice(LINE_VS.indexOf('const float JOIN_TAN'));
-  const prelude = `
-  vec4 aSeg_;
-  ivec2 aJoin_;
-  float aDist_;
-  uint aColorIndex_, aLayer_, aStyle_;
-  uint inst = uint(gl_InstanceID);
-  uint b = inst >> ${BLOCK_SHIFT}u;
-  int lo = int(texelFetch(uBlock, at(b), 0).x), hi = int(texelFetch(uBlock, at(b + 1u), 0).x);
-  // lo..hi の中で start <= inst の最後の区切り
-  while (lo < hi) {
-    int mid = (lo + hi + 1) >> 1;
-    if (texelFetch(uRuns, at(uint(mid)), 0).x <= inst) lo = mid; else hi = mid - 1;
-  }
-  uvec2 run = texelFetch(uRuns, at(uint(lo)), 0).xy;
-  uint idx = run.y >> 1u;
-  if ((run.y & 1u) == 0u) {
-    idx += inst - run.x;
-    vec4 p = texelFetch(uLinePos, at(idx), 0);
-    uvec2 q = texelFetch(uLineAttr, at(idx), 0).xy;
-    aSeg_ = vec4((p.xy - uEyeH) - uEyeL, (p.zw - uEyeH) - uEyeL);
-    aColorIndex_ = q.x & 65535u; aLayer_ = (q.x >> 16u) & 255u; aStyle_ = q.x >> 24u;
-    aJoin_ = ivec2(int(q.y << 16u) >> 16, int(q.y) >> 16);
-    aDist_ = texelFetch(uLineDist, at(idx), 0).x;
-  } else {
-    vec4 A = texelFetch(uArcA, at(idx), 0);
-    vec4 B = texelFetch(uArcB, at(idx), 0);
-    vec4 C = texelFetch(uArcC, at(idx), 0);
-    uvec4 D = texelFetch(uArcD, at(idx), 0);
-    int segs = int(D.w & 65535u);
-    int kk = int(D.w >> 16u);
-    int segI = int(inst - run.x);
-    vec4 UV = vec4(A.zw, B.xy);
-    vec2 rel;
-    float base;
-    if (kk == 0) {
-      // 小さな円：中心から
-      rel = (A.xy - uEyeH) + (B.zw - uEyeL);
-      base = 0.0;
-    } else {
-      // 大きな円：kk 本ごとの目印の点から。軸を目印の角まで回し、目印からの小さな角だけで点を出す
-      int m = segI / kk;
-      vec4 E = texelFetch(uArcE, at(D.z + uint(m)), 0);
-      rel = (E.xy - uEyeH) + (E.zw - uEyeL);
-      base = float(m * kk);
-      vec2 cs = sincosI(base, C.xy);
-      UV = vec4(UV.xy * cs.x + UV.zw * cs.y, UV.zw * cs.x - UV.xy * cs.y);
-    }
-    vec2 o0 = offK(UV, C.xy, float(segI) - base, kk);
-    vec2 o1 = offK(UV, C.xy, float(segI + 1) - base, kk);
-    aSeg_ = vec4(rel + o0, rel + o1);
-    aColorIndex_ = D.x & 65535u; aLayer_ = (D.x >> 16u) & 255u; aStyle_ = D.x >> 24u;
-    ivec2 ends = ivec2(int(D.y << 16u) >> 16, int(D.y) >> 16);
-    aJoin_ = ends;
-    float minCos = -0.173648178;
-    if (segI > 0) {
-      vec2 om = offK(UV, C.xy, float(segI - 1) - base, kk);
-      vec2 u = o0 - om, v = o1 - o0;
-      float lu = length(u), lv = length(v), d = dot(u, v);
-      aJoin_.x = (lu > 0.0 && lv > 0.0 && d / (lu * lv) >= minCos)
-        ? int(clamp(round((u.x * v.y - u.y * v.x) / (lu * lv + d) / JOIN_TAN * 32767.0), -32767.0, 32767.0)) : -32768;
-    }
-    if (segI < segs - 1) {
-      vec2 op = offK(UV, C.xy, float(segI + 2) - base, kk);
-      vec2 u = o1 - o0, v = op - o1;
-      float lu = length(u), lv = length(v), d = dot(u, v);
-      aJoin_.y = (lu > 0.0 && lv > 0.0 && d / (lu * lv) >= minCos)
-        ? int(clamp(round((u.x * v.y - u.y * v.x) / (lu * lv + d) / JOIN_TAN * 32767.0), -32767.0, 32767.0)) : -32768;
-    }
-    aDist_ = C.w + float(segI) * C.z;
-  }
-`;
-  body = body.replace('void main() {', `void main() {${prelude}`)
-    .replace(/\baSeg\b/g, 'aSeg_').replace(/\baJoin\b/g, 'aJoin_').replace(/\baDist\b/g, 'aDist_')
-    .replace(/\baColorIndex\b/g, 'aColorIndex_').replace(/\baLayer\b/g, 'aLayer_').replace(/\baStyle\b/g, 'aStyle_');
-  // LINE_VS の入力の宣言（aSeg 等）は head に入れていないので、uniform 以降を使う
-  return head + body;
-}
+const vs = (): string => kVertexSource();
 
 /** 検査・見本作りで使う、GPU へ移した曲線の情報（元の式・最初の線分・分割数・線種） */
 export type PullSet = Pick<ArcSet, 'count' | 'exact' | 'first' | 'segs' | 'style'>;

@@ -290,6 +290,13 @@ function each<T>(b: Builder, top: boolean, kind: MissingKind, list: EntityList<T
   const n = list.length;
   const arr = Array.isArray(list) ? (list as readonly T[]) : null;
   for (let i = 0; i < n; i++) {
+    // 図形の数が安全上限（ふつうの図形と部品の中の図形の合計、D-163）に達したら、残りは出さない（いちばん外側なら種類ごとに数える）。
+    // 150 万個（部品の展開を止める上限）はそのままで、これはそれより後のふつうの図形も止める壊れた図面よけ
+    if (b.entityFull) {
+      if (top) b.skip(kind, n - i, 'entitiesHard');
+      else b.lose('entitiesHard');
+      return;
+    }
     const x = arr ? arr[i] : list.at(i)!;
     if (!top) {
       emit(x);

@@ -9,6 +9,7 @@ import type { Scene } from './render/geometry.ts';
 import { segsOf } from './render/segs.ts';
 import { BACKGROUND_RGB, buildPalette } from './render/theme.ts';
 import { CPU_OFF, CPU_ON, cpuMode, modeCode, sameCpuMode, stage5, stage5DevRaw } from './stage5.ts';
+import { runSpeedCheck, speedReportText } from './mcheck.ts';
 import { loadRecent } from './storage.ts';
 import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -78,7 +79,23 @@ function modeText(app: App | null): string {
   const lazy = sc.curveKeep?.lazy ?? 0;
   const idx = app.snapIndex;
   return `${head}・表示中の図面：${name(shown)}で開いた（線分を持たない円 ${lazy.toLocaleString()} 個・線分 ${segsOf(sc).count.toLocaleString()} 本のうち持っている ${(sc.linePos.length / 4).toLocaleString()} 本`
-    + `・吸着の索引 ${app.shownMode?.snapLevels ? '何段かの升目' : '従来の 1 段の升目'}${idx?.curveCount ? `・円を 1 件にした ${idx.curveCount.toLocaleString()} 個` : ''}）`;
+    + `・吸着の索引 ${app.shownMode?.snapLevels ? '何段かの升目' : '従来の 1 段の升目'}${idx?.curveCount ? `・円を 1 件にした ${idx.curveCount.toLocaleString()} 個` : ''}）`
+    + ` ／ ${kmText(app, sc)}`;
+}
+
+/**
+ * D-165：K・M の様子（確認用ビルドで 100MB 級を確かめる所）。ふだんの K・M の入り切り、表示中の図面の描き方・GPU の線データ・
+ * 一部未表示の原因・図形の数・開くのにかかった時間（選んでから描き終えるまで。端末の実メモリは WebKit では測れない）
+ */
+function kmText(app: App, sc: NonNullable<App['scene']>): string {
+  const s5 = stage5();
+  const lm = app.renderer.lineMethod;
+  const how = lm.method === 'k' ? `K（GPU の線データ ${lm.stats?.allocBytes ? (lm.stats.allocBytes / 1e6).toFixed(1) : '-'}MB）`
+    : lm.method === 'lines' ? `今の描き方（${lm.fallback ?? '-'}）` : '線を描いていない';
+  const causes = sc.missing?.causes.join('・') ?? 'なし';
+  const open = app.lastOpenMs > 0 ? `${(app.lastOpenMs / 1000).toFixed(1)} 秒` : '-';
+  return `K・M：ふだんは K ${s5.kDraw ? '入' : '切'}・M ${s5.mDraw ? '入' : '切'}・表示中の図面は ${sc.kPlan ? 'K の予定で読んだ' : 'K の予定なしで読んだ'}・描き方 ${how}`
+    + `・図形 ${sc.entities.count.toLocaleString()} 個・一部未表示の原因 ${causes}・開くのにかかった時間 ${open}`;
 }
 
 /** 要点（D-142 3）：結果のいちばん上に出す */
@@ -115,6 +132,8 @@ export function addCheckTools(app: App): void {
     '<button type="button" class="chip small" id="btn-check-snap-copy" hidden>吸着の比べの結果をコピー</button>',
     '<button type="button" class="chip small" id="btn-check-draw">描き方の使い分けと作り置きを比べる</button>',
     '<button type="button" class="chip small" id="btn-check-draw-copy" hidden>描き方の比べの結果をコピー</button>',
+    '<button type="button" class="chip small" id="btn-check-speed">動かす速さを測る（いまの描き方のまま）</button>',
+    '<button type="button" class="chip small" id="btn-check-speed-copy" hidden>速さの結果をコピー</button>',
     '</div>',
     '<p class="sub check-result" id="check-result"></p>',
   ].join('');
@@ -155,7 +174,7 @@ export function addCheckTools(app: App): void {
     if (a3) a3.disabled = running;
     const a3copy = document.getElementById('btn-check-a3-copy') as HTMLButtonElement | null;
     if (a3copy) a3copy.hidden = running || !a3Text;
-    for (const id of ['btn-check-snap', 'btn-check-draw']) {
+    for (const id of ['btn-check-snap', 'btn-check-draw', 'btn-check-speed']) {
       const b = document.getElementById(id) as HTMLButtonElement | null;
       if (b) b.disabled = running;
     }
@@ -163,6 +182,8 @@ export function addCheckTools(app: App): void {
     if (sc) sc.hidden = running || !snapText;
     const dc = document.getElementById('btn-check-draw-copy') as HTMLButtonElement | null;
     if (dc) dc.hidden = running || !drawText;
+    const spc = document.getElementById('btn-check-speed-copy') as HTMLButtonElement | null;
+    if (spc) spc.hidden = running || !speedText;
     const stop = document.getElementById('btn-check-k2-stop') as HTMLButtonElement | null;
     const copy = document.getElementById('btn-check-k2-copy') as HTMLButtonElement | null;
     if (start) start.disabled = running;
@@ -174,10 +195,12 @@ export function addCheckTools(app: App): void {
     syncCopyLabel('btn-check-a3-copy', a3Text);
     syncCopyLabel('btn-check-snap-copy', snapText);
     syncCopyLabel('btn-check-draw-copy', drawText);
+    syncCopyLabel('btn-check-speed-copy', speedText);
   };
   let a3Text = '';
   let snapText = '';
   let drawText = '';
+  let speedText = '';
   const k2Say = (text: string): void => {
     app.checkSayText = text;
     const r = document.getElementById('check-result');
@@ -367,6 +390,28 @@ export function addCheckTools(app: App): void {
     });
   });
   box.querySelector('#btn-check-draw-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-draw-copy', drawText, '描き方の比べの結果をコピーしました'));
+  // D-165：K・M を入れた確認用ビルドで、100MB 級をいまの描き方（K）のまま動かしたときの速さ（比べない・余分なデータを作らない）
+  box.querySelector('#btn-check-speed')!.addEventListener('click', () => {
+    const scene = app.scene;
+    if (!scene) { k2Say('先に図面を開いてください'); return; }
+    if (app.k2Ctl) return;
+    const ctl = new K2Control();
+    app.k2Ctl = ctl;
+    k2Buttons();
+    k2Say('動かす速さを測っています…（数秒〜1 分。終わるまで画面に触らずにお待ちください）');
+    void runSpeedCheck({
+      scene, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH,
+      current: () => app.scene === scene,
+    }, ctl, (text) => k2Say(`動かす速さを測っています：${text}`)).then((r) => {
+      speedText = [modeText(app), speedReportText(r), checkHeader()].join('\n');
+      k2Say(r.error ? `測れませんでした：${r.error}` : r.stopped ? `止めました：${r.stopped}` : '測り終わりました。「速さの結果をコピー」を押してください');
+    }).catch((e: unknown) => k2Say(`測れませんでした：${e instanceof Error ? e.message : String(e)}`)).finally(() => {
+      app.k2Ctl = null;
+      app.requestDraw(true);
+      k2Buttons();
+    });
+  });
+  box.querySelector('#btn-check-speed-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-speed-copy', speedText, '速さの結果をコピーしました'));
   box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-k2-copy', app.k2Text, '円の描き方の比べの結果をコピーしました'));
 }
 
@@ -421,7 +466,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
   const isNow = (): { scene: boolean; index: boolean } => {
     const sc = app.scene;
     const m = app.shownMode;
-    const scene = !sc || (!!m && m.lazyCurves === usual.lazyCurves && (usual.lazyCurves || sc.linePos.length / 4 === segsOf(sc).count));
+    const scene = !sc || (!!m && m.lazyCurves === usual.lazyCurves && (usual.lazyCurves || sc.linePos.length / 4 === segsOf(sc).count) && app.shownKUsual);
     const ix = app.snapIndex as unknown as { levelMode?: boolean; curveCount?: number } | null;
     const index = !ix || (!!m && m.snapLevels === usual.snapLevels && m.snapCurves === usual.snapCurves
       && (usual.snapLevels || (!ix.levelMode && !ix.curveCount)));
@@ -503,7 +548,9 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
       mySeq = app.loadSeq + 1;
       // 形を渡すのは、ふだんの形と違う回だけ（ふだんの形の回は、ふだんの読み込みそのまま。改善前と同じ扱い）
       const want = on ? CPU_ON : CPU_OFF;
-      settled = app.load(buffer, name, !sample, undefined, cleanup || sameCpuMode(usual, want) ? undefined : { ...want });
+      // M（D-163）：比べる回は K の予定なし（線分 500 万本相当まで）でそろえる（本命も従来の形も同じ量の線を今の描き方で比べるため）。
+      // 後片付けの開き直しはふだんの読み込み（K の予定もふだんどおり）
+      settled = app.load(buffer, name, !sample, undefined, cleanup || sameCpuMode(usual, want) ? undefined : { ...want }, !cleanup);
       tok = app.lastMe;
     } finally {
       app.lcLoading = false;
@@ -621,6 +668,9 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
       const P = (on: boolean): Step => ({ key: prev.key, sample: false, name: prev.name, on, target: false });
       plan = [P(!usualOn), T(!usualOn), P(usualOn), T(usualOn)];
     }
+    // K（円を GPU で描く、段階 A-2）が入っていても、比べる間は本命も従来の形も今の描き方にそろえる（本体の形どうしを画素で比べるため）
+    if (stage5().kDraw) { app.renderer.kPaused = true; rep.kPaused = true; }
+    if (app.kPlanWanted()) rep.noKPlan = true;
     for (const st of plan) {
       await tick(`${step + 1}/${plan.length} 回目を${st.on ? '本命' : '従来の形'}で開き直しています`);
       const r = await openOnce(st.key, st.sample, st.name, st.on, st.target);
@@ -647,6 +697,14 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
     }
     stage('lc-stop', K2_STOP[ctl.reason ?? 'error'], step);
   } finally {
+    // K をそろえていたら元に戻し、表示中の図面をふだんの描き方で送り直す
+    if (app.renderer.kPaused) {
+      app.renderer.kPaused = false;
+      if (app.scene && app.renderer.lineMethod.fallback === 'paused') {
+        app.renderer.setScene(app.scene);
+        app.requestDraw(true);
+      }
+    }
     // 後片付け：検査が始めた読み込みが残っていれば取りやめ、進めている読み込みが終わるのを待つ。
     // 表示中の図面がふだんの形でなければ、画面が前に出ているときにふだんの形で 1 回だけ開き直す
     setStageListener(null);

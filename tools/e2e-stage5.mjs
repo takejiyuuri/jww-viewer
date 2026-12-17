@@ -184,7 +184,7 @@ const settingsBefore = await page.evaluate(() => [localStorage.getItem('jww-view
   await page.waitForTimeout(500);
   await page.evaluate(() => window.__restorePut());
   const after = await raw();
-  const shown = await page.evaluate(() => !!window.__jww.scene && window.__jww.renderer.lineCount > 0);
+  const shown = await page.evaluate(() => !!window.__jww.scene && (window.__jww.renderer.lineCount > 0 || window.__jww.renderer.lineMethod?.method === 'k'));
   check('H5 正式な保存に失敗したら知らせ、仮置きは消し、一覧・ほかの中身は前のまま（図面は見られる）',
     hinted && shown && after.pending === null && JSON.stringify(after.meta) === JSON.stringify(before.meta)
       && JSON.stringify(after.data) === JSON.stringify(before.data) && after.ref?.key === before.ref?.key,
@@ -292,7 +292,7 @@ await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
   const p1 = await pixels();
   const g = await page.evaluate(() => ({
     cleared: window.__cleared, released: window.__jww.released, scene: !!window.__jww.scene, snap: !!window.__jww.snapIndex,
-    opening: localStorage.getItem('jww-viewer:opening'), lines: window.__jww.renderer.lineCount,
+    opening: localStorage.getItem('jww-viewer:opening'), lines: window.__jww.renderer.lineCount || (window.__jww.renderer.lineMethod?.method === 'k' ? 1 : 0),
     // 手放した図面の大きな配列は、ごみ集めを待たずに中身が解放されている（長さ 0 になる）
     freedLines: window.__sceneBefore?.linePos.length, oldLines: window.__sceneBefore ? 1 : 0,
   }));

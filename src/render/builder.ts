@@ -1,5 +1,8 @@
 // 形式によらない Scene の組み立て（線分・三角形・文字・図形ごとの属性の配列を積み、最後に Scene にまとめる）
 import { fitScene } from './fit.ts';
+import {
+  CPU_LINE_BUDGET, GPU_LINE_BUDGET, K_MAX_SEGMENTS, MAX_ENTITIES_HARD, MIN_TEX_ROWS, anchorsOf, cpuLineBytes, kAllocBytes, kMaxRows,
+} from './budget.ts';
 
 /**
  * 描画・計測用に平坦化したシーン。
@@ -130,6 +133,12 @@ export interface Scene {
   curveBox?: Float32Array;
   /** 線分を持たなかった曲線と、確かめて線分のまま持った曲線の数（図面情報・記録用） */
   curveKeep?: { lazy: number; kept: number; keptLines: number };
+  /**
+   * 段階 A-3（M）：K の予定で読んだ（線分の数の代わりに量の予算で止めた）。無ければ今までどおり線分 500 万本で止めた。
+   * kPlanDropped は、K の予定で読んだが K を使えないと分かったので、K の予定なしで読み直した理由
+   */
+  kPlan?: boolean;
+  kPlanDropped?: 'far';
 }
 
 /**
@@ -137,7 +146,7 @@ export interface Scene {
  */
 export type MissingKind = 'line' | 'arc' | 'polyline' | 'solid' | 'hatch' | 'text' | 'point' | 'dim' | 'block' | 'other';
 /** 当たった上限。depth は部品の入れ子の深さ */
-export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth';
+export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth' | 'budget' | 'entitiesHard';
 
 /**
  * 上限に当たって実際に表示しなかった図形。推測は入れず、出さなかった・削った所で数えたものだけ。
@@ -344,6 +353,18 @@ export const MAX_TRI_FLOATS = 1_000_000 * 6;
 export const MAX_ENTITIES = 1_500_000;
 export const MAX_TEXTS = 300_000;
 export const MAX_EXPANSIONS = 200_000;
+/**
+ * 段階 A-1（D-159）：量を数える道具（tools/measure-budget.ts）だけが、上限で切らずに「全部を表示するのに要る量」を数えるために上げる。
+ * アプリは変えない（既定は上の上限そのもの）。
+ * 段階 A-3（D-163）：kPlan は M の「K の予定」の読み込み（worker が読み込みごとに決める）。入っていれば線分の数（lineFloats）の
+ * 代わりに量の予算（budget.ts）で止める。kMaxRows はその端末のテクスチャの大きさの上限（0 なら WebGL2 で必ず使える大きさ）。
+ * entitiesHard は図形の数の安全上限（ふつうの図形と展開した部品の中の図形の合計）
+ */
+export const buildLimits = {
+  lineFloats: MAX_LINE_FLOATS, entities: MAX_ENTITIES, kPlan: false, kMaxRows: 0, entitiesHard: MAX_ENTITIES_HARD,
+  /** M の予算（budget.ts の値。検査の道具だけが小さくして、予算で切れる所を確かめる） */
+  kGpuBytes: GPU_LINE_BUDGET, kCpuBytes: CPU_LINE_BUDGET, kSegments: K_MAX_SEGMENTS,
+};
 
 /** 打ち切ったときの警告（図面情報に出す。上限に当たっても実際に欠けた図形が無ければ出さない） */
 export const TRUNCATED_WARNING = '図形が多すぎたため、描画データを途中で打ち切りました';
@@ -682,6 +703,11 @@ export class Builder {
   keptCurves = 0;
   keptLines = 0;
   layerCounts = new Uint32Array(256);
+  /** 段階 A-3（M）：K の予定で読むか（作り始めに buildLimits から決める）と、線分を持たない曲線の目印の点の数 */
+  readonly kPlan = buildLimits.kPlan && this.lazy;
+  private anchors = 0;
+  /** 予算を次に調べる仮の番号（それまでは、どの線分を足しても予算に届かないと分かっている） */
+  private budgetNext = 0;
 
   // 図形ごとの属性
   entKind = new Buf(u8);
@@ -798,7 +824,7 @@ export class Builder {
   ): number {
     // 上限に達したら打ち切りの印だけ立てる（書き始めた図形は閉じられるよう、ここでは積む。以後の部品は展開しない）。
     // 印を立てただけでは何も欠けていない。欠けたかどうかは、出さなかった所で lose・skip を呼んで数える
-    if (this.entKind.len >= MAX_ENTITIES) this.cut('entities');
+    if (this.entKind.len >= buildLimits.entities) this.cut('entities');
     else if (this.texts.length >= MAX_TEXTS) this.cut('texts');
     // 閉じないまま次の図形を書き始めた（図形の順に線分が並ぶ前提が崩れる）なら、範囲の欄を持つ形に切り替える
     if (this.open && !this.entLineStart) this.keepRanges();
@@ -967,10 +993,13 @@ export class Builder {
     // 壊れたファイルでは座標が NaN や Infinity になりうる。
     // そのまま入れると範囲計算も索引も総崩れになるので、ここで落とす。
     if (!finite4(x1, y1, x2, y2)) return;
-    // 上限は仮の番号の数で見る（持たない円の線分も数える。切れる所は今の形と同じ）
-    if (this.vLen * 4 >= MAX_LINE_FLOATS) {
-      this.cut('lines');
-      this.lose('lines');
+    // 上限は仮の番号の数で見る（持たない円の線分も数える。切れる所は今の形と同じ）。
+    // M の K の予定なら、線分の数の代わりに量の予算で見る（段階 A-3。予算を超える線分は作る前に止める）
+    const over = this.kPlan ? this.overBudget() : this.vLen * 4 >= buildLimits.lineFloats;
+    if (over) {
+      const cause: MissingCause = this.kPlan ? 'budget' : 'lines';
+      this.cut(cause);
+      this.lose(cause);
       // 寸法線は、累進寸法の列が欠けた寸法とつながっているかを見分けるために位置だけ覚えておく
       if (this.entKind.get(this.cur) === KIND.dim) {
         this.lostDims.push(x1, y1, x2, y2, this.entGroup.get(this.cur));
@@ -1048,6 +1077,8 @@ export class Builder {
   ): void {
     const v = [cx, cy, ux, uy, vx, vy, start, sweep];
     if (!v.every(Number.isFinite)) return;
+    // M の K の予定で、予算に当たって線分が 1 本も出なかった式は残さない（描かず吸着もしない式で、曲線の表を予算の外へ増やさない）
+    if (this.kPlan && this.truncated && this.vLen === from) return;
     if (!(Math.abs(ux * vy - uy * vx) > 1e-9 * (ux * ux + uy * uy + vx * vx + vy * vy))) return;
     this.curves.push(this.cur, ...v);
     this.curveLines.push(from, this.vLen - from);
@@ -1066,8 +1097,11 @@ export class Builder {
     const cnt = this.vLen - from;
     const dist0 = from === this.curLineStart ? 0 : from === this.markAt ? this.markDist : NaN;
     const pBase = this.lineLayer.len - cnt;
+    // M の K の予定では、持たない形にすると目印の点が増える。それで予算を超えるなら、その曲線は線分のまま持つ（量はもう予算に入れてある）
+    const kAnchors = this.kPlan ? this.curveAnchors(k, cnt) : 0;
     const ok = cnt >= 1 && this.lost === this.curLost && from >= this.lazyEnd && this.physOpen
-      && pBase >= 0 && Number.isFinite(dist0) && this.verifyCurve(k, pBase, cnt, dist0);
+      && pBase >= 0 && Number.isFinite(dist0) && this.verifyCurve(k, pBase, cnt, dist0)
+      && (!this.kPlan || !this.budgetAfterLazy(cnt, kAnchors));
     // 欄はどの式にも積む（線分のまま持つ式は 0。持たない式は verifyCurve が求めた値）
     const v = this.vc;
     if (ok) {
@@ -1112,6 +1146,64 @@ export class Builder {
     this.physOpen = false;
     this.lazyEnd = this.vLen;
     this.lazyCurves++;
+    this.anchors += kAnchors;
+  }
+
+  /** 式 k を cnt 本の線分で描いたときの目印の点の数（K の表と同じ式） */
+  private curveAnchors(k: number, cnt: number): number {
+    const c = this.curves, o = k * CURVE_STRIDE;
+    return anchorsOf(Math.max(Math.hypot(c[o + 3], c[o + 4]), Math.hypot(c[o + 5], c[o + 6])), Math.abs(c[o + 8]), cnt);
+  }
+
+  /** 今の曲線（線分 cnt 本）を持たない形にすると、目印の点が a 個増えて予算を超えるか（区切りも 1 つ増えるとして見る） */
+  private budgetAfterLazy(cnt: number, a: number): boolean {
+    const n = this.vLen;
+    const lines = this.lineLayer.len - cnt;
+    const runs = (this.segRuns ? this.segRuns.len >> 1 : 0) + 1;
+    const curves = this.curves.length / CURVE_STRIDE;
+    const anchors = this.anchors + a;
+    const maxRows = buildLimits.kMaxRows > 0 ? buildLimits.kMaxRows : MIN_TEX_ROWS;
+    return cpuLineBytes(n, lines, runs, curves) > buildLimits.kCpuBytes
+      || kAllocBytes(n, lines, runs, curves, anchors) > buildLimits.kGpuBytes
+      || kMaxRows(n, lines, runs, curves, anchors) > maxRows;
+  }
+
+  /**
+   * 段階 A-3（M）：次の線分を足すと予算を超えるか（budget.ts の 4 つ）。足す線分 1 本で増えうる量（実の線分・区切り・曲線の式・
+   * 目印の点）を先に入れて調べるので、出来上がった表は必ず予算の中。遠い所では 4096 本ぶんの余裕を見て、
+   * 予算に近づくまで調べるのを省く
+   */
+  private overBudget(): boolean {
+    if (this.vLen < this.budgetNext) return false;
+    const STEP = 4096;
+    if (!this.budgetUsed(STEP)) {
+      this.budgetNext = this.vLen + STEP;
+      return false;
+    }
+    if (this.budgetUsed(1)) return true;
+    this.budgetNext = this.vLen + 1;
+    return false;
+  }
+
+  /** いまの量に、線分を m 本足したときに増えうる量を足して、予算を超えるか */
+  private budgetUsed(m: number): boolean {
+    const n = this.vLen + m;
+    const lines = this.lineLayer.len + m;
+    // 曲線を閉じるとき（addCurve・tryLazy）に区切り・式が 1 つずつ増えうるので、その分も入れる。
+    // 目印の点は tryLazy が持たない形にする前に自分で予算を見る（超えるならその曲線は線分のまま）
+    const runs = (this.segRuns ? this.segRuns.len >> 1 : 0) + m + 1;
+    const curves = this.curves.length / CURVE_STRIDE + m + 1;
+    const anchors = this.anchors;
+    const maxRows = buildLimits.kMaxRows > 0 ? buildLimits.kMaxRows : MIN_TEX_ROWS;
+    return n > buildLimits.kSegments
+      || cpuLineBytes(n, lines, runs, curves) > buildLimits.kCpuBytes
+      || kAllocBytes(n, lines, runs, curves, anchors) > buildLimits.kGpuBytes
+      || kMaxRows(n, lines, runs, curves, anchors) > maxRows;
+  }
+
+  /** 図形の数が安全上限（ふつうの図形と展開した部品の中の図形の合計、D-163）に達した。これより後の図形は出さない */
+  get entityFull(): boolean {
+    return this.entKind.len >= buildLimits.entitiesHard;
   }
 
   /**
@@ -1424,6 +1516,7 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
   if (x.origin) scene.origin = x.origin;
   const lazy = b.lazyColumns();
   if (lazy) Object.assign(scene, lazy);
+  if (b.kPlan) scene.kPlan = true;
   const missing = b.missingReport();
   if (missing) scene.missing = missing;
   scene.placements = b.placed;
