@@ -88,9 +88,11 @@ const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown>
 /** 拡大鏡の M-1〜M-3 の既定。**確認用ビルド（feature/100mb-tf2、D-177）だけ既定 ON**（通常ビルドは既定 OFF）。自動検査で VITE_MAGCULL=off のときだけ切る */
 const MAGCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGCULL !== 'off';
 /** I-114 案 A・F-3・S-1 の既定（D-182 で既定 OFF、確認用ビルドだけ ON）。VITE_FINECURVE=on・VITE_NOMSAA=on・VITE_QUICKSETTLE=on のときだけ入る */
-const FINECURVE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_FINECURVE === 'on';
+// 確認用ビルド（feature/100mb-tf2、D-182）：円の細かい描き直し（I-114 案 A）と止めた判定（S-1）は既定 ON。
+// MSAA なし（F-3）は既定 OFF のまま（確かめ用の画面のボタンで入り・切りを替えて実機で比べる）
+const FINECURVE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_FINECURVE !== 'off';
 const NOMSAA_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_NOMSAA === 'on';
-const QUICKSETTLE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_QUICKSETTLE === 'on';
+const QUICKSETTLE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_QUICKSETTLE !== 'off';
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
@@ -107,7 +109,8 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   // M-1 は確認用ビルドでも既定 OFF（PC の結果：16 倍では表が間に合っていて、広げると描く本数が増えるだけ。全体では表の上限を超える）。VITE_MAGWIDE=on で入る
   magWide: MAGCULL_BASE_ON && (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGWIDE === 'on',
   magFinish: MAGCULL_BASE_ON,
-  magShare: MAGCULL_BASE_ON,
+  // M-3 は D-182 で見送り：確認用ビルドでも既定 OFF に戻す（VITE_MAGSHARE=on で入る）。M-2 は採用候補のまま既定 ON
+  magShare: MAGCULL_BASE_ON && (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGSHARE === 'on',
   fineCurve: FINECURVE_BASE_ON,
   noMsaa: NOMSAA_BASE_ON,
   quickSettle: QUICKSETTLE_BASE_ON,
