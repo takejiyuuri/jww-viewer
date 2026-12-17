@@ -84,7 +84,8 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   mDraw: MDRAW_BASE_ON,
   kCull: KCULL_BASE_ON,
   motionImage: BMOTION_BASE_ON,
-  magWide: MAGCULL_BASE_ON,
+  // M-1 は確認用ビルドでも既定 OFF（PC の結果：16 倍では表が間に合っていて、広げると描く本数が増えるだけ。全体では表の上限を超える）。VITE_MAGWIDE=on で入る
+  magWide: MAGCULL_BASE_ON && (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGWIDE === 'on',
   magFinish: MAGCULL_BASE_ON,
   magShare: MAGCULL_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
