@@ -38,7 +38,8 @@ export interface SpeedInput {
   magnifier?: { size: number; magnify: number };
 }
 export interface SpeedFrames { avg: number; p95: number; max: number }
-export interface SpeedGesture { label: string; frames: SpeedFrames }
+/** D-179：33ms 超・100ms 超のこま数と、B-1 で表を使えず全部を描いたこま数（B-1 を使わない描き方では null） */
+export interface SpeedGesture { label: string; frames: SpeedFrames; n?: number; over33?: number; over100?: number; full?: number | null }
 export interface SpeedPart { label: string; issue: number; done: number }
 export interface SpeedMode { key: string; label: string; gestures: SpeedGesture[]; still: number; settle: number | null; note: string | null }
 export interface SpeedReport {
@@ -261,6 +262,7 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
       for (const [gl, views, withInset] of list) {
         if (only && !only.includes(gl)) continue;
         const t: number[] = [];
+        const full0 = R.cullInfo.main?.stats.fullFrames ?? 0;
         // 計測中は表示を動かさない（指で点を動かしている）ので、B-2 の「動かす間」にはしない
         R.motion = motion && !withInset;
         for (let k = 0; k < views.length; k++) {
@@ -271,7 +273,12 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
           t.push(performance.now() - t0);
           if (k % 4 === 3 && !(await tick(`${label}：${gl}（${k + 1}/${views.length}）`))) throw new Error('stopped');
         }
-        mode.gestures.push({ label: gl, frames: stats(t) });
+        const full1 = R.cullInfo.main?.stats.fullFrames ?? 0;
+        mode.gestures.push({
+          label: gl, frames: stats(t), n: t.length, over33: t.filter((x) => x > 33).length, over100: t.filter((x) => x > 100).length,
+          // B-1 を使えない図面（線分が少ないなど）では、どのこまも全部を描いている
+          full: sw.kCull ? (R.cullOff ? t.length : Math.max(0, full1 - full0)) : null,
+        });
         if (motion && !withInset) {
           // 止めた：正確な絵を描く（アプリでは指を離すとすぐ、離さずに止めたら 200ms 待って描く）
           R.motion = false;
@@ -368,7 +375,10 @@ export function speedReportText(r: SpeedReport): string {
   }
   for (const m of r.modes) {
     lines.push('', `□ ${m.label}（1 こま、GPU が描き終えるまで）${m.note ? `　※${m.note}` : ''}`);
-    for (const gs of m.gestures) lines.push(`  ${gs.label}：${f(gs.frames)}`);
+    for (const gs of m.gestures) {
+      const cnt = gs.n === undefined ? '' : `・33ms超 ${gs.over33}/${gs.n}・100ms超 ${gs.over100}/${gs.n}${gs.full === null || gs.full === undefined ? '' : `・全部描いた ${gs.full}`}`;
+      lines.push(`  ${gs.label}：${f(gs.frames)}${cnt}`);
+    }
     lines.push(`  止めた所の正確な絵（16倍）：${r1(m.still)}ms`);
     if (m.settle !== null) lines.push(`  止めてから正確な絵まで：指を離したらすぐ（離さずに止めたら 200ms 待つ）＋描く ${r1(m.settle)}ms（いちばん遅い動き）`);
   }
