@@ -1166,7 +1166,8 @@ export class Renderer {
     const now = performance.now();
     if (!this.swCache || now - this.swCache.at > 500) {
       const s5 = stage5();
-      this.swCache = { at: now, v: { kCull: s5.kCull, motionImage: s5.motionImage, magWide: s5.magWide, magFinish: s5.magFinish, magShare: s5.magShare, fineCurve: s5.fineCurve } };
+      // 円の細かい描き直し（D-182）は、描き方を比べる検査用の描画（check）では使わない（比べる 2 つの描き方で同じ条件にするため）
+      this.swCache = { at: now, v: { kCull: s5.kCull, motionImage: s5.motionImage, magWide: s5.magWide, magFinish: s5.magFinish, magShare: s5.magShare, fineCurve: !this.checkMode && s5.fineCurve } };
     }
     return this.swCache.v;
   }
