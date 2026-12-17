@@ -21,6 +21,10 @@ const LIGHT = process.env.MAG_LIGHT === '1';
 // MAG_RUNS_ONLY=1：方式ごとの数と時間だけ（2〜4 の安全の検査を省く。100MB 級は PC で全部を描く 1 こまが数秒かかるため）
 // MAG_FRAMES=n：1 つの動きのこま数
 const RUNS_ONLY = process.env.MAG_RUNS_ONLY === '1';
+// MAG_PROBE=1：拡大鏡の表を 1 回作る時間（印を付ける・数える・詰める）を、全体・4・16 倍で測るだけ
+const PROBE = process.env.MAG_PROBE === '1';
+// MAG_VIEWS=16：16 倍だけ（全体は 100MB 級では拡大鏡の表が上限を超えて作れないので、PC の時間を省く）
+const VIEWS = process.env.MAG_VIEWS ?? '';
 const FRAMES = process.env.MAG_FRAMES ? Math.max(8, Math.min(60, Number(process.env.MAG_FRAMES))) : 0;
 const W = LIGHT ? 540 : 720, H = LIGHT ? 810 : 1080, DPR = LIGHT ? 1.5 : 2;
 const ONLY = process.env.MAG_ONLY ? process.env.MAG_ONLY.split(',') : null;
@@ -66,7 +70,7 @@ const CONFIGS = [
 ].filter((c) => !ONLY || ONLY.includes(c.key));
 
 const inPage = async (arg) => {
-  const { key, name, W, H, DPR, fileBase, LIGHT, CONFIGS, RUNS_ONLY, FRAMES } = arg;
+  const { key, name, W, H, DPR, fileBase, LIGHT, CONFIGS, RUNS_ONLY, FRAMES, PROBE, VIEWS } = arg;
   const { loadDrawing } = await import('/src/formats/load.ts');
   const { lineTable, buildLimits } = await import('/src/render/builder.ts');
   const { Renderer, drawTune } = await import('/src/render/renderer.ts');
@@ -187,15 +191,66 @@ const inPage = async (arg) => {
       finish: { tries: rMag.magStats.finishTries, miss: rMag.magStats.finishMiss, skipUnknown: rMag.magStats.finishSkipUnknown, skipSlow: rMag.magStats.finishSkipSlow, ms: fm },
       insetPeakMB: ins ? +(ins.peakGpuBytes / 1e6).toFixed(2) : 0, insetCpuMB: ins ? +(ins.cpuBytes / 1e6).toFixed(2) : 0, insetCap: ins?.cap ?? 0,
       mainPeakMB: rMag.cullInfo.main ? +(rMag.cullInfo.main.peakGpuBytes / 1e6).toFixed(2) : 0,
-      insetCost: rMag.insetCostInfo,
+      insetCost: rMag.insetCostInfo, jobs: st ? timeStats(st.jobs) : null,
     });
     const x = out.runs[out.runs.length - 1];
-    console.log(`[mag] ${c.key} ${zl} 速さ${speed}：PC 平均 ${ts.avg}ms、自分 ${how.own}・画面用 ${how.share}・作り終え ${how.finish}・全部 ${how.full}、比べ ${compared}（違う ${bad}）、M-2 ${x.finish.tries}/${x.finish.miss} ${fm.max}ms`);
+    console.log(`[mag] ${c.key} ${zl} 速さ${speed}：PC 平均 ${ts.avg}・95% ${ts.p95}・最大 ${ts.max}ms（33超 ${x.over33}・100超 ${x.over100}）、自分 ${how.own}・画面用 ${how.share}・作り終え ${how.finish}・全部 ${how.full}、比べ ${compared}（違う ${bad}）、`
+      + `表 始め ${x.starts}・終え ${x.done}・やめ ${x.cancels}・替え ${x.fallbacks}・初めから小 ${x.wideSkips}、M-2 試 ${x.finish.tries}/間に合わず ${x.finish.miss} 最大 ${fm.max}ms・見送り 不明 ${x.finish.skipUnknown}・遅い見込み ${x.finish.skipSlow}、`
+      + `GPU 拡大鏡 ${x.insetPeakMB}MB・画面 ${x.mainPeakMB}MB・本体 ${x.insetCpuMB}MB、超過 ${x.maxOver}ms、全部の時間 ${x.insetCost ? Math.round(x.insetCost.ms) : '-'}ms、表 1 回の時間 平均 ${x.jobs ? x.jobs.avg : '-'}・最大 ${x.jobs ? x.jobs.max : '-'}ms（${x.jobs ? x.jobs.n : 0} 回）`);
   };
 
+  if (PROBE) {
+    // 拡大鏡の表を 1 回作る：ふだんの余白 25%・150%・200%。印・数え・詰めの時間（1ms ずつ進めて段階を見る）
+    out.probe = [];
+    for (const m of [1, 4, 16]) {
+      const mv = m === 1 ? v0 : { cx: p2[0], cy: p2[1], zoom: fit * m };
+      const iv = { cx: mv.cx, cy: mv.cy, zoom: mv.zoom * MAG };
+      applyCfg({ key: 'base' });
+      rMag.setCullIndex(index, scene);
+      const [x, y] = insetXY();
+      rMag.drawInset(iv, x, y, S, S, DPR); sync();
+      const c = rMag.cullInfo.inset;
+      if (!c) { out.probe.push({ m, none: rMag.cullOff ?? rMag.lastInset.how }); continue; }
+      const hw = S / 2 / iv.zoom;
+      for (const pad of [0.25, 1.5, 2.0]) {
+        c.reset(true);
+        const nw = 2 * hw, r = [iv.cx - hw - nw * pad, iv.cy - hw - nw * pad, iv.cx + hw + nw * pad, iv.cy + hw + nw * pad];
+        c.request(r, iv.zoom);
+        const ph = { mark: 0, count: 0, emit: 0 };
+        let steps = 0;
+        const t0 = performance.now();
+        while (c.pending && steps < 100000) {
+          const p = c['job'].phase, a = performance.now();
+          c.step(1); steps++;
+          ph[p] += performance.now() - a;
+        }
+        const cur = c.current;
+        out.probe.push({ m, pad, ms: +(performance.now() - t0).toFixed(1), mark: +ph.mark.toFixed(1), count: +ph.count.toFixed(1), emit: +ph.emit.toFixed(1), steps, segs: cur ? cur.count : 0, tooBig: c.stats.tooBig, cap: c['cap'] });
+        console.log(`[mag] probe ${m}倍 余白 ${pad * 100}%：${JSON.stringify(out.probe[out.probe.length - 1])}`);
+      }
+    }
+    // こまごとの様子（全体、ふだんの余白、指ふつう）
+    applyCfg({ key: 'base' });
+    rMag.setCullIndex(index, scene);
+    await settleMain(v0);
+    const vs = fingerPath(v0, 8 * DPR, 12);
+    for (let k = 0; k < vs.length; k++) {
+      const [x, y] = insetXY();
+      const t0 = performance.now();
+      rMag.draw(v0, DPR);
+      const t1 = performance.now();
+      rMag.drawInset(vs[k], x, y, S, S, DPR);
+      const t2 = performance.now();
+      sync();
+      const c = rMag.cullInfo.inset, j = c ? c['job'] : null;
+      console.log(`[mag] probe こま ${k}：${rMag.lastInset.how}、画面 ${(t1 - t0).toFixed(1)}ms・拡大鏡 ${(t2 - t1).toFixed(1)}ms・待ち ${(performance.now() - t2).toFixed(0)}ms、作りかけ ${j ? `${j.phase} ${j.ms.toFixed(1)}ms ${j.frames}回` : 'なし'}、始め ${c?.stats.starts}・終え ${c?.stats.done}・やめ ${c?.stats.cancels}・全部 ${c?.stats.fullFrames}`);
+      await sleep(6);
+    }
+    return out;
+  }
   const FR = FRAMES || (LIGHT ? 24 : 30);
   const speeds = [['ゆっくり', 2 * DPR], ['ふつう', 8 * DPR], ['速い', 24 * DPR]];
-  const views = [['全体', v0], ['16倍', v16]];
+  const views = VIEWS === '16' ? [['16倍', v16]] : [['全体', v0], ['16倍', v16]];
   // 1. 方式ごと × 全体・16 倍 × 指の速さ 3 通り
   for (const c of CONFIGS) {
     for (const [zl, mv] of views) {
@@ -319,7 +374,7 @@ for (const f of files) {
   const key = path.basename(f);
   served.set(key, f);
   const t = Date.now();
-  const r = await page.evaluate(inPage, { key, name: key, W, H, DPR, fileBase, LIGHT, CONFIGS, RUNS_ONLY, FRAMES });
+  const r = await page.evaluate(inPage, { key, name: key, W, H, DPR, fileBase, LIGHT, CONFIGS, RUNS_ONLY, FRAMES, PROBE, VIEWS });
   const label = `${r.segs.toLocaleString()} 本`;
   console.log(`--- 図面（${label}、描き方 ${r.method}、${Math.round((Date.now() - t) / 1000)} 秒）`);
   if (r.method !== 'k') { console.log('    K で描いていないので飛ばす'); continue; }
