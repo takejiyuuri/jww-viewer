@@ -210,13 +210,25 @@ const inPage = async (arg) => {
     // (b) 本数の決めなら「絵」でも、時間が速ければ正確に描く
     drawTune.motionMinSegs = 0; drawTune.motionSlowMs = 1e9; drawTune.motionFastMs = 1e9;
     rM.motion = false;
+    // 前の値と別に、初めて測った値で決める形にする（同じ状態のまま変えるには 2 回続く必要があるため。それは (c) で確かめる）
+    rM['exactCost'] = null;
     const c2 = await measure(at(53));
     rM.motion = true; rM.draw(at(71), DPR);
     const fastHow = rM.lastFrame.how;
     // (c) 行ったり来たりしない：24ms 以上で絵、16ms 以下でだけ戻す
     drawTune.motionSlowMs = 24; drawTune.motionFastMs = 16;
     const key = rM['costKey'](W, H, DPR);
-    const seq = [30, 20, 10, 20, 30, 17].map((ms) => { rM['noteExactCost'](key, ms); return rM.exactCostInfo.slow; });
+    // 1 回だけの揺れでは変えない（D-177）：反対側の値が 2 回続いたときだけ変える
+    rM['exactCost'] = null;
+    const seq = [30, 20, 10, 20, 30, 17, 10, 10].map((ms) => { rM['noteExactCost'](key, ms); return rM.exactCostInfo.slow; });
+    rM['exactCost'] = null;
+    const seqFast = [10, 30, 10, 30, 30, 20, 12].map((ms) => { rM['noteExactCost'](key, ms); return rM.exactCostInfo.slow; });
+    // ゆらぎ（12〜28ms の乱れ）：速い・遅いどちらから始めても、2 回続かなければ変わらない
+    let rs = 7; const rnd = () => { rs = (rs * 1103515245 + 12345) & 0x7fffffff; return rs / 0x7fffffff; };
+    const jitter = (startMs) => { rM['exactCost'] = null; rM['noteExactCost'](key, startMs); const first = rM.exactCostInfo.slow; let flips = 0, prev = first;
+      for (let i = 0; i < 200; i++) { const ms = 20 + (rnd() - 0.5) * 6; rM['noteExactCost'](key, i % 37 === 5 ? (first ? 12 : 30) : ms); const now = rM.exactCostInfo.slow; if (now !== prev) flips++; prev = now; }
+      return flips; };
+    const jitterFlips = [jitter(10), jitter(40)];
     // (d) 状態や画面の大きさが変わったら、前の時間は使わず本数で決める
     rM['noteExactCost'](key, 500);
     drawTune.motionMinSegs = out.segs + 1;
@@ -227,10 +239,40 @@ const inPage = async (arg) => {
     rM['noteExactCost'](k2, 500);
     const afterResize = rM['motionWanted'](out.segs, H, W, DPR);
     const afterDpr = rM['motionWanted'](out.segs, W, H, DPR + 1);
+    // (e) D-177：測れないとき（GPU の印を置けない・2 秒たっても描き終わりが分からない）は値を残さず、本数の決めのまま
+    for (let i = 0; i < 600 && rM['costProbe']; i++) await sleep(10);
+    const glx = rM.context;
+    const keepFence = glx.fenceSync, keepParam = glx.getSyncParameter;
+    rM['exactCost'] = null;
+    const fails0 = rM.costFails;
+    glx.fenceSync = () => null;
+    rM.motion = false; rM.draw(at(91), DPR);
+    glx.fenceSync = keepFence;
+    const noFence = { cost: rM['exactCost'], fails: rM.costFails - fails0, probe: rM['costProbe'] };
+    glx.getSyncParameter = function (sy, pn) { return pn === glx.SYNC_STATUS ? glx.UNSIGNALED : keepParam.call(glx, sy, pn); };
+    rM.draw(at(97), DPR);
+    for (let i = 0; i < 400 && rM['costProbe']; i++) await sleep(10);
+    glx.getSyncParameter = keepParam;
+    const timeout = { cost: rM['exactCost'], fails: rM.costFails - fails0, probe: rM['costProbe'] };
+    drawTune.motionMinSegs = out.segs + 1;
+    const unmeasuredBySegs = [rM['motionWanted'](out.segs, W, H, DPR), rM['motionWanted'](out.segs + 1, W, H, DPR)];
+    // (f) 別の図面に替えたら（同じ図面を積み直しても）前の時間は使わない
+    rM['noteExactCost'](rM['costKey'](W, H, DPR), 500);
+    const beforeScene = rM['motionWanted'](out.segs, W, H, DPR);
+    rM.clearScene(); rM.setScene(scene);
+    const afterScene = rM['motionWanted'](out.segs, W, H, DPR);
+    // (g) 小さい図面：測る前は本数（100 万本未満なら正確）、速く描けると測れたら正確のまま
+    drawTune.motionMinSegs = 1_000_000;
+    rM['exactCost'] = null;
+    const small = [rM['motionWanted'](50000, W, H, DPR)];
+    rM['noteExactCost'](rM['costKey'](W, H, DPR), 3);
+    small.push(rM['motionWanted'](50000, W, H, DPR));
+    for (const ms of [3, 4, 30, 3, 5]) rM['noteExactCost'](rM['costKey'](W, H, DPR), ms);
+    small.push(rM['motionWanted'](50000, W, H, DPR));
     Object.assign(drawTune, T);
     drawTune.motionByTime = false;
     rM.motion = false;
-    out.r.byTime = { c1, slowHow, c2, fastHow, seq, before, afterSerial, afterResize, afterDpr };
+    out.r.byTime = { c1, slowHow, c2, fastHow, seq, seqFast, jitterFlips, before, afterSerial, afterResize, afterDpr, noFence, timeout, unmeasuredBySegs, beforeScene, afterScene, small };
   }
   rFull.clearScene(); rM.clearScene();
   return out;
@@ -262,7 +304,14 @@ for (const f of files) {
     check(`${label} 時間で決める：正確な 1 こまの時間を、描き終わりを待たずに測れる`, !!t.c1 && !!t.c2 && t.c1.ms > 0 && t.c2.ms > 0, t);
     check(`${label} 時間で決める：本数が少なくても、正確に描くのが遅ければ動かす間は絵`, t.slowHow === 'motion', t);
     check(`${label} 時間で決める：本数が多くても、正確に描くのが速ければ動かす間も正確に描く`, t.fastHow === 'exact', t);
-    check(`${label} 時間で決める：24ms 以上で絵、16ms 以下でだけ正確に戻す（あいだは前の決めのまま）`, JSON.stringify(t.seq) === JSON.stringify([true, true, false, false, true, true]), t.seq);
+    check(`${label} 時間で決める：24ms 以上で絵、16ms 以下でだけ正確に戻す（あいだは前の決めのまま、反対側が 2 回続いたときだけ変える）`, JSON.stringify(t.seq) === JSON.stringify([true, true, true, true, true, true, true, false]), t.seq);
+    check(`${label} 時間で決める：速い側からも、遅い値が 2 回続いたときだけ絵に変える`, JSON.stringify(t.seqFast) === JSON.stringify([false, false, false, false, true, true, true]), t.seqFast);
+    check(`${label} 時間で決める：測った値の揺れ（17〜23ms・ときどき 1 回だけ反対側）では切り替わらない`, t.jitterFlips[0] === 0 && t.jitterFlips[1] === 0, t.jitterFlips);
+    check(`${label} 時間で決める：GPU の印を置けないときは値を残さない（本数の決めのまま）`, t.noFence.cost === null && t.noFence.fails === 1 && t.noFence.probe === null, t.noFence);
+    check(`${label} 時間で決める：2 秒たっても描き終わりが分からないときは値を残さない`, t.timeout.cost === null && t.timeout.fails === 2 && t.timeout.probe === null, t.timeout);
+    check(`${label} 時間で決める：測れていなければ本数で決める（100 万本などの線を境に）`, t.unmeasuredBySegs[0] === false && t.unmeasuredBySegs[1] === true, t.unmeasuredBySegs);
+    check(`${label} 時間で決める：図面を替えたら（積み直しても）前の時間は使わない`, t.beforeScene === true && t.afterScene === false, t);
+    check(`${label} 時間で決める：小さい図面は測る前も、速いと測れた後も（1 回だけ遅くても）動かす間は正確に描く`, t.small.every((x) => x === false), t.small);
     check(`${label} 時間で決める：レイヤ・色・背景などが変わったら前の時間は使わない`, t.before === true && t.afterSerial === false, t);
     check(`${label} 時間で決める：画面の大きさ・画素の比が変わったら前の時間は使わない`, t.afterResize === false && t.afterDpr === false, t);
   }

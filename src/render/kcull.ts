@@ -46,7 +46,12 @@ interface Slot {
   count: number;
   rect: Rect | null;
   zoom: number;
+  /** 表を頼んだときに見える範囲の外へ足した幅（左・下・右・上、図面座標）。拡大鏡の M-1 が作り直しの時期を決めるのに使う */
+  pads: Rect | null;
 }
+
+/** 表を頼む範囲。pads は見える範囲の外へ足した幅（左・下・右・上） */
+export interface CullAsk { rect: Rect; pads: Rect }
 
 /** 作り直しの時間などの記録（確かめ用の画面と検査に出す。図面の中身は持たない） */
 export interface KCullStats {
@@ -64,6 +69,12 @@ export interface KCullStats {
   steps: number[];
   /** 作り直しの 1 回分の合計時間（ms）。直近 500 回 */
   jobs: number[];
+  /** 1 回の作業で、頼まれた時間（budget）をどれだけ超えたか（ms）のいちばん大きい値（D-177：上限を守れる作りかの確かめ） */
+  maxOver: number;
+  /** 多すぎたので、頼まれた小さい方の範囲で作り直した回数（拡大鏡の M-1：広い範囲が上限を超えたとき） */
+  fallbacks: number;
+  /** 前に広い範囲が多すぎた倍率なので、広い方を試さず初めから小さい方で作った回数（印の付け直しの無駄を省く） */
+  wideSkips: number;
 }
 
 /** 1 回の作業で印を付ける升の項目の数（このたびに時間を見る） */
@@ -80,15 +91,20 @@ export class KCull {
   private active = -1;
   private disposed = false;
   private job: {
-    rect: Rect; zoom: number; phase: 'mark' | 'count' | 'emit';
+    rect: Rect; pads: Rect | null; zoom: number; phase: 'mark' | 'count' | 'emit'; fallback: CullAsk | null;
     cur: { L: number; gy: number; q: number } | null; w: number; total: number; at: number; used: number;
     slot: number; frames: number; ms: number;
   } | null = null;
   /** この倍率以下では、多すぎて作れなかった（倍率を上げるまで頼まない） */
   private failZoom = 0;
+  /** この倍率以下では、広い範囲（M-1）が多すぎた。小さい方の範囲から作る（倍率を上げたらまた広い方を試す） */
+  private wideFailZoom = 0;
   readonly stats: KCullStats = {
     starts: 0, done: 0, cancels: 0, tooBig: 0, usedFrames: 0, fullFrames: 0, lastJob: { frames: 0, ms: 0, count: 0 }, steps: [], jobs: [],
+    maxOver: 0, fallbacks: 0, wideSkips: 0,
   };
+  /** GPU に置いた量（表 2 つ）のいちばん大きかった値（バイト。作りかけと使っている表の両方、取り直しの途中も含む） */
+  peakGpuBytes = 0;
 
   /**
    * gl：描画面、n：描く線分（仮の番号）の数、index：吸着の索引、cap：表に入れる本数の上限（これを超える範囲は作らない）。
@@ -118,9 +134,9 @@ export class KCull {
   }
 
   /** いまの表（無ければ null） */
-  get current(): { vao: WebGLVertexArrayObject; count: number; rect: Rect; zoom: number } | null {
+  get current(): { vao: WebGLVertexArrayObject; count: number; rect: Rect; zoom: number; pads: Rect | null } | null {
     const s = this.active >= 0 ? this.slots[this.active] : null;
-    return s && s.rect ? { vao: s.vao, count: s.count, rect: s.rect, zoom: s.zoom } : null;
+    return s && s.rect ? { vao: s.vao, count: s.count, rect: s.rect, zoom: s.zoom, pads: s.pads } : null;
   }
 
   /** いまの表で need（線の太さの分を足した見える範囲）を描けるか */
@@ -139,14 +155,23 @@ export class KCull {
     return zoom <= this.failZoom * 1.2;
   }
 
-  /** 範囲 rect（図面座標）の表を作り始める（前の作りかけはやめる）。そのこまでは何もしない（step で進める） */
-  request(rect: Rect, zoom: number): void {
+  /**
+   * 範囲 rect（図面座標）の表を作り始める（前の作りかけはやめる）。そのこまでは何もしない（step で進める）。
+   * opt.pads：見える範囲の外へ足した幅（記録するだけ）。opt.fallback：rect が多すぎて作れないとき、代わりに作る小さい範囲
+   * （拡大鏡の M-1。無ければ今までどおり、その倍率では作らない）
+   */
+  request(rect: Rect, zoom: number, opt?: { pads?: Rect; fallback?: CullAsk }): void {
     if (this.disposed) return;
     if (this.job) this.cancel();
     this.bits.fill(0);
     // 使っていない方の置き場に作る
     const slot = this.active === 0 ? 1 : 0;
-    this.job = { rect, zoom, phase: 'mark', cur: null, w: 0, total: 0, at: 0, used: 0, slot, frames: 0, ms: 0 };
+    let fallback = opt?.fallback ?? null, pads = opt?.pads ?? null;
+    if (fallback && zoom <= this.wideFailZoom) {
+      rect = fallback.rect; pads = fallback.pads; fallback = null;
+      this.stats.wideSkips++;
+    }
+    this.job = { rect, pads, zoom, phase: 'mark', fallback, cur: null, w: 0, total: 0, at: 0, used: 0, slot, frames: 0, ms: 0 };
     this.stats.starts++;
   }
 
@@ -157,11 +182,18 @@ export class KCull {
     this.stats.cancels++;
   }
 
-  /** 表を捨てる（図面の表示はそのまま。次は作り直す） */
-  reset(): void {
+  /** 表を捨てる（図面の表示はそのまま。次は作り直す）。clear なら「多すぎた倍率」と時間の記録も忘れる（確かめ用の比べ、D-177） */
+  reset(clear = false): void {
     this.cancel();
+    if (clear) {
+      this.failZoom = 0;
+      this.wideFailZoom = 0;
+      this.stats.jobs.length = 0;
+      this.stats.maxOver = 0;
+      this.peakGpuBytes = this.gpuBytes;
+    }
     this.active = -1;
-    for (const s of this.slots) { s.rect = null; s.count = 0; }
+    for (const s of this.slots) { s.rect = null; s.count = 0; s.pads = null; }
   }
 
   /**
@@ -193,12 +225,22 @@ export class KCull {
         }
         j.total = total; j.w = w;
         if (w >= nw) {
+          if (total > this.cap && j.fallback) {
+            // 広い範囲では多すぎる（拡大鏡の M-1）。頼まれた小さい方の範囲で、印を付け直す
+            this.stats.fallbacks++;
+            this.wideFailZoom = Math.max(this.wideFailZoom, j.zoom);
+            bits.fill(0);
+            j.rect = j.fallback.rect; j.pads = j.fallback.pads; j.fallback = null;
+            j.phase = 'mark'; j.cur = null; j.w = 0; j.total = 0;
+            this.record(j, t0, budget);
+            return false;
+          }
           if (total > this.cap) {
             // 多すぎる（全部を描くのと大きく変わらない・GPU の量の上限）。この倍率では作らない
             this.failZoom = Math.max(this.failZoom, j.zoom);
             this.stats.tooBig++;
             this.job = null;
-            this.record(j, t0);
+            this.record(j, t0, budget);
             return false;
           }
           this.ensure(j.slot, total);
@@ -233,7 +275,7 @@ export class KCull {
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
         j.w = w; j.used = used;
         if (w >= nw) {
-          s.count = j.at; s.rect = j.rect; s.zoom = j.zoom;
+          s.count = j.at; s.rect = j.rect; s.zoom = j.zoom; s.pads = j.pads;
           this.active = j.slot;
           this.job = null;
           this.stats.done++;
@@ -246,7 +288,7 @@ export class KCull {
       this.reset();
       throw e;
     }
-    this.record(j, t0);
+    this.record(j, t0, budget);
     if (finished) {
       this.stats.lastJob = { frames: j.frames, ms: j.ms, count: this.slots[j.slot].count };
       push(this.stats.jobs, j.ms, 500);
@@ -254,10 +296,11 @@ export class KCull {
     return finished;
   }
 
-  private record(j: { frames: number; ms: number }, t0: number): void {
+  private record(j: { frames: number; ms: number }, t0: number, budget: number): void {
     const ms = performance.now() - t0;
     j.frames++; j.ms += ms;
     push(this.stats.steps, ms, 2000);
+    if (ms - budget > this.stats.maxOver) this.stats.maxOver = ms - budget;
   }
 
   /** 置き場 k を total 本が入る大きさにする（足りなければ 1.25 倍で取り直す。上限 cap） */
@@ -277,11 +320,13 @@ export class KCull {
       gl.vertexAttribDivisor(1, 1);
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      this.slots.push({ buf, vao, cap: 1, count: 0, rect: null, zoom: 0 });
+      this.slots.push({ buf, vao, cap: 1, count: 0, rect: null, zoom: 0, pads: null });
     }
     const s = this.slots[k];
     if (total <= s.cap) return;
     const want = Math.min(this.cap, Math.max(total, Math.ceil(s.cap * 1.25), 65536));
+    // 取り直しの間は古い置き場と新しい置き場が両方あるかもしれないので、両方の分を最大の量に数える
+    this.peakGpuBytes = Math.max(this.peakGpuBytes, this.gpuBytes + want * 4);
     gl.bindBuffer(gl.ARRAY_BUFFER, s.buf);
     gl.bufferData(gl.ARRAY_BUFFER, want * 4, gl.DYNAMIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);

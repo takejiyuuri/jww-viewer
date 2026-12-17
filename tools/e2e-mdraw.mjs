@@ -315,6 +315,25 @@ async function speedCheck(T) {
     !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 10 && sp.r.parts.length === 3 && sp.r.modes.length >= 2 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
   console.log('--  ' + sp.text.split('\n').slice(1, 9).join(' ／ '));
   check(`9 ${T}：測ったあとも画面に何か描かれている`, !(await blank()));
+  // D-177：B-0 の追加の行（拡大鏡の内訳・線の種類・太さ・画素数・MSAA）と、測った順番・最初と最後の同じ 1 こま
+  const rows = sp.r.parts.flatMap((p) => p.rows.map((x) => x.label));
+  const want = ['拡大鏡だけ・全部の線（表なし）', '拡大鏡だけ・1 画素だけ塗る（頂点の計算の重さ）', '円・円弧だけ（線だけ）', '直線（実線）だけ', '破線・点線（直線）だけ', '線の太さを 1 画素に（線だけ）', '画素を 1/4 に（同じ見え方を縦横半分で、線だけ）', '縦横半分の別の描画先・MSAA なし（線だけ）', '縦横半分の別の描画先・MSAA あり（線だけ）'];
+  check(`9 ${T}：B-0 の追加の行がそろう（拡大鏡の内訳・線の種類・太さ・画素数・MSAA）`, want.every((w) => rows.filter((x) => x === w).length === 3), want.filter((w) => rows.filter((x) => x === w).length !== 3));
+  check(`9 ${T}：測った順番と、最初と最後の同じ 1 こまが出る`, sp.r.order.some((x) => x.startsWith('同じ 1 こま')) && sp.r.order.length >= 4, sp.r.order);
+  // D-177：計測中の拡大鏡の方式の比べ（8 つの方式 × 全体・16 倍 × 指の速さ 3 通り）。表示と切り替えは元に戻る
+  const mg = await page.evaluate(async () => {
+    const app = window.__jww;
+    const { runMagCheck, magReportText } = await import('/src/mcheck.ts');
+    const { K2Control } = await import('/src/kcheck2.ts');
+    const { drawTune } = await import('/src/render/renderer.ts');
+    const sc = app.scene, before = { ...app.view }, sw0 = app.renderer.swOverride, pad0 = drawTune.magPad;
+    const r = await runMagCheck({ scene: sc, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH, frames: 12, current: () => app.scene === sc }, new K2Control());
+    app.requestDraw(true);
+    return { r, text: magReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, swBack: app.renderer.swOverride === sw0 && drawTune.magPad === pad0 };
+  });
+  check(`9 ${T}：計測中の拡大鏡の方式を比べる（8 方式 × 6 つの動き、エラーなし、表示と切り替えは元のまま）`,
+    !mg.r.error && !mg.r.stopped && mg.r.modes.length === 8 && mg.r.modes.every((m) => m.gestures.length === 6 && m.gestures.every((x) => x.frames.max > 0)) && mg.same && mg.swBack, { error: mg.r.error, stopped: mg.r.stopped, n: mg.r.modes.length });
+  console.log('--  ' + mg.text.split('\n').slice(0, 6).join(' ／ '));
 }
 
 // 7. 小さい図面
