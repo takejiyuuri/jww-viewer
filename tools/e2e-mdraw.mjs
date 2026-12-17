@@ -342,6 +342,13 @@ async function speedCheck(T) {
   const want = ['拡大鏡だけ・全部の線（表なし）', '拡大鏡だけ・1 画素だけ塗る（頂点の計算の重さ）', '円・円弧だけ（線だけ）', '直線（実線）だけ', '破線・点線（直線）だけ', '線の太さを 1 画素に（線だけ）', '画素を 1/4 に（同じ見え方を縦横半分で、線だけ）', '縦横半分の別の描画先・MSAA なし（線だけ）', '縦横半分の別の描画先・MSAA あり（線だけ）'];
   check(`9 ${T}：B-0 の追加の行がそろう（拡大鏡の内訳・線の種類・太さ・画素数・MSAA）`, want.every((w) => rows.filter((x) => x === w).length === 3), want.filter((w) => rows.filter((x) => x === w).length !== 3));
   check(`9 ${T}：測った順番と、最初と最後の同じ 1 こまが出る`, sp.r.order.some((x) => x.startsWith('同じ 1 こま')) && sp.r.order.length >= 4, sp.r.order);
+  // D-182：アプリの今の方式（M-1〜M-3・円の細かい描き直しも）で最初と最後に測る・方式の名前・表ができる前と後・MSAA
+  const acts = sp.r.modes.filter((m) => m.key.startsWith('actual'));
+  check(`9 ${T}：D-182 アプリの今の方式で最初と最後に測り、方式の名前・拡大鏡の表ができる前と後・MSAA が出る`,
+    sp.r.modes[0].key === 'actual-1' && sp.r.modes.at(-1).key === 'actual-2' && acts.length === 2 && sp.r.modes.every((m) => m.methods.length > 0)
+    && sp.r.modes.every((m) => m.gestures.filter((g) => g.how).every((g) => g.pre.n + g.post.n + g.how.off === g.n && g.how.own + g.how.share + g.how.finish + g.how.full + g.how.off === g.n))
+    && /方式：/.test(sp.text) && /拡大鏡の表ができる前|拡大鏡は表を使わない/.test(sp.text) && /MSAA/.test(sp.text), sp.r.modes.map((m) => [m.key, m.methods]));
+  console.log('--  ' + sp.text.split('\n').filter((l) => /方式：|拡大鏡の表ができる前|拡大鏡は表を使わない/.test(l)).slice(0, 6).join(' ／ '));
   // D-177：計測中の拡大鏡の方式の比べ（8 つの方式 × 全体・16 倍 × 指の速さ 3 通り）。表示と切り替えは元に戻る
   const mg = await page.evaluate(async () => {
     const app = window.__jww;
