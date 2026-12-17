@@ -26,6 +26,7 @@ export interface CurveErr {
 }
 
 const cache = new WeakMap<Scene, CurveErr>();
+const NO_CURVES = new Float64Array(0);
 
 /** Float32 の丸め（相対 2^-24）を、座標の大きさに対して余裕をもって見込む */
 const F32_REL = 1.2e-7;
@@ -33,7 +34,8 @@ const F32_REL = 1.2e-7;
 export function curveErrors(scene: Scene): CurveErr {
   const hit = cache.get(scene);
   if (hit) return hit;
-  const cv = scene.curves;
+  // 曲線を持たない場面（描画の検査が直接渡す線だけの場面など）は曲線 0 件として扱う
+  const cv = scene.curves ?? NO_CURVES;
   const n = Math.floor(cv.length / CURVE_STRIDE);
   const err = new Float32Array(n);
   const from = new Int32Array(n);
