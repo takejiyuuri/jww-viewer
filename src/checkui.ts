@@ -190,6 +190,8 @@ export function addCheckTools(app: App): void {
     '<button type="button" class="chip small" id="btn-check-mag">計測中の拡大鏡の方式を比べる</button>',
     '<button type="button" class="chip small" id="btn-check-mag-copy" hidden>拡大鏡の比べの結果をコピー</button>',
     '<button type="button" class="chip small" id="btn-check-msaa"></button>',
+    '<button type="button" class="chip small" id="btn-check-fine"></button>',
+    '<button type="button" class="chip small" id="btn-check-settle"></button>',
     '<button type="button" class="chip small" id="btn-check-oplog">ふだんの操作の記録をコピー（拡大鏡・縦横・指を止めた時）</button>',
     '</div>',
     '<p class="sub check-result" id="check-result"></p>',
@@ -212,6 +214,28 @@ export function addCheckTools(app: App): void {
     setStage5Dev('noMsaa', !stage5().noMsaa);
     stage('msaa', stage5().noMsaa ? 0 : 1);
     location.reload();
+  });
+  // D-182：円の細かい描き直し（I-114 案 A）と止めた判定（S-1）の入り・切りを、その端末だけで替えて比べる（読み込み直しは要らない）
+  const fineBtn = box.querySelector<HTMLButtonElement>('#btn-check-fine')!;
+  const settleBtn = box.querySelector<HTMLButtonElement>('#btn-check-settle')!;
+  const toggleText = (): void => {
+    const s5 = stage5();
+    fineBtn.textContent = s5.fineCurve ? '円の細かい描き直しを切る（いまは入）' : '円の細かい描き直しを入れる（いまは切）';
+    settleBtn.textContent = s5.quickSettle ? '止めた判定 S-1 を切る（いまは入）' : '止めた判定 S-1 を入れる（いまは切）';
+  };
+  toggleText();
+  fineBtn.addEventListener('click', () => {
+    setStage5Dev('fineCurve', !stage5().fineCurve);
+    stage('fineCurve', stage5().fineCurve ? 1 : 0);
+    toggleText();
+    box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+    window.setTimeout(() => app.requestDraw(true), 600);
+  });
+  settleBtn.addEventListener('click', () => {
+    setStage5Dev('quickSettle', !stage5().quickSettle);
+    stage('quickSettle', stage5().quickSettle ? 1 : 0);
+    toggleText();
+    box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
   });
   // D-182：ふだんの計測の拡大鏡・画面の縦横・指を離さず止めた時の記録（押したその場でコピー）
   box.querySelector('#btn-check-oplog')!.addEventListener('click', () => {
