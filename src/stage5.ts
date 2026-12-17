@@ -124,6 +124,22 @@ export function stage5DevRaw(): string | null {
   }
 }
 
+/**
+ * 確かめ用（D-182、F-3）：開発用の記録の 1 つの切り替えだけを書き換える（ほかの切り替えはそのまま）。
+ * 確かめ用の画面のボタンから、MSAA の入り・切りを実機で比べるときに使う
+ */
+export function setStage5Dev(key: 'noMsaa', value: boolean): void {
+  let v: Record<string, unknown> = {};
+  try {
+    const cur = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as unknown;
+    if (cur && typeof cur === 'object') v = cur as Record<string, unknown>;
+  } catch {
+    // 読めなければ空から
+  }
+  v[key] = value;
+  localStorage.setItem(DEV_KEY, JSON.stringify(v));
+}
+
 /** いまの切り替え（開発用の記録が無ければ既定のまま） */
 export function stage5(): Stage5 {
   const s: Stage5 = { ...STAGE5_DEFAULT };

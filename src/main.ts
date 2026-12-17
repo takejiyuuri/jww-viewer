@@ -58,6 +58,14 @@ const MAGNIFY = 3.5;
  * ゆっくり動かしている途中で 1 こまごとに正確な描き直しへ戻らないようにする（止めてから 0.5 秒以内に正確な絵、の目標の中）
  */
 const MOTION_SETTLE_MS = 200;
+/**
+ * S-1（D-182、切り替え quickSettle・既定 OFF、暫定値）：
+ * - S-1a：止めたと見なすまでの時間を MOTION_SETTLE_MS から短くする
+ * - S-1b：指を離さず止めたときの小さな揺れ（最後に動いたと見なした所から、合わせてこれ以内の CSS ピクセル）は、
+ *   止めたかの判定では動いていないものとして扱う。図面は今までどおり指に合わせて動かす（座標は変えない）
+ */
+const MOTION_SETTLE_QUICK_MS = 120;
+const MOTION_JITTER_PX = 1.5;
 
 const PAPER_NAMES = ['A0', 'A1', 'A2', 'A3', 'A4', '', '', '', '2A', '3A', '4A', '5A', '10m', '50m', '100m'];
 
@@ -791,6 +799,37 @@ export class App {
   private textTimer = 0;
   /** 段階 B-2：動かすのが止まったら正確な図面を描き直すための時計 */
   private motionTimer = 0;
+  /** S-1b：最後に「動いた」と見なした所（1 本指は指の位置、2 本指は中点と指の間の長さ。CSS ピクセル） */
+  private motionAnchor: { x: number; y: number; d: number } | null = null;
+  /** S-1：触れたときに読んだ切り替え（指を動かすたびに開発用の記録を読まない） */
+  private quickSettle = false;
+  /**
+   * 確かめ用（D-182）：止めたかの判定の記録。動いたと見なした回数・小さな揺れとして判定を進めたままにした回数・
+   * 止まって描き直した回数（時間で）・揺れの大きさの最大（CSS ピクセル）
+   */
+  motionStats = { moves: 0, jitters: 0, settles: 0, maxJitterPx: 0 };
+  /**
+   * 確かめ用（D-182）：ふだんの操作の記録（数と時間だけ。図面を開くたびに空にする）。
+   * - mag：計測で拡大鏡が出ているこまの間隔（前のこまから。画面に出る速さの目安）と、拡大鏡の描き方（自分の表・画面用の表〈M-3〉・
+   *   そのこまで作り終えた表〈M-2〉・全部の線）。表ができる前（全部の線）と後に分ける
+   * - rotate：画面の大きさ（縦横）が変わった回数と、そのあと正確に描き直した回数・時間（描く命令＋次のこまが来るまで）
+   * - settle：指を離さず止めたとき、最後に動いてから正確に描き始めるまでの待ち（S-1）と、その正確な 1 こま（描く命令＋次のこままで）
+   */
+  opLog = App.newOpLog();
+  static newOpLog() {
+    return {
+      mag: { frames: [] as number[], pre: [] as number[], post: [] as number[], how: { own: 0, share: 0, finish: 0, full: 0, off: 0 }, holds: 0 },
+      rotate: { changes: 0, redraws: 0, ms: [] as number[] },
+      settle: { waits: [] as number[], draws: [] as number[] },
+    };
+  }
+  /** 拡大鏡のこまの間隔を測るための前のこまの時刻（拡大鏡が出ていなければ 0） */
+  private magFrameAt = 0;
+  /** 大きさが変わって、まだ正確に描き直していない（変わった時刻） */
+  private rotatePending = 0;
+  /** 最後に「動いた」と見なした時刻と、止まって正確に描くのを待っているか（S-1 の記録） */
+  private lastRealMoveAt = 0;
+  private settlePending = false;
   private hintTimer = 0;
   private hintHideTimer = 0;
 
@@ -1254,6 +1293,9 @@ export class App {
       // 確かめ用：選んでから最初に描き終えるまで（読み直しのときは最初に選んでからの合計）
       if (this.openStartAt) this.lastOpenMs = Date.now() - this.openStartAt;
     });
+    // 確かめ用：ふだんの操作の記録は図面ごと
+    this.opLog = App.newOpLog();
+    this.motionStats = { moves: 0, jitters: 0, settles: 0, maxJitterPx: 0 };
     requestAnimationFrame(() => window.setTimeout(() => {
       stage('shown');
       this.shownAt = Date.now();
@@ -2490,6 +2532,10 @@ export class App {
     // 同じ大きさなら何もしない（見張りから何度呼ばれても描き直しを繰り返さない）
     if (!railMoved && w === this.cssW && h === this.cssH && this.dpr === this.lastDpr) return;
     this.lastDpr = this.dpr;
+    if (this.scene && this.cssW > 0 && (w !== this.cssW || h !== this.cssH)) {
+      this.opLog.rotate.changes++;
+      this.rotatePending = performance.now();
+    }
     this.cssW = w;
     this.cssH = h;
     this.renderer.resize(this.cssW, this.cssH, this.dpr);
@@ -2529,7 +2575,9 @@ export class App {
 
   private draw(): void {
     if (!this.scene) return;
+    const t0 = performance.now();
     this.renderer.draw(this.view, this.dpr);
+    this.logFrame(t0);
     if (this.logFirstDraw) {
       this.logFirstDraw = false;
       stage('draw1');
@@ -2554,11 +2602,48 @@ export class App {
         Math.round(m.x * k), Math.round(glY), Math.round(size), Math.round(size),
         this.dpr,
       );
-    }
+      this.logMagFrame();
+    } else this.magFrameAt = 0;
 
     this.textLayer.syncTransform(this.view);
     this.clipTextForMagnifier();
     this.drawOverlay(magView);
+  }
+
+  /** 確かめ用（D-182）：ふだんの操作の記録を足す（draw の中で、図面を描いた直後） */
+  private logFrame(t0: number): void {
+    const log = this.opLog;
+    const cap = (a: number[], v: number): void => { if (a.length < 4000) a.push(Math.round(v * 10) / 10); };
+    const exact = this.renderer.lastFrame.how === 'exact';
+    const nextFrame = (into: number[], from: number): void => {
+      requestAnimationFrame(() => cap(into, performance.now() - from));
+    };
+    if (this.rotatePending && exact) {
+      log.rotate.redraws++;
+      nextFrame(log.rotate.ms, this.rotatePending);
+      this.rotatePending = 0;
+    }
+    if (this.settlePending && exact) {
+      this.settlePending = false;
+      cap(log.settle.waits, t0 - this.lastRealMoveAt);
+      nextFrame(log.settle.draws, t0);
+    }
+  }
+
+  /** 確かめ用（D-182）：拡大鏡を描いたこまを記録する（draw の中で、拡大鏡を描いた直後） */
+  private logMagFrame(): void {
+    const log = this.opLog.mag;
+    const now = performance.now();
+    const how = this.renderer.lastInset.how;
+    log.how[how]++;
+    if (this.magFrameAt) {
+      const dt = Math.round((now - this.magFrameAt) * 10) / 10;
+      if (log.frames.length < 4000) {
+        log.frames.push(dt);
+        (how === 'full' ? log.pre : log.post).push(dt);
+      }
+    } else log.holds++;
+    this.magFrameAt = now;
   }
 
   /**
@@ -2717,7 +2802,10 @@ export class App {
 
     this.maxPointers = Math.max(this.maxPointers, this.pointers.size);
 
+    // S-1b：指の数が変わったら、揺れを測る基準を取り直す
+    this.motionAnchor = null;
     if (this.pointers.size === 1) {
+      this.quickSettle = stage5().quickSettle;
       this.downAt = performance.now();
       this.moved = 0;
       clearTimeout(this.holdTimer);
@@ -2787,7 +2875,7 @@ export class App {
       // パン
       this.view.cx -= (dx * this.dpr) / this.view.zoom;
       this.view.cy += (dy * this.dpr) / this.view.zoom;
-      this.markMotion();
+      this.markMotion({ x: e.clientX, y: e.clientY, d: 0 });
       this.requestDraw(true);
       return;
     }
@@ -2807,13 +2895,14 @@ export class App {
         this.view.cy = world.y - (h / 2 - now.midY * this.dpr) / this.view.zoom;
       }
       this.pinch = now;
-      this.markMotion();
+      this.markMotion({ x: now.midX, y: now.midY, d: now.dist });
       this.requestDraw(true);
     }
   }
 
   private onUp(e: PointerEvent): void {
     this.pointers.delete(e.pointerId);
+    this.motionAnchor = null;
     // 段階 B-2：指を全部離したら、すぐ正確な図面を描く。
     // タップや長押しで何かを選ぶ・置くかもしれないとき（D-173）は、次のこまを待たずにこの場で描いてから行う
     if (this.pointers.size === 0) {
@@ -2987,10 +3076,29 @@ export class App {
    * 段階 B-2（D-170）：指（やホイール）で表示を動かしている。止まって MOTION_SETTLE_MS たつか、指を全部離したら、正確な図面を描き直す。
    * 切り替えが切ってあれば描画の側が絵を使わないので、何も変わらない
    */
-  private markMotion(): void {
+  private markMotion(at?: { x: number; y: number; d: number }): void {
+    if (this.quickSettle && at) {
+      const a = this.motionAnchor;
+      if (a) {
+        const j = Math.max(Math.hypot(at.x - a.x, at.y - a.y), Math.abs(at.d - a.d));
+        if (j <= MOTION_JITTER_PX) {
+          // S-1b：小さな揺れ。止めたかの判定（時間）は掛け直さずに進める。図面は指に合わせて動かしてあるので、
+          // 止まって正確に描いたあとの揺れは、その正確な絵をずらして見せる（指を離したら正確に描き直す）
+          this.motionStats.jitters++;
+          if (j > this.motionStats.maxJitterPx) this.motionStats.maxJitterPx = j;
+          // 止まったと見なして正確な絵を頼んだが、まだ描いていない間は、揺れで絵に戻さない（正確な絵を先に描く）
+          if (!this.settlePending) this.renderer.motion = true;
+          return;
+        }
+      }
+      this.motionAnchor = { ...at };
+    }
+    this.motionStats.moves++;
+    this.lastRealMoveAt = performance.now();
+    this.settlePending = false;
     this.renderer.motion = true;
     clearTimeout(this.motionTimer);
-    this.motionTimer = window.setTimeout(() => this.settleMotion(), MOTION_SETTLE_MS);
+    this.motionTimer = window.setTimeout(() => this.settleMotion(), this.quickSettle ? MOTION_SETTLE_QUICK_MS : MOTION_SETTLE_MS);
   }
 
   /** 段階 B-2（D-173）：近似の絵が出ていれば、次のこまを待たずにその場で正確な図面を描く */
@@ -3007,9 +3115,14 @@ export class App {
   }
 
   private settleMotion(): void {
+    const byTimer = this.motionTimer !== 0;
     clearTimeout(this.motionTimer);
     this.motionTimer = 0;
     if (!this.renderer.motion) return;
+    if (byTimer && this.pointers.size > 0) {
+      this.motionStats.settles++;
+      this.settlePending = true;
+    }
     this.renderer.motion = false;
     this.requestDraw();
   }

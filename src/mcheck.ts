@@ -11,8 +11,9 @@
  * - 少しずつ区切って進め、そのたびに「中止」「アプリが裏へ」「別の図面を開いた」「GPU を取り上げられた」を調べる。終わったら元の表示に戻す
  * - 図面の名前や中身（座標・文字）は結果に入れない。数と時間だけ
  */
-import type { View } from './render/renderer.ts';
+import type { DrawSw, View } from './render/renderer.ts';
 import type { Renderer } from './render/renderer.ts';
+import { stage5 } from './stage5.ts';
 import { drawTune } from './render/renderer.ts';
 import type { Scene } from './render/builder.ts';
 import { segsOf } from './render/segs.ts';
@@ -39,11 +40,22 @@ export interface SpeedInput {
 }
 export interface SpeedFrames { avg: number; p95: number; max: number }
 /** D-179：33ms 超・100ms 超のこま数と、B-1 で表を使えず全部を描いたこま数（B-1 を使わない描き方では null） */
-export interface SpeedGesture { label: string; frames: SpeedFrames; n?: number; over33?: number; over100?: number; full?: number | null }
+export interface SpeedGesture {
+  label: string; frames: SpeedFrames; n?: number; over33?: number; over100?: number; full?: number | null;
+  /**
+   * D-182：表ができる前と後に分けた 1 こまの時間。計測中は拡大鏡の表（全部の線で描いたこま＝前）、
+   * 動きは B-1 の画面用の表（全部を描いたこま＝前）。B-2 の絵を見せたこまは後に入れない（img に数える）
+   */
+  pre?: SpeedFrames & { n: number }; post?: SpeedFrames & { n: number }; img?: number;
+  /** 計測中：拡大鏡を自分の表・画面用の表（M-3）・そのこまで作り終えた表（M-2）・全部の線で描いたこま */
+  how?: { own: number; share: number; finish: number; full: number; off: number };
+}
 export interface SpeedPart { label: string; issue: number; done: number }
-export interface SpeedMode { key: string; label: string; gestures: SpeedGesture[]; still: number; settle: number | null; note: string | null }
+export interface SpeedMode { key: string; label: string; gestures: SpeedGesture[]; still: number; settle: number | null; note: string | null; methods: string }
 export interface SpeedReport {
   method: string;
+  /** D-182：描画面の MSAA */
+  msaa: string;
   fallback: string | null;
   segs: number;
   kAllocMB: number | null;
@@ -63,6 +75,31 @@ export interface SpeedReport {
 }
 
 const r1 = (x: number): number => Math.round(x * 10) / 10;
+
+/** D-182：方式の名前（入っているものを並べる） */
+export function methodNames(line: string, sw: DrawSw): string {
+  const on: string[] = [line === 'k' ? 'K' : line === 'lines' ? '今の描き方' : '線なし'];
+  if (sw.kCull) on.push('B-1');
+  if (sw.motionImage) on.push('B-2');
+  if (sw.magWide) on.push('M-1');
+  if (sw.magFinish) on.push('M-2');
+  if (sw.magShare) on.push('M-3');
+  if (sw.fineCurve) on.push('円の細かい描き直し');
+  const off = [!sw.magWide && !sw.magFinish && !sw.magShare ? '拡大鏡の M なし' : ''].filter(Boolean);
+  return on.join('・') + (off.length ? `（${off.join('・')}）` : '');
+}
+
+/** D-182：アプリでいま入っている描き方の切り替え（開発用の記録と既定） */
+export function actualSw(): DrawSw {
+  const s = stage5();
+  return { kCull: s.kCull, motionImage: s.motionImage, magWide: s.magWide, magFinish: s.magFinish, magShare: s.magShare, fineCurve: s.fineCurve };
+}
+
+/** D-182：描画面の MSAA（頼んだか・端末が実際に使っているか） */
+export function msaaText(R: Renderer): string {
+  const real = R.context.getContextAttributes()?.antialias;
+  return `MSAA ${R.msaa ? '入りで作った' : '切りで作った（F-3）'}${real === undefined ? '' : `・端末の実際 ${real ? '入' : '切'}`}`;
+}
 const stats = (t: number[]): SpeedFrames => {
   const s = timeStats(t);
   return { avg: s.avg, p95: s.p95, max: s.max };
@@ -73,7 +110,7 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
   const lm = R.lineMethod;
   const rep: SpeedReport = {
     method: lm.method === 'k' ? 'K（円を GPU で描く）' : lm.method === 'lines' ? '今の描き方' : '線を描いていない',
-    fallback: lm.fallback ?? null, segs: segsOf(scene).count, kAllocMB: lm.stats?.allocBytes ? r1(lm.stats.allocBytes / 1e6) : null,
+    msaa: msaaText(R), fallback: lm.fallback ?? null, segs: segsOf(scene).count, kAllocMB: lm.stats?.allocBytes ? r1(lm.stats.allocBytes / 1e6) : null,
     gestures: [], still: { avg: 0, p95: 0, max: 0 }, parts: [], modes: [], cull: [], order: [], stopped: null, error: null,
   };
   const start = { ...input.view };
@@ -252,32 +289,48 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
     }
 
     // ---- 動き：今の描き方・B-1・B-1＋B-2 ----
-    const runGestures = async (key: string, label: string, sw: { kCull: boolean; motionImage: boolean }, motion: boolean, only?: string[]): Promise<SpeedMode> => {
+    const runGestures = async (key: string, label: string, sw: DrawSw, motion: boolean, only?: string[]): Promise<SpeedMode> => {
       R.swOverride = sw;
       R.motion = false;
       R.draw(v0, dpr); sync();
-      const mode: SpeedMode = { key, label, gestures: [], still: 0, settle: null, note: null };
+      const mode: SpeedMode = { key, label, gestures: [], still: 0, settle: null, note: null, methods: methodNames(lm.method, sw) };
       const list: [string, View[], boolean][] = [...gestures.map(([l, vs]) => [l, vs, false] as [string, View[], boolean]),
         ['計測中（全体、拡大鏡を動かす）', seq(() => v0), true], ['計測中（16倍、拡大鏡を動かす）', seq(() => at(16)), true]];
       for (const [gl, views, withInset] of list) {
         if (only && !only.includes(gl)) continue;
         const t: number[] = [];
+        const tPre: number[] = [], tPost: number[] = [];
+        const how = { own: 0, share: 0, finish: 0, full: 0, off: 0 };
+        let img = 0;
         const full0 = R.cullInfo.main?.stats.fullFrames ?? 0;
         // 計測中は表示を動かさない（指で点を動かしている）ので、B-2 の「動かす間」にはしない
         R.motion = motion && !withInset;
         for (let k = 0; k < views.length; k++) {
           const t0 = performance.now();
           R.draw(views[k], dpr);
+          const main = R.lastFrame;
           if (withInset) drawInset(views[k], k);
           sync();
-          t.push(performance.now() - t0);
+          const dt = performance.now() - t0;
+          t.push(dt);
+          // D-182：表ができる前と後
+          if (withInset) {
+            // 表を使わない描き方（B-1 が切・使えない）の拡大鏡は off：前・後に入れない
+            const h = R.lastInset.how;
+            how[h]++;
+            if (h !== 'off') (h === 'full' ? tPre : tPost).push(dt);
+          } else if (main.how !== 'exact') img++;
+          else if (sw.kCull) (main.culled ? tPost : tPre).push(dt);
           if (k % 4 === 3 && !(await tick(`${label}：${gl}（${k + 1}/${views.length}）`))) throw new Error('stopped');
         }
         const full1 = R.cullInfo.main?.stats.fullFrames ?? 0;
+        const part = (a: number[]): SpeedFrames & { n: number } => ({ ...stats(a), n: a.length });
         mode.gestures.push({
           label: gl, frames: stats(t), n: t.length, over33: t.filter((x) => x > 33).length, over100: t.filter((x) => x > 100).length,
           // B-1 を使えない図面（線分が少ないなど）では、どのこまも全部を描いている
           full: sw.kCull ? (R.cullOff ? t.length : Math.max(0, full1 - full0)) : null,
+          ...(withInset || sw.kCull ? { pre: part(tPre), post: part(tPost) } : {}),
+          ...(withInset ? { how } : { img }),
         });
         if (motion && !withInset) {
           // 止めた：正確な絵を描く（アプリでは指を離すとすぐ、離さずに止めたら 200ms 待って描く）
@@ -301,6 +354,12 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
     };
     rep.order.push(`B-0 の内訳：0〜${sec()} 秒`);
     let tAt = sec();
+    // D-182：アプリでいま入っている方式（拡大鏡の M-1〜M-3・円の細かい描き直しも）で、最初と最後に測る（順番・熱の揺れを見る）
+    const act = actualSw();
+    const actMotion = act.motionImage;
+    const actOnly = ['全体で移動', '16倍で移動', '計測中（全体、拡大鏡を動かす）', '計測中（16倍、拡大鏡を動かす）'];
+    rep.modes.push(await runGestures('actual-1', 'アプリの今の方式（1 回目・最初）', act, actMotion));
+    rep.order.push(`アプリの今の方式（1 回目）：${tAt}〜${(tAt = sec())} 秒`);
     const base = await runGestures('now', '今の描き方', { kCull: false, motionImage: false }, false);
     rep.modes.push(base);
     rep.order.push(`今の描き方：${tAt}〜${(tAt = sec())} 秒`);
@@ -317,6 +376,8 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
       rep.modes.push(await runGestures('now-rev', '今の描き方（2 回目・逆の順で後に）', { kCull: false, motionImage: false }, false, only));
       rep.order.push(`今の描き方（2 回目）：${tAt}〜${(tAt = sec())} 秒`);
     }
+    rep.modes.push(await runGestures('actual-2', 'アプリの今の方式（2 回目・最後）', act, actMotion, actOnly));
+    rep.order.push(`アプリの今の方式（2 回目）：${tAt}〜${(tAt = sec())} 秒`);
     // 最初と最後に同じ 1 こま（今の描き方・全体・全部）を描いて、続けて測ったことによる変わり方（温まり・熱）を見る
     {
       R.swOverride = { kCull: false, motionImage: false };
@@ -361,8 +422,8 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
 export function speedReportText(r: SpeedReport): string {
   const f = (x: SpeedFrames): string => `平均 ${x.avg}ms・95% ${x.p95}ms・最大 ${x.max}ms`;
   const lines = [
-    '■ 動かす速さ（確認用ビルド。D-165、段階 B-0〜B-2：D-170）',
-    `描き方：${r.method}${r.fallback && r.method !== 'K（円を GPU で描く）' ? `（理由 ${r.fallback}）` : ''}・描く線分 ${r.segs.toLocaleString()} 本${r.kAllocMB !== null ? `・GPU の線データ ${r.kAllocMB}MB` : ''}`,
+    '■ 動かす速さ（確認用ビルド。D-165、段階 B-0〜B-2：D-170、方式の名前・表の前後・最初と最後：D-182）',
+    `描き方：${r.method}${r.fallback && r.method !== 'K（円を GPU で描く）' ? `（理由 ${r.fallback}）` : ''}・描く線分 ${r.segs.toLocaleString()} 本${r.kAllocMB !== null ? `・GPU の線データ ${r.kAllocMB}MB` : ''}・${r.msaa}`,
   ];
   if (r.error) lines.push(`測れませんでした：${r.error}`);
   if (r.stopped) lines.push(`止めました：${r.stopped}`);
@@ -373,14 +434,23 @@ export function speedReportText(r: SpeedReport): string {
       for (const row of p.rows) lines.push(`  ${row.label}：命令 ${row.issue}ms・完了 ${row.done}ms`);
     }
   }
+  const ff = (x: SpeedFrames & { n: number }): string => (x.n ? `${x.n} こま 平均 ${x.avg}ms・95% ${x.p95}ms・最大 ${x.max}ms` : 'なし');
   for (const m of r.modes) {
-    lines.push('', `□ ${m.label}（1 こま、GPU が描き終えるまで）${m.note ? `　※${m.note}` : ''}`);
+    lines.push('', `□ ${m.label}（1 こま、GPU が描き終えるまで）${m.note ? `　※${m.note}` : ''}`, `  方式：${m.methods}`);
     for (const gs of m.gestures) {
       const cnt = gs.n === undefined ? '' : `・33ms超 ${gs.over33}/${gs.n}・100ms超 ${gs.over100}/${gs.n}${gs.full === null || gs.full === undefined ? '' : `・全部描いた ${gs.full}`}`;
       lines.push(`  ${gs.label}：${f(gs.frames)}${cnt}`);
+      if (gs.how && gs.how.off === gs.n) {
+        lines.push('    拡大鏡は表を使わない描き方（毎こま全部の線）');
+      } else if (gs.how) {
+        lines.push(`    拡大鏡の表ができる前（全部の線で描いた）：${ff(gs.pre!)}／できた後：${ff(gs.post!)}`
+          + `（自分の表 ${gs.how.own}・画面用の表〈M-3〉${gs.how.share}・そのこまで作り終えた〈M-2〉${gs.how.finish}・全部の線 ${gs.how.full}）`);
+      } else if (gs.pre) {
+        lines.push(`    画面用の表ができる前（全部を描いた）：${ff(gs.pre)}／できた後：${ff(gs.post!)}${gs.img ? `／絵を見せたこま ${gs.img}` : ''}`);
+      }
     }
     lines.push(`  止めた所の正確な絵（16倍）：${r1(m.still)}ms`);
-    if (m.settle !== null) lines.push(`  止めてから正確な絵まで：指を離したらすぐ（離さずに止めたら 200ms 待つ）＋描く ${r1(m.settle)}ms（いちばん遅い動き）`);
+    if (m.settle !== null) lines.push(`  止めてから正確な絵まで：指を離したらすぐ（離さずに止めたら 200ms、S-1 入りなら 120ms 待つ）＋描く ${r1(m.settle)}ms（いちばん遅い動き）`);
   }
   if (r.cull.length) lines.push('', ...r.cull);
   if (r.order.length) lines.push('', '□ 測った順番と時刻（D-177：順番・続けて測ったことによる揺れを見る）', ...r.order.map((x) => `  ${x}`));
@@ -472,7 +542,7 @@ export async function runMagCheck(input: SpeedInput, ctl: K2Control, progress?: 
     for (const c of MAG_CONFIGS) {
       drawTune.magPad = c.pad ?? keepTune.magPad;
       drawTune.magLead = c.lead ?? 0;
-      R.swOverride = { kCull: true, motionImage: true, magWide: !!c.wide, magFinish: !!c.finish, magShare: !!c.share };
+      R.swOverride = { kCull: true, motionImage: true, magWide: !!c.wide, magFinish: !!c.finish, magShare: !!c.share, fineCurve: stage5().fineCurve };
       R.resetCullTables();
       const mode: MagMode = { key: c.key, label: c.label, gestures: [], note: null, insetPeakMB: 0, mainPeakMB: 0, cpuMB: 0, maxOver: 0, insetCostMs: null };
       for (const [vl, mv] of views) {
