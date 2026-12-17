@@ -188,6 +188,8 @@ vec2 offK(vec4 uv, vec2 dd, float t, int kk) {
     aDist_ = C.w + float(segI) * C.z;
   }
 `;
+  if (!body.includes('skipped(uint(gl_InstanceID))')) throw new Error('線のシェーダに描かない範囲の判定がない');
+  body = body.replace('skipped(uint(gl_InstanceID))', 'skipped(inst)');
   body = body.replace('void main() {', `void main() {${prelude}`)
     .replace(/\baSeg\b/g, 'aSeg_').replace(/\baJoin\b/g, 'aJoin_').replace(/\baDist\b/g, 'aDist_')
     .replace(/\baColorIndex\b/g, 'aColorIndex_').replace(/\baLayer\b/g, 'aLayer_').replace(/\baStyle\b/g, 'aStyle_');
@@ -203,7 +205,7 @@ export interface KProgram {
 export function kProgram(gl: WebGL2RenderingContext): KProgram {
   const prog = link(gl, kVertexSource(), LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx']) {
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uSkip', 'uSkipN']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
@@ -226,7 +228,7 @@ export function kProgramKind(gl: WebGL2RenderingContext): KProgram {
   if (uKind != 0 && uKind != kind_) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
   const prog = link(gl, src, LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uKind']) {
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uKind', 'uSkip', 'uSkipN']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
@@ -647,6 +649,7 @@ export class KLines {
     p: KProgram, view: View, x: number, y: number, w: number, h: number, dpr: number, widthScale: number,
     paletteTex: WebGLTexture | null, layerMask: Uint32Array, dashes: Uint32Array,
     cull: { vao: WebGLVertexArrayObject; count: number } | null = null,
+    skip: { ranges: Uint32Array; n: number } | null = null,
   ): void {
     if (this.disposed) return;
     const gl = this.gl, u = p.u;
@@ -674,6 +677,9 @@ export class KLines {
     gl.uniform4uiv(u.uDash, dashes);
     // 段階 B-1：詰めた番号表があれば、その番号の線分だけを番号の順に描く（無ければ全部を番号の順に）
     gl.uniform1i(u.uUseIdx, cull ? 1 : 0);
+    // I-114（D-182、案 A）：細かく描き直した曲線の弦は描かない（無ければ 0 本）
+    if (skip && skip.n > 0) gl.uniform4uiv(u.uSkip, skip.ranges);
+    gl.uniform1i(u.uSkipN, skip ? skip.n : 0);
     // 番号の入力を使わないときも、整数の型の既定値にしておく（WebGL2 は入力の型が合わないと描かない）
     if (!cull) gl.vertexAttribI4ui(1, 0, 0, 0, 0);
     gl.bindVertexArray(cull ? cull.vao : this.vao);

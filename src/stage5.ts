@@ -21,6 +21,16 @@
  *   M-1＝表を広く作り指の進む向きへ先回り、M-2＝表が間に合わないこまはそのこまで作り終える（拡大鏡の表だけ、20ms まで）、
  *   M-3＝画面用の表が拡大鏡を完全に覆うならそれで描く。どれも描く線分を選ぶだけで、絵は全部を描いたときと同じ。
  *   **既定 OFF**。1 つずつ開発用の記録に {"magWide":true} などで、3 つまとめては VITE_MAGCULL=on のときだけ入る
+ * - fineCurve（I-114 案 A、D-182）：とても大きく拡大して、円の弦と元の曲線の隔たりが画面で 2 CSS ピクセルを超えたら、
+ *   見えている曲線を細かく折り直して描く（render/finecurve.ts）。それより小さい倍率では絵は変わらない。
+ *   **既定 OFF**。開発用の記録に {"fineCurve":true}、または VITE_FINECURVE=on のときだけ入る
+ * - noMsaa（F-3、D-182）：描画面の MSAA（端末のギザギザ取り）を使わない。線の縁は今もシェーダでぼかしている。
+ *   描画面を作るときに決まるので、切り替えたら次に描画面を作るとき（開き直し）から効く。
+ *   **既定 OFF**。開発用の記録に {"noMsaa":true}、または VITE_NOMSAA=on のときだけ入る
+ * - quickSettle（S-1、D-182）：B-2 で指を止めたと見なすまでを 200ms から 120ms にし（S-1a）、
+ *   指を離さず止めたときの小さな揺れ（合わせて 1.5 CSS ピクセル以内）は止まったままと見なす（S-1b）。
+ *   止めたかどうかの判定だけで、図面の動きと計測の座標は変えない。**既定 OFF**。開発用の記録に {"quickSettle":true}、
+ *   または VITE_QUICKSETTLE=on のときだけ入る
  *
  * lazyCurves・snapLevels・snapCurves の 3 つ（CPU 本命）は、D-142 で既定 ON にした（それまでは既定 OFF で確かめていた）。
  * 従来の形へ戻す手段：
@@ -49,6 +59,12 @@ export interface Stage5 {
   magFinish: boolean;
   /** 拡大鏡の M-3（D-177）：画面用の表が拡大鏡を完全に覆うなら、それで拡大鏡を描く。既定 OFF */
   magShare: boolean;
+  /** I-114 案 A（D-182）：とても大きく拡大したとき、見えている曲線を細かく折り直して描く。既定 OFF */
+  fineCurve: boolean;
+  /** F-3（D-182）：描画面の MSAA を使わない（描画面を作るときに決まる）。既定 OFF */
+  noMsaa: boolean;
+  /** S-1（D-182）：B-2 で止めたと見なすまで 120ms、指を離さず止めたときの小さな揺れは無視する。既定 OFF */
+  quickSettle: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
@@ -71,6 +87,10 @@ const KCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }
 const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_BMOTION !== 'off';
 /** 拡大鏡の M-1〜M-3 の既定。**確認用ビルド（feature/100mb-tf2、D-177）だけ既定 ON**（通常ビルドは既定 OFF）。自動検査で VITE_MAGCULL=off のときだけ切る */
 const MAGCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGCULL !== 'off';
+/** I-114 案 A・F-3・S-1 の既定（D-182 で既定 OFF、確認用ビルドだけ ON）。VITE_FINECURVE=on・VITE_NOMSAA=on・VITE_QUICKSETTLE=on のときだけ入る */
+const FINECURVE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_FINECURVE === 'on';
+const NOMSAA_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_NOMSAA === 'on';
+const QUICKSETTLE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_QUICKSETTLE === 'on';
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
@@ -88,6 +108,9 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   magWide: MAGCULL_BASE_ON && (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGWIDE === 'on',
   magFinish: MAGCULL_BASE_ON,
   magShare: MAGCULL_BASE_ON,
+  fineCurve: FINECURVE_BASE_ON,
+  noMsaa: NOMSAA_BASE_ON,
+  quickSettle: QUICKSETTLE_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -112,7 +135,7 @@ function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare', 'fineCurve', 'noMsaa', 'quickSettle'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {
