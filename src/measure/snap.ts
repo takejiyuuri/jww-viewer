@@ -1,6 +1,7 @@
 import { CURVE_STRIDE, KIND, SNAP_FLAG, type Scene } from '../render/geometry.ts';
 import { entLines } from '../render/entities.ts';
 import { segsOf, type SegReader } from '../render/segs.ts';
+import { curveErrors, type CurveErr } from '../render/curveerr.ts';
 
 export type SnapKind = 'endpoint' | 'center' | 'intersection' | 'midpoint' | 'online' | 'free';
 
@@ -50,7 +51,8 @@ const BUILD_CHUNK = 4096;
  *   窓の外の線分は、どれも半径より遠いことが式で言えるので、選ばれる線分と順番は今と同じ
  * - 線分のまま持つ円（上限で切れた・作り直せない・範囲が重なる）は、今と同じく線分 1 本ずつ入れる
  */
-export const snapTable = { levels: false, curves: false };
+export const snapTable = { levels: false, curves: false, curveErr: true };
+// curveErr（I-114 案 B、D-182）：円の弦を「弦と曲線の隔たり」の分だけ広く候補に入れる。ふだんはいつも入れる（切るのは比べる検査だけ）
 /** 段ごとに升の一辺を何倍にするか */
 const LEVEL_SCALE = 8;
 /** 線分を入れる段を決める：またぐ升がこの数以下になるいちばん細かい段 */
@@ -600,6 +602,8 @@ export class SnapIndex {
   private visibleLayer: Uint8Array | null = null;
   /** 図形ごとの元の式の番号（円・円弧・楕円でなければ -1） */
   private curveOf: CurveMap;
+  /** I-114（D-182）：曲線ごとの、弦と曲線の隔たりの上限（初めて吸着するときに求める） */
+  private curveErr: CurveErr | null = null;
   /** 求めた円弧の中点（元の式の番号ごと） */
   private arcMid = new Map<number, [number, number] | null>();
   /**
@@ -1214,6 +1218,30 @@ export class SnapIndex {
   }
 
   /**
+   * 吸着の候補にする線分（I-114、D-182）。半径 r 以内の線分は今と同じ（同じ本数・同じ順）。
+   * そのうえで、円・円弧・楕円の弦は「弦と曲線の隔たり」の分だけ遠くても候補に入れる
+   * （とても大きく拡大すると弦が指から遠く、曲線そのものは指の近くにあることがあるため）。
+   * 足した弦は今の候補よりあとに並ぶ（距離の順）。点そのものが半径 r 以内かは、今と同じく consider で確かめる
+   */
+  private snapCandidates(x: number, y: number, r: number, limit: number): number[] {
+    if (!snapTable.curveErr) return this.nearbySegments(x, y, r, limit);
+    const ce = this.curveErr ??= curveErrors(this.scene);
+    if (!(ce.max > 0)) return this.nearbySegments(x, y, r, limit);
+    const sg = this.segs;
+    const r2 = r * r;
+    const out: number[] = [];
+    for (const i of this.nearbySegments(x, y, r + ce.max, limit)) {
+      const d2 = sg.dist2(i, x, y);
+      if (d2 <= r2) { out.push(i); continue; }
+      const k = this.curveOf.of(i);
+      if (k < 0) continue;
+      const rr = r + ce.err[k];
+      if (d2 <= rr * rr) out.push(i);
+    }
+    return out;
+  }
+
+  /**
    * タップ位置に最も相応しいスナップ点を返す。
    * radius は図面座標での許容半径。
    */
@@ -1263,7 +1291,7 @@ export class SnapIndex {
       }
     }
 
-    const segs = this.nearbySegments(x, y, radius, 400);
+    const segs = this.snapCandidates(x, y, radius, 400);
 
     for (const i of segs) {
       const ax = sg.x1(i), ay = sg.y1(i);
@@ -1443,7 +1471,7 @@ export class SnapIndex {
     const hits: number[] = [];
     /** 交点を求め終えた曲線（元の式の番号） */
     const solved = new Set<number>();
-    for (const i of this.nearbySegments(px, py, radius, 400)) {
+    for (const i of this.snapCandidates(px, py, radius, 400)) {
       const ax = sg.x1(i), ay = sg.y1(i);
       const bx = sg.x2(i), by = sg.y2(i);
       const f = sg.snap(i);

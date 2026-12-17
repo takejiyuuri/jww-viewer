@@ -6,6 +6,7 @@ import { KBuildError, KLines, kPrecheck, kProgram, kProgramKind, type KFallback,
 import { GPU_LINE_BUDGET, NOW_SEG_GPU_BYTES, nowOverBudget } from './budget.ts';
 import { KCull, type CullAsk, needRect, type CullIndex, type Rect } from './kcull.ts';
 import { MotionImage } from './motion.ts';
+import { MAX_RANGES, planFine, type FinePlan } from './finecurve.ts';
 
 /**
  * 色番号からパレットの色を引く。パレットは 256 色ずつ横に並べたテクスチャで、
@@ -45,6 +46,9 @@ export const DASH_DOT = 1.25;
 /** 実点の丸の最小の半径（CSS ピクセル）。縮小しても線より太い点として見えるように */
 export const POINT_MIN = 1.1;
 
+/** uSkip の uvec4 の数（範囲は 2 倍） */
+export const SKIP_VECS = MAX_RANGES / 2;
+
 export const LINE_VS = `#version 300 es
 layout(location = 0) in vec2 aCorner;
 layout(location = 1) in vec4 aSeg;
@@ -59,6 +63,24 @@ layout(location = 5) in uint aStyle;
 layout(location = 6) in float aDist;
 
 const float JOIN_TAN = ${JOIN_TAN.toFixed(9)};
+
+// I-114（D-182、案 A）：描かない線分の番号の範囲 [x, y)（uvec4 1 つに 2 つ、始まりの順で重ならない）。
+// とても大きく拡大したとき、細かく折り直して別に描く曲線の弦（render/finecurve.ts）。ふだんは uSkipN が 0
+uniform uvec4 uSkip[${SKIP_VECS}];
+uniform int uSkipN;
+uvec2 skipRange(int r) {
+  uvec4 q = uSkip[r >> 1];
+  return (r & 1) == 0 ? q.xy : q.zw;
+}
+bool skipped(uint id) {
+  if (uSkipN <= 0 || id < uSkip[0].x) return false;
+  int lo = 0, hi = uSkipN - 1;
+  while (lo < hi) {
+    int mid = (lo + hi + 1) >> 1;
+    if (skipRange(mid).x <= id) lo = mid; else hi = mid - 1;
+  }
+  return id < skipRange(lo).y;
+}
 
 uniform vec2 uCenter;
 uniform vec2 uScale;
@@ -96,8 +118,8 @@ void main() {
   vDashStep = 1.0;
   vDashOrigin = vec2(0.0);
   vDashAxis = vec3(1.0, 0.0, 0.0);
-  if (pc.a < 0.5 || !layerVisible(aLayer)) {
-    // 隠している色やレイヤの線は、描画範囲の外へ追い出して描かない
+  if (pc.a < 0.5 || !layerVisible(aLayer) || skipped(uint(gl_InstanceID))) {
+    // 隠している色やレイヤの線（と、細かく描き直した曲線の弦）は、描画範囲の外へ追い出して描かない
     vEdge = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
@@ -366,6 +388,38 @@ export function expandStyle(c: CompactStyle, dashes: Uint32Array): { style: Uint
   return { style, dist };
 }
 
+const dashedBefore = new WeakMap<CompactStyle, Uint32Array>();
+/** 詰めた形（エ）から、線分 i の線種と破線の位置を引く（I-114 案 A で、細かく描き直す曲線の分だけ引く） */
+function compactAt(c: CompactStyle, dashes: Uint32Array, i: number): { style: number; dist: number } {
+  const rs = c.runStart;
+  let lo = 0, hi = rs.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (rs[mid] <= i) lo = mid; else hi = mid - 1;
+  }
+  const style = c.runStyle[lo] ?? 0;
+  if (dashUnit(dashes, style) === 0) return { style, dist: 0 };
+  let before = dashedBefore.get(c);
+  if (!before) {
+    // 区間ごとに、それより前の模様のある線分の数
+    before = new Uint32Array(rs.length);
+    let k = 0;
+    for (let r = 0; r < rs.length; r++) {
+      before[r] = k;
+      if (dashUnit(dashes, c.runStyle[r]) > 0) k += (r + 1 < rs.length ? rs[r + 1] : c.n) - rs[r];
+    }
+    dashedBefore.set(c, before);
+  }
+  return { style, dist: c.dist[before[lo] + (i - rs[lo])] ?? 0 };
+}
+
+/** I-114 案 A：細かく描き直す曲線の線分を描く入れ物（画面用と拡大鏡用に 1 つずつ） */
+interface FineSlot {
+  key: string;
+  plan: FinePlan | null;
+  vao: WebGLVertexArrayObject | null;
+  bufs: WebGLBuffer[];
+}
 
 function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const sh = gl.createShader(type)!;
@@ -408,6 +462,8 @@ interface LineUniforms {
   dot: WebGLUniformLocation;
   pointMin: WebGLUniformLocation;
   dash: WebGLUniformLocation;
+  skip: WebGLUniformLocation | null;
+  skipN: WebGLUniformLocation | null;
 }
 
 interface TriUniforms {
@@ -465,7 +521,7 @@ export const drawTune = {
 };
 
 /** 段階 B の開発用の切り替え（stage5 の一部）。mag* は拡大鏡の M-1〜M-3（D-177）。書いていなければ切ってある */
-export interface DrawSw { kCull: boolean; motionImage: boolean; magWide?: boolean; magFinish?: boolean; magShare?: boolean }
+export interface DrawSw { kCull: boolean; motionImage: boolean; magWide?: boolean; magFinish?: boolean; magShare?: boolean; fineCurve?: boolean }
 
 /** 拡大鏡の M-1〜M-3 の記録（確かめ用の画面と検査に出す。図面の中身は持たない） */
 export interface MagStats {
@@ -503,6 +559,13 @@ export class Renderer {
   /** 線種ごとの模様（uDash にそのまま渡す） */
   private dashes = new Uint32Array(DASH_STYLES * 2);
   private buffers: WebGLBuffer[] = [];
+  /** I-114 案 A（D-182）：細かく描き直す曲線（画面用・拡大鏡用） */
+  private fine: { main: FineSlot; inset: FineSlot } = {
+    main: { key: '', plan: null, vao: null, bufs: [] },
+    inset: { key: '', plan: null, vao: null, bufs: [] },
+  };
+  /** 確かめ用：直近の画面のこまで、細かく描き直した曲線の数・上限で弦のまま描いた数・線分の数・作った時間（作り直したときだけ） */
+  lastFine: { curves: number; left: number; pieces: number; ms: number; built: boolean } = { curves: 0, left: 0, pieces: 0, ms: 0, built: false };
   private paletteTex: WebGLTexture | null = null;
 
   private uLine!: LineUniforms;
@@ -584,12 +647,17 @@ export class Renderer {
    */
   kPaused = false;
 
+  /** この描画面が MSAA を頼んで作られたか（F-3。端末が実際に使うかは getContextAttributes で分かる） */
+  readonly msaa: boolean;
+
   /** check が true なら確かめ用（K の検査）の描画面：処理の段階の記録に残さず、取り上げられても組み直さない */
   constructor(canvas: HTMLCanvasElement, opts: { check?: boolean } = {}) {
     this.canvas = canvas;
     this.checkMode = !!opts.check;
+    // F-3（D-182）：MSAA を使わない切り替え（描画面を作るときにだけ決まる。確かめ用の描画面はいつも今のまま）
+    this.msaa = this.checkMode || !stage5().noMsaa;
     const gl = canvas.getContext('webgl2', {
-      antialias: true,
+      antialias: this.msaa,
       alpha: false,
       depth: false,
       stencil: false,
@@ -665,6 +733,8 @@ export class Renderer {
       dot: gl.getUniformLocation(this.lineProg, 'uDot')!,
       pointMin: gl.getUniformLocation(this.lineProg, 'uPointMin')!,
       dash: gl.getUniformLocation(this.lineProg, 'uDash')!,
+      skip: gl.getUniformLocation(this.lineProg, 'uSkip'),
+      skipN: gl.getUniformLocation(this.lineProg, 'uSkipN'),
     };
     this.uTri = {
       center: gl.getUniformLocation(this.triProg, 'uCenter')!,
@@ -791,6 +861,7 @@ export class Renderer {
     if (this.dotVao) gl.deleteVertexArray(this.dotVao);
     this.kLines?.dispose();
     this.kLines = null;
+    this.dropFine();
     this.dropCull();
     this.serial++;
     this.lineVao = null;
@@ -1095,7 +1166,7 @@ export class Renderer {
     const now = performance.now();
     if (!this.swCache || now - this.swCache.at > 500) {
       const s5 = stage5();
-      this.swCache = { at: now, v: { kCull: s5.kCull, motionImage: s5.motionImage, magWide: s5.magWide, magFinish: s5.magFinish, magShare: s5.magShare } };
+      this.swCache = { at: now, v: { kCull: s5.kCull, motionImage: s5.motionImage, magWide: s5.magWide, magFinish: s5.magFinish, magShare: s5.magShare, fineCurve: s5.fineCurve } };
     }
     return this.swCache.v;
   }
@@ -1245,6 +1316,84 @@ export class Renderer {
     this.kCull?.cancel();
     this.kCullInset?.cancel();
     this.motion = false;
+  }
+
+  /** I-114 案 A：細かく描き直す曲線の入れ物を消す */
+  private dropFine(): void {
+    const gl = this.gl;
+    for (const slot of [this.fine.main, this.fine.inset]) {
+      if (slot.vao) gl.deleteVertexArray(slot.vao);
+      for (const b of slot.bufs) gl.deleteBuffer(b);
+      slot.vao = null;
+      slot.bufs = [];
+      slot.key = '';
+      slot.plan = null;
+    }
+  }
+
+  /**
+   * I-114 案 A（D-182）：このこまで細かく描き直す曲線を決め、線分を GPU へ送る（見ている所が変わったときだけ作り直す）。
+   * 切り替えが切ってある・確かめ用の別の描き方の間・直す曲線が無いときは null（絵は今のまま）
+   */
+  private finePlan(view: View, w: number, h: number, dpr: number, widthScale: number, inset: boolean): FinePlan | null {
+    const scene = this.scene;
+    if (!scene || !this.sw().fineCurve || this.lineHook || this.kindFilter) return null;
+    const slot = inset ? this.fine.inset : this.fine.main;
+    const key = `${this.serial}|${view.cx}|${view.cy}|${view.zoom}|${w}|${h}|${dpr}|${widthScale}`;
+    if (slot.key === key) {
+      if (!inset) this.lastFine = { curves: slot.plan?.curves ?? 0, left: slot.plan?.left ?? 0, pieces: slot.plan?.count ?? 0, ms: 0, built: false };
+      return slot.plan;
+    }
+    const phys = scene.linePos.length / 4;
+    const direct = scene.lineStyle.length === phys && scene.lineDist.length === phys;
+    const comp = this.compact && this.compact.scene === scene ? this.compact.style : null;
+    const segs = segsOf(scene);
+    const dashes = this.dashes;
+    const at = (i: number): { style: number; dist: number } => {
+      const p = segs.physIndex(i);
+      if (p < 0) return { style: segs.style(i), dist: segs.dist(i) };
+      if (direct) return { style: scene.lineStyle[p], dist: scene.lineDist[p] };
+      return comp ? compactAt(comp, dashes, p) : { style: 0, dist: 0 };
+    };
+    const halfPx = (lineWidthAt(view.zoom, dpr) * widthScale * dpr) / 2;
+    const plan = planFine(scene, view, w, h, dpr, halfPx, { style: (i) => at(i).style, dist: (i) => at(i).dist });
+    slot.key = key;
+    slot.plan = plan;
+    if (!inset) this.lastFine = { curves: plan?.curves ?? 0, left: plan?.left ?? 0, pieces: plan?.count ?? 0, ms: plan?.ms ?? 0, built: true };
+    if (!plan || plan.count === 0) return plan;
+    const gl = this.gl;
+    if (!slot.vao) {
+      slot.vao = gl.createVertexArray();
+      gl.bindVertexArray(slot.vao);
+      const mk = (): WebGLBuffer => { const b = gl.createBuffer()!; slot.bufs.push(b); return b; };
+      const corner = mk();
+      gl.bindBuffer(gl.ARRAY_BUFFER, corner);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 0, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      const attr = (loc: number, size: number, type: number, int: boolean): void => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, mk());
+        gl.enableVertexAttribArray(loc);
+        if (int) gl.vertexAttribIPointer(loc, size, type, 0, 0);
+        else gl.vertexAttribPointer(loc, size, type, false, 0, 0);
+        gl.vertexAttribDivisor(loc, 1);
+      };
+      attr(1, 4, gl.FLOAT, false);
+      attr(2, 1, gl.UNSIGNED_SHORT, true);
+      attr(3, 1, gl.UNSIGNED_BYTE, true);
+      attr(4, 2, gl.SHORT, true);
+      attr(5, 1, gl.UNSIGNED_BYTE, true);
+      attr(6, 1, gl.FLOAT, false);
+    }
+    const data: ArrayBufferView[] = [
+      plan.pos, plan.color, plan.layer, joinTangents(plan.pos, plan.color, plan.layer), plan.style, plan.dist,
+    ];
+    data.forEach((d, i) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, slot.bufs[i + 1]);
+      gl.bufferData(gl.ARRAY_BUFFER, d, gl.DYNAMIC_DRAW);
+    });
+    gl.bindVertexArray(null);
+    return plan;
   }
 
   private dropCull(): void {
@@ -1777,6 +1926,11 @@ export class Renderer {
       gl.uniform1f(this.uLine.dot, DASH_DOT * dpr * widthScale);
       gl.uniform1f(this.uLine.pointMin, POINT_MIN * dpr * widthScale);
       gl.uniform4uiv(this.uLine.dash, this.dashes);
+      // I-114 案 A：とても大きく拡大しているときは、細かく描き直す曲線の弦を描かない（無ければ何もしない）
+      const fine = this.parts.lines ? this.finePlan(view, w, h, dpr, widthScale, inset) : null;
+      const skip = fine && fine.nRanges > 0 ? { ranges: fine.ranges, n: fine.nRanges } : null;
+      if (skip) gl.uniform4uiv(this.uLine.skip, skip.ranges);
+      gl.uniform1i(this.uLine.skipN, skip ? skip.n : 0);
       if (!this.parts.lines) {
         // 確かめ用（B-0）：線を描かない
       } else if (this.lineHook) {
@@ -1794,12 +1948,21 @@ export class Renderer {
           gl.useProgram(kp.prog);
           gl.uniform1i(kp.u.uKind, this.kindFilter);
         }
-        this.kLines.draw(kp, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes, cull);
+        this.kLines.draw(kp, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes, cull, skip);
         gl.useProgram(this.lineProg);
       } else if (this.lineCount > 0) {
         if (!inset) this.lastFrame = { how: 'exact', segs: this.lineCount, culled: false };
         gl.bindVertexArray(this.lineVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.lineCount);
+      }
+      gl.uniform1i(this.uLine.skipN, 0);
+      if (fine && fine.count > 0) {
+        // 細かく折った曲線。位置は (ox, oy) からの差で持っているので、中心もその差で渡す
+        const slot = inset ? this.fine.inset : this.fine.main;
+        gl.uniform2f(this.uLine.center, view.cx - fine.ox, view.cy - fine.oy);
+        gl.bindVertexArray(slot.vao);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, fine.count);
+        gl.uniform2f(this.uLine.center, view.cx, view.cy);
       }
       // 実点は線の上に描く
       if (this.dotCount > 0 && this.dotVao && this.parts.dots) {
