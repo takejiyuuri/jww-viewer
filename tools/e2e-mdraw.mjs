@@ -346,7 +346,7 @@ async function speedCheck(T) {
   const acts = sp.r.modes.filter((m) => m.key.startsWith('actual'));
   check(`9 ${T}：D-182 アプリの今の方式で最初と最後に測り、方式の名前・拡大鏡の表ができる前と後・MSAA が出る`,
     sp.r.modes[0].key === 'actual-1' && sp.r.modes.at(-1).key === 'actual-2' && acts.length === 2 && sp.r.modes.every((m) => m.methods.length > 0)
-    && sp.r.modes.every((m) => m.gestures.filter((g) => g.how).every((g) => g.pre.n + g.post.n + g.how.off === g.n && g.how.own + g.how.share + g.how.finish + g.how.full + g.how.off === g.n))
+    && sp.r.modes.every((m) => m.gestures.filter((g) => g.how).every((g) => g.pre.n + g.post.n + g.how.off === g.n && g.how.own + g.how.share + g.how.finish + g.how.full + g.how.off + (g.how.reuse ?? 0) === g.n))
     && /方式：/.test(sp.text) && /拡大鏡の表ができる前|拡大鏡は表を使わない/.test(sp.text) && /MSAA/.test(sp.text), sp.r.modes.map((m) => [m.key, m.methods]));
   console.log('--  ' + sp.text.split('\n').filter((l) => /方式：|拡大鏡の表ができる前|拡大鏡は表を使わない/.test(l)).slice(0, 6).join(' ／ '));
   // D-177：計測中の拡大鏡の方式の比べ（8 つの方式 × 全体・16 倍 × 指の速さ 3 通り）。表示と切り替えは元に戻る
