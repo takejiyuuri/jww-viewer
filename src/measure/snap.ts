@@ -1236,7 +1236,8 @@ export class SnapIndex {
       const k = this.curveOf.of(i);
       if (k < 0) continue;
       const rr = r + ce.err[k];
-      if (d2 <= rr * rr) out.push(i);
+      // 途中までしか描いていない曲線は広げない（見えていない所へ新しく吸い付かないように。D-184）
+      if (d2 <= rr * rr && ce.even(k)) out.push(i);
     }
     return out;
   }
