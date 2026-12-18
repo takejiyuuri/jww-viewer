@@ -62,7 +62,8 @@ const inPage = async (arg) => {
   const { buildPalette, BACKGROUND_RGB, DEFAULT_DISPLAY } = await import('/src/render/theme.ts');
   const { kFarCheck } = await import('/src/render/kdraw.ts');
   const DEV = 'jww-viewer:dev-stage5';
-  const setK = (on) => localStorage.setItem(DEV, JSON.stringify({ kDraw: on }));
+  // 円の細かい描き直し（D-182 案 A）はとても大きく拡大したときの絵を変えるので、K の表と試作の比べでは切る（確かめは e2e-i114）
+  const setK = (on) => localStorage.setItem(DEV, JSON.stringify({ kDraw: on, fineCurve: false }));
   let buf = await (await fetch(`${fileBase}${encodeURIComponent(key)}`)).arrayBuffer();
   const load = async (lazy) => {
     lineTable.lazy = lazy;
@@ -246,7 +247,8 @@ const fallbackInPage = async (arg) => {
   const { Renderer } = await import('/src/render/renderer.ts');
   const { buildPalette, BACKGROUND_RGB, DEFAULT_DISPLAY } = await import('/src/render/theme.ts');
   const DEV = 'jww-viewer:dev-stage5';
-  const setK = (on) => localStorage.setItem(DEV, JSON.stringify({ kDraw: on }));
+  // 円の細かい描き直し（D-182 案 A）はとても大きく拡大したときの絵を変えるので、K の表と試作の比べでは切る（確かめは e2e-i114）
+  const setK = (on) => localStorage.setItem(DEV, JSON.stringify({ kDraw: on, fineCurve: false }));
   const buf = await (await fetch(`${fileBase}${encodeURIComponent(key)}`)).arrayBuffer();
   const load = async (lazy) => {
     lineTable.lazy = lazy;

@@ -444,6 +444,8 @@ export class KPull2Drawer {
     gl.uniform1f(u.uPointMin, POINT_MIN * dpr * widthScale);
     gl.uniform4uiv(u.uDash, r.dashes);
     gl.bindVertexArray(this.vao);
+    // シェーダの番号の入力（段階 B-1 の aIdx、location 1）は使わないが、型を合わせておく（WebGL2 は整数の入力に浮動小数の既定値だと描かない）
+    gl.vertexAttribI4ui(1, 0, 0, 0, 0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
