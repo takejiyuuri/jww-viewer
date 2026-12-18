@@ -7,6 +7,7 @@
 //  4. 指が触れた・動かし始めたら作るのをやめ、作りかけの絵は使わない
 //  5. 作っている途中に動かし始めたときの最初のこまの遅れ（GPU に頼み済みの 1 回分まで）を測る
 //  6. 量：画面の 1/4（数えた量）。予算の中。画面の大きさ・図面が変わったら古い絵を使わない。描画面を取り上げられても止まらない
+//  7. GPU の描き終わりを確かめられない（WAIT_FAILED）ときは作るのをやめ、作りかけの絵を使わない（D-188）
 //   node tools/e2e-w2.mjs [図面.jww]...（引数なしなら samples/d-jitsumu2.jww）
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
@@ -163,6 +164,39 @@ const inPage = async ({ key, W, H, DPR, fileBase }) => {
   r['stepAround'] = keepStep;
   r.motion = false;
   r.cancelAround();
+  // 7（D-188）：GPU の描き終わりを確かめられない（clientWaitSync が WAIT_FAILED）とき：やめて、作りかけの絵を使わない
+  {
+    const keepWait = gl.clientWaitSync.bind(gl);
+    let failOnce = true;
+    gl.clientWaitSync = (s, f, t) => { const st = keepWait(s, f, t); if (failOnce && st !== gl.TIMEOUT_EXPIRED) { failOnce = false; return gl.WAIT_FAILED; } return st; };
+    const vW = { ...v0, cx: v0.cx + 120 / v0.zoom };
+    const wf0 = a.waitFailed, ab0w = a.aborted;
+    exact(vW);
+    for (let i = 0; i < 2000 && r['aroundJob']; i++) await sleep(5);
+    gl.clientWaitSync = keepWait;
+    const wf = { waitFailed: a.waitFailed - wf0, aborted: a.aborted - ab0w, job: !!r['aroundJob'], ready: img().aroundView?.ready ?? false, failed: a.failed };
+    // 動かす：小さな絵は使わない（B-2 の絵だけ）。止めたら正確な絵（切りと 1 画素も違わない）
+    const vM = { ...vW, cx: vW.cx + (W / 2) / vW.zoom };
+    const f0w = a.frames;
+    slowRec();
+    r.motion = true;
+    r.draw(vM, DPR); sync();
+    wf.moveHow = r.lastFrame.how;
+    wf.usedAround = a.frames - f0w;
+    r.motion = false;
+    r.draw(vM, DPR); sync();
+    const afterW = read();
+    r.cancelAround();
+    r.swOverride = swOff;
+    const refW = exact(vM);
+    r.swOverride = swOn;
+    let dW = 0; for (let i = 0; i < refW.length; i++) if (afterW[i] !== refW[i]) dW++;
+    wf.afterDiff = dW;
+    // 次に止めたときは、ふつうに作れる
+    exact({ ...vW, cx: vW.cx + 3 / vW.zoom });
+    wf.nextReady = await waitAround();
+    out.waitFailed = wf;
+  }
   // 6：量と予算、画面の大きさ・図面が変わったとき
   exact(v0);
   await waitAround();
@@ -239,6 +273,9 @@ for (const f of files) {
   check('動かし始めたら作るのをやめ、作りかけの絵は使わない', cn.began >= 1 && !cn.job && cn.aborted === 1 && !cn.ready && cn.framesUsedWhileAborted === 0, cn);
   const bt = o.bytes;
   console.log(`    量（数えた量）：小さな絵 ${(bt.around / 1e6).toFixed(2)}MB（画面 1 枚 ${(bt.screen / 1e6).toFixed(2)}MB の ${(bt.around / bt.screen).toFixed(2)}）・B-2 ${(bt.extra.motion / 1e6).toFixed(2)}・表 最大 ${(bt.extra.cullPeak / 1e6).toFixed(1)}・予算の残り ${(bt.extra.budget / 1e6).toFixed(1)}MB`);
+  const wf = o.waitFailed;
+  console.log(`    描き終わりを確かめられない（WAIT_FAILED）：やめた ${wf.waitFailed}・作りかけ ${wf.job ? '残る' : 'なし'}・使える ${wf.ready}・動かしたこま ${wf.moveHow}（小さな絵を使ったこま ${wf.usedAround}）・止めたあと 切りとの違い ${wf.afterDiff} 画素・次に止めたら ${wf.nextReady ? '作れた' : '作れない'}（${wf.failed}）`);
+  check('WAIT_FAILED のときは作るのをやめ、作りかけの絵を使わず、止めたら今と同じ正確な絵。次はまた作れる', wf.waitFailed === 1 && !wf.job && !wf.ready && wf.usedAround === 0 && wf.moveHow === 'motion' && wf.afterDiff === 0 && wf.nextReady && /WAIT_FAILED/.test(wf.failed ?? ''), wf);
   const sp = o.split;
   console.log(`    小さな絵を ${sp.n} 回に分けて描く（${sp.k ? '線分の番号で分ける' : '横の帯で分ける'}）：1 回で描いた絵との違い ${sp.diff} / ${sp.len}（線のある画素 ${sp.ink}）`);
   check('分けて描いた小さな絵は 1 回で描いた絵と同じ', sp.diff === 0 && sp.ink > 0, sp);
