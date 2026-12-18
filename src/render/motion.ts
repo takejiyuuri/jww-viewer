@@ -29,6 +29,13 @@ uniform float uK;
 uniform vec2 uOff;
 uniform bool uSame;
 uniform vec3 uBg;
+// 試作（D-186 ⑤）：絵の外は、全体の小さな絵（あれば）から取る。今のこまの画素 → 小さな絵の画素：p * uOK + uOOff
+uniform bool uOvOn;
+uniform highp sampler2D uOv;
+uniform vec2 uOSize;
+uniform float uOK;
+uniform vec2 uOOff;
+uniform float uOAlpha;
 out vec4 fragColor;
 void main() {
   if (uSame) {
@@ -37,6 +44,13 @@ void main() {
   }
   vec2 p = gl_FragCoord.xy * uK + uOff;
   if (p.x < 0.0 || p.y < 0.0 || p.x > uSize.x || p.y > uSize.y) {
+    if (uOvOn) {
+      vec2 q = gl_FragCoord.xy * uOK + uOOff;
+      if (q.x >= 0.0 && q.y >= 0.0 && q.x <= uOSize.x && q.y <= uOSize.y) {
+        fragColor = vec4(mix(uBg, texture(uOv, q / uOSize).rgb, uOAlpha), 1.0);
+        return;
+      }
+    }
     fragColor = vec4(uBg, 1.0);
     return;
   }
@@ -67,7 +81,7 @@ export class MotionImage {
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     this.prog = link(gl, VS, FS);
-    for (const n of ['uImg', 'uSize', 'uK', 'uOff', 'uSame', 'uBg']) this.u[n] = gl.getUniformLocation(this.prog, n);
+    for (const n of ['uImg', 'uSize', 'uK', 'uOff', 'uSame', 'uBg', 'uOvOn', 'uOv', 'uOSize', 'uOK', 'uOOff', 'uOAlpha']) this.u[n] = gl.getUniformLocation(this.prog, n);
   }
 
   /** GPU の量（写しの絵、バイト） */
@@ -146,10 +160,32 @@ export class MotionImage {
     gl.uniform1f(this.u.uK, k);
     gl.uniform2f(this.u.uOff, cx - cx * k + (view.cx - s.view.cx) * s.view.zoom, cy - cy * k + (view.cy - s.view.cy) * s.view.zoom);
     gl.uniform3f(this.u.uBg, bg[0], bg[1], bg[2]);
+    // 試作（D-186 ⑤）：全体の小さな絵（同じ状態の番号のときだけ）
+    const o = this.ov;
+    // 小さな絵の 1 画素が画面で何画素になるか。大きく引き伸ばすほど薄く（ovFadeFrom 倍から薄くし、ovFadeTo 倍で使わない）
+    const mag = o && o.view ? view.zoom / o.view.zoom : 0;
+    const alpha = mag <= this.ovFadeFrom ? 1 : mag >= this.ovFadeTo ? 0 : 1 - (mag - this.ovFadeFrom) / (this.ovFadeTo - this.ovFadeFrom);
+    const ovOn = !same && !!o && !!o.view && o.serial === s.serial && alpha > 0;
+    gl.uniform1i(this.u.uOvOn, ovOn ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, ovOn ? o!.tex : null);
+    gl.uniform1i(this.u.uOv, 1);
+    if (ovOn) {
+      const ko = o!.view!.zoom / view.zoom;
+      gl.uniform2f(this.u.uOSize, o!.w, o!.h);
+      gl.uniform1f(this.u.uOK, ko);
+      gl.uniform1f(this.u.uOAlpha, alpha);
+      gl.uniform2f(this.u.uOOff, o!.w / 2 - cx * ko + (view.cx - o!.view!.cx) * o!.view!.zoom, o!.h / 2 - cy * ko + (view.cy - o!.view!.cy) * o!.view!.zoom);
+      this.ovFrames++;
+    }
+    gl.activeTexture(gl.TEXTURE0);
     gl.disable(gl.BLEND);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.BLEND);
     gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
     if (same) this.stats.sameFrames++; else this.stats.motionFrames++;
     return same ? 'same' : 'motion';
   }
@@ -188,10 +224,61 @@ export class MotionImage {
   /** 写しの絵を消す（量を空ける。次に使うとき取り直す） */
   release(): void {
     this.dropTexture();
+    this.dropOverview();
+  }
+
+  // ---- 試作（D-186 ⑤）：全体の小さな絵（動かす間に絵の外に見える所を、空白でなく全体の絵で埋める） ----
+  private ov: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number; view: View | null; serial: number } | null = null;
+  ovFadeFrom = 2;
+  ovFadeTo = 8;
+  /** 小さな絵で埋めたこま（絵の外が見えたこま） */
+  ovFrames = 0;
+  /** 作った回数と、作るのにかかった時間（GPU が描き終えるまで、ms） */
+  ovBuilds: number[] = [];
+
+  get overviewBytes(): number {
+    return this.ov ? this.ov.w * this.ov.h * 4 : 0;
+  }
+
+  /** 小さな絵の描き先（w × h、無ければ作る）を返す。描いたら setOverview で表示と状態の番号を覚える */
+  overviewTarget(w: number, h: number): WebGLFramebuffer {
+    const gl = this.gl;
+    if (this.ov && this.ov.w === w && this.ov.h === h) return this.ov.fbo;
+    this.dropOverview();
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    const fbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.ov = { tex, fbo, w, h, view: null, serial: -1 };
+    return fbo;
+  }
+
+  setOverview(view: View, serial: number): void {
+    if (this.ov) { this.ov.view = { cx: view.cx, cy: view.cy, zoom: view.zoom }; this.ov.serial = serial; }
+  }
+
+  /** 小さな絵が今の状態の番号で使えるか */
+  overviewValid(serial: number): boolean {
+    return !!this.ov && !!this.ov.view && this.ov.serial === serial;
+  }
+
+  dropOverview(): void {
+    const gl = this.gl;
+    if (this.ov && !gl.isContextLost()) { gl.deleteFramebuffer(this.ov.fbo); gl.deleteTexture(this.ov.tex); }
+    this.ov = null;
   }
 
   dispose(): void {
     this.dropTexture();
+    this.dropOverview();
     if (!this.gl.isContextLost()) this.gl.deleteProgram(this.prog);
   }
 }
