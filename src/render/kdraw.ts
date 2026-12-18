@@ -94,6 +94,8 @@ layout(location = 0) in vec2 aCorner;
 // 段階 B-1（D-170）：詰めた番号表で描くとき、この線分の番号（uUseIdx が false なら使わない）
 layout(location = 1) in uint aIdx;
 uniform bool uUseIdx;
+// W-2（D-187）：番号表を使わないとき、gl_InstanceID にこの数を足した番号の線分を描く（ふだんは 0＝今と同じ）
+uniform uint uBase;
 uniform highp sampler2D uLinePos;
 uniform highp usampler2D uLineAttr;
 uniform highp sampler2D uLineDist;
@@ -122,7 +124,7 @@ vec2 offK(vec4 uv, vec2 dd, float t, int kk) {
   ivec2 aJoin_;
   float aDist_;
   uint aColorIndex_, aLayer_, aStyle_;
-  uint inst = uUseIdx ? aIdx : uint(gl_InstanceID);
+  uint inst = uUseIdx ? aIdx : uBase + uint(gl_InstanceID);
   uint b = inst >> ${BLOCK_SHIFT}u;
   int lo = int(texelFetch(uBlock, at(b), 0).x), hi = int(texelFetch(uBlock, at(b + 1u), 0).x);
   // lo..hi の中で start <= inst の最後の区切り
@@ -205,7 +207,7 @@ export interface KProgram {
 export function kProgram(gl: WebGL2RenderingContext): KProgram {
   const prog = link(gl, kVertexSource(), LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uSkip', 'uSkipN']) {
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uBase', 'uSkip', 'uSkipN']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
@@ -228,7 +230,7 @@ export function kProgramKind(gl: WebGL2RenderingContext): KProgram {
   if (uKind != 0 && uKind != kind_) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
   const prog = link(gl, src, LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uKind', 'uSkip', 'uSkipN']) {
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uBase', 'uKind', 'uSkip', 'uSkipN']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
@@ -650,6 +652,7 @@ export class KLines {
     paletteTex: WebGLTexture | null, layerMask: Uint32Array, dashes: Uint32Array,
     cull: { vao: WebGLVertexArrayObject; count: number } | null = null,
     skip: { ranges: Uint32Array; n: number } | null = null,
+    range: readonly [number, number] | null = null,
   ): void {
     if (this.disposed) return;
     const gl = this.gl, u = p.u;
@@ -677,13 +680,18 @@ export class KLines {
     gl.uniform4uiv(u.uDash, dashes);
     // 段階 B-1：詰めた番号表があれば、その番号の線分だけを番号の順に描く（無ければ全部を番号の順に）
     gl.uniform1i(u.uUseIdx, cull ? 1 : 0);
+    // W-2（D-187）：番号の範囲 [from, to) だけを描く（番号の順は同じなので、範囲を順に描けば全部を 1 回で描いたのと同じ絵）
+    const from = !cull && range ? Math.max(0, Math.min(range[0], this.stats.segments)) : 0;
+    const to = !cull && range ? Math.max(from, Math.min(range[1], this.stats.segments)) : this.stats.segments;
+    gl.uniform1ui(u.uBase, from);
     // I-114（D-182、案 A）：細かく描き直した曲線の弦は描かない（無ければ 0 本）
     if (skip && skip.n > 0) gl.uniform4uiv(u.uSkip, skip.ranges);
     gl.uniform1i(u.uSkipN, skip ? skip.n : 0);
     // 番号の入力を使わないときも、整数の型の既定値にしておく（WebGL2 は入力の型が合わないと描かない）
     if (!cull) gl.vertexAttribI4ui(1, 0, 0, 0, 0);
     gl.bindVertexArray(cull ? cull.vao : this.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, cull ? cull.count : this.stats.segments);
+    const count = cull ? cull.count : to - from;
+    if (count > 0) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     gl.bindVertexArray(null);
     // ほかの描画のために、使ったテクスチャの組を外して TEXTURE0 に戻す
     for (let i = 0; i < TEX_NAMES.length; i++) {

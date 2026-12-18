@@ -48,8 +48,11 @@ export interface SpeedGesture {
    */
   pre?: SpeedFrames & { n: number }; post?: SpeedFrames & { n: number }; img?: number;
   /** 計測中：拡大鏡を自分の表・画面用の表（M-3）・そのこまで作り終えた表（M-2）・全部の線で描いたこま */
-  how?: { own: number; share: number; finish: number; full: number; off: number };
+  how?: { own: number; share: number; finish: number; full: number; off: number; reuse: number };
+  /** T-1（D-187）：拡大鏡の絵を最初に描いたこま・描き直したこま・写しただけのこま（T-1 を使ったときだけ） */
+  tile?: { first: TileFrames; rebuild: TileFrames; reuse: TileFrames };
 }
+export type TileFrames = SpeedFrames & { n: number; over33: number; over100: number };
 export interface SpeedPart { label: string; issue: number; done: number }
 export interface SpeedMode { key: string; label: string; gestures: SpeedGesture[]; still: number; settle: number | null; note: string | null; methods: string }
 export interface SpeedReport {
@@ -85,6 +88,9 @@ export function methodNames(line: string, sw: DrawSw): string {
   if (sw.magFinish) on.push('M-2');
   if (sw.magShare) on.push('M-3');
   if (sw.fineCurve) on.push('円の細かい描き直し');
+  if (sw.costBySegs) on.push('I-115 本数の比');
+  if (sw.magTile) on.push('T-1 拡大鏡の絵の使い回し');
+  if (sw.aroundImage) on.push('W-2 まわりの小さな絵');
   const off = [!sw.magWide && !sw.magFinish && !sw.magShare ? '拡大鏡の M なし' : ''].filter(Boolean);
   return on.join('・') + (off.length ? `（${off.join('・')}）` : '');
 }
@@ -92,7 +98,10 @@ export function methodNames(line: string, sw: DrawSw): string {
 /** D-182：アプリでいま入っている描き方の切り替え（開発用の記録と既定） */
 export function actualSw(): DrawSw {
   const s = stage5();
-  return { kCull: s.kCull, motionImage: s.motionImage, magWide: s.magWide, magFinish: s.magFinish, magShare: s.magShare, fineCurve: s.fineCurve };
+  return {
+    kCull: s.kCull, motionImage: s.motionImage, magWide: s.magWide, magFinish: s.magFinish, magShare: s.magShare, fineCurve: s.fineCurve,
+    costBySegs: s.costBySegs, magTile: s.magTile, aroundImage: s.aroundImage,
+  };
 }
 
 /** D-182：描画面の MSAA（頼んだか・端末が実際に使っているか） */
@@ -100,6 +109,9 @@ export function msaaText(R: Renderer): string {
   const real = R.context.getContextAttributes()?.antialias;
   return `MSAA ${R.msaa ? '入りで作った' : '切りで作った（F-3）'}${real === undefined ? '' : `・端末の実際 ${real ? '入' : '切'}`}`;
 }
+/** T-1（D-187）：こまの時間をまとめる（33ms 超・100ms 超の数も） */
+const tileFrames = (t: number[]): TileFrames => ({ ...stats(t), n: t.length, over33: t.filter((x) => x > 33).length, over100: t.filter((x) => x > 100).length });
+
 const stats = (t: number[]): SpeedFrames => {
   const s = timeStats(t);
   return { avg: s.avg, p95: s.p95, max: s.max };
@@ -300,7 +312,8 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
         if (only && !only.includes(gl)) continue;
         const t: number[] = [];
         const tPre: number[] = [], tPost: number[] = [];
-        const how = { own: 0, share: 0, finish: 0, full: 0, off: 0 };
+        const how = { own: 0, share: 0, finish: 0, full: 0, off: 0, reuse: 0 };
+        const tiles = { first: [] as number[], rebuild: [] as number[], reuse: [] as number[] };
         let img = 0;
         const full0 = R.cullInfo.main?.stats.fullFrames ?? 0;
         // 計測中は表示を動かさない（指で点を動かしている）ので、B-2 の「動かす間」にはしない
@@ -319,6 +332,8 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
             const h = R.lastInset.how;
             how[h]++;
             if (h !== 'off') (h === 'full' ? tPre : tPost).push(dt);
+            const tl = R.lastInset.tile;
+            if (tl) tiles[tl].push(dt);
           } else if (main.how !== 'exact') img++;
           else if (sw.kCull) (main.culled ? tPost : tPre).push(dt);
           if (k % 4 === 3 && !(await tick(`${label}：${gl}（${k + 1}/${views.length}）`))) throw new Error('stopped');
@@ -331,6 +346,7 @@ export async function runSpeedCheck(input: SpeedInput, ctl: K2Control, progress?
           full: sw.kCull ? (R.cullOff ? t.length : Math.max(0, full1 - full0)) : null,
           ...(withInset || sw.kCull ? { pre: part(tPre), post: part(tPost) } : {}),
           ...(withInset ? { how } : { img }),
+          ...(withInset && tiles.first.length + tiles.rebuild.length + tiles.reuse.length > 0 ? { tile: { first: tileFrames(tiles.first), rebuild: tileFrames(tiles.rebuild), reuse: tileFrames(tiles.reuse) } } : {}),
         });
         if (motion && !withInset) {
           // 止めた：正確な絵を描く（アプリでは指を離すとすぐ、離さずに止めたら 200ms 待って描く）
@@ -444,8 +460,13 @@ export function speedReportText(r: SpeedReport): string {
         lines.push('    拡大鏡は表を使わない描き方（毎こま全部の線）');
       } else if (gs.how) {
         lines.push(`    拡大鏡の表ができる前（全部の線で描いた）：${ff(gs.pre!)}／できた後：${ff(gs.post!)}`
-          + `（自分の表 ${gs.how.own}・画面用の表〈M-3〉${gs.how.share}・そのこまで作り終えた〈M-2〉${gs.how.finish}・全部の線 ${gs.how.full}）`);
-      } else if (gs.pre) {
+          + `（自分の表 ${gs.how.own}・画面用の表〈M-3〉${gs.how.share}・そのこまで作り終えた〈M-2〉${gs.how.finish}・全部の線 ${gs.how.full}${gs.how.reuse ? `・取っておいた絵を写しただけ〈T-1〉${gs.how.reuse}` : ''}）`);
+      }
+      if (gs.tile) {
+        const tf = (x: TileFrames): string => (x.n ? `${x.n} こま 平均 ${x.avg}ms・95% ${x.p95}ms・最大 ${x.max}ms・33ms超 ${x.over33}・100ms超 ${x.over100}` : 'なし');
+        lines.push(`    T-1 拡大鏡の絵：最初に描いた ${tf(gs.tile.first)}／描き直した ${tf(gs.tile.rebuild)}／写しただけ ${tf(gs.tile.reuse)}`);
+      }
+      if (!gs.how && gs.pre) {
         lines.push(`    画面用の表ができる前（全部を描いた）：${ff(gs.pre)}／できた後：${ff(gs.post!)}${gs.img ? `／絵を見せたこま ${gs.img}` : ''}`);
       }
     }
@@ -556,7 +577,7 @@ export async function runMagCheck(input: SpeedInput, ctl: K2Control, progress?: 
           R.resetMagStats();
           const ins0 = R.cullInfo.inset ? { ...R.cullInfo.inset.stats } : null;
           const t: number[] = [];
-          const how = { own: 0, share: 0, finish: 0, full: 0, off: 0 };
+          const how = { own: 0, share: 0, finish: 0, full: 0, off: 0, reuse: 0 };
           const vs = path(mv, sp);
           for (let k = 0; k < vs.length; k++) {
             const t0 = performance.now();

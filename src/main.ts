@@ -818,7 +818,7 @@ export class App {
   opLog = App.newOpLog();
   static newOpLog() {
     return {
-      mag: { frames: [] as number[], pre: [] as number[], post: [] as number[], how: { own: 0, share: 0, finish: 0, full: 0, off: 0 }, holds: 0 },
+      mag: { frames: [] as number[], pre: [] as number[], post: [] as number[], how: { own: 0, share: 0, finish: 0, full: 0, off: 0, reuse: 0 }, holds: 0, tile: { first: [] as number[], rebuild: [] as number[], reuse: [] as number[] } },
       rotate: { changes: 0, redraws: 0, ms: [] as number[] },
       settle: { waits: [] as number[], draws: [] as number[] },
     };
@@ -2603,11 +2603,13 @@ export class App {
         this.dpr,
       );
       this.logMagFrame();
-    } else this.magFrameAt = 0;
+    } else { this.magFrameAt = 0; this.renderer.dropMagTile(); }
 
     this.textLayer.syncTransform(this.view);
     this.clipTextForMagnifier();
-    this.drawOverlay(magView);
+    // T-1（D-187）：拡大鏡の絵を 1 画素に丸めて写したときは、拡大鏡の中の印・文字もその場所に合わせて描く（計測・吸着の座標は丸めない）
+    const shown = magView ? this.renderer.insetShown : null;
+    this.drawOverlay(magView && shown ? { x: shown.cx, y: shown.cy, zoom: shown.zoom } : magView);
   }
 
   /** 確かめ用（D-182）：ふだんの操作の記録を足す（draw の中で、図面を描いた直後） */
@@ -2635,12 +2637,15 @@ export class App {
     const log = this.opLog.mag;
     const now = performance.now();
     const how = this.renderer.lastInset.how;
+    const tile = this.renderer.lastInset.tile;
     log.how[how]++;
     if (this.magFrameAt) {
       const dt = Math.round((now - this.magFrameAt) * 10) / 10;
       if (log.frames.length < 4000) {
         log.frames.push(dt);
         (how === 'full' ? log.pre : log.post).push(dt);
+        // T-1（D-187）：取っておいた絵を最初に描いた・描き直した・写しただけ、で分ける
+        if (tile) log.tile[tile].push(dt);
       }
     } else log.holds++;
     this.magFrameAt = now;
@@ -2765,11 +2770,12 @@ export class App {
 
   private bindGestures(): void {
     const stage = el('stage');
-    stage.addEventListener('pointerdown', (e) => this.onDown(e as PointerEvent));
+    // W-2（D-187）：指が触れたら、止まっている間に作っていた小さな絵はやめる（操作を待たせない）
+    stage.addEventListener('pointerdown', (e) => { this.renderer.cancelAround(); this.onDown(e as PointerEvent); });
     stage.addEventListener('pointermove', (e) => this.onMove(e as PointerEvent));
     stage.addEventListener('pointerup', (e) => this.onUp(e as PointerEvent));
     stage.addEventListener('pointercancel', (e) => this.onCancel(e as PointerEvent));
-    stage.addEventListener('wheel', (e) => this.onWheel(e as WheelEvent), { passive: false });
+    stage.addEventListener('wheel', (e) => { this.renderer.cancelAround(); this.onWheel(e as WheelEvent); }, { passive: false });
     // アプリを離れたとき（切り替え・通知など）は、指の終わりが届かないことがあるので、途中の操作を捨てる
     const leave = (): void => {
       this.resetGesture();

@@ -5,7 +5,7 @@ import { segsOf } from './segs.ts';
 import { KBuildError, KLines, kPrecheck, kProgram, kProgramKind, type KFallback, type KProgram, type KStats } from './kdraw.ts';
 import { GPU_LINE_BUDGET, NOW_SEG_GPU_BYTES, nowOverBudget } from './budget.ts';
 import { KCull, type CullAsk, needRect, type CullIndex, type Rect } from './kcull.ts';
-import { MotionImage } from './motion.ts';
+import { MotionImage, aroundSize, AROUND_SCALE, AROUND_SPAN } from './motion.ts';
 import { MAX_RANGES, planFine, type FinePlan } from './finecurve.ts';
 
 /**
@@ -515,13 +515,31 @@ export const drawTune = {
   motionSlowMs: 24,
   motionFastMs: 16,
   motionFlipN: 2,
+  /** I-115（D-187）：測った 1 こまと今の表示で描く本数がこの倍以上違えば、本数の比で見積もる（costBySegs のとき） */
+  costSegRatio: 1.5,
+  /** W-2（D-187）：止めてから小さな絵を作り始めるまで（ms）と、何回に分けて作るか（1 回分が作っている途中に触れたときの最大の遅れ） */
+  aroundDelayMs: 400,
+  aroundStrips: 8,
+  /** T-1（D-187）：拡大鏡の絵を取っておく範囲（拡大鏡の縦横の何倍）。2 倍と 3 倍を比べて決める */
+  magTileK: 2,
   magPad: 1.0,
   magLead: 0,
   magFinishMs: 20,
 };
 
 /** 段階 B の開発用の切り替え（stage5 の一部）。mag* は拡大鏡の M-1〜M-3（D-177）。書いていなければ切ってある */
-export interface DrawSw { kCull: boolean; motionImage: boolean; magWide?: boolean; magFinish?: boolean; magShare?: boolean; fineCurve?: boolean }
+export interface DrawSw {
+  kCull: boolean; motionImage: boolean; magWide?: boolean; magFinish?: boolean; magShare?: boolean; fineCurve?: boolean;
+  /** I-115・T-1・W-2（D-187） */
+  costBySegs?: boolean; magTile?: boolean; aroundImage?: boolean;
+}
+
+/** T-1：予算を先に取っておく拡大鏡の大きさ（CSS ピクセル。main.ts の拡大鏡の最大 234 と同じ） */
+export const MAG_TILE_RESERVE_CSS = 234;
+/** T-1：拡大鏡 s × s（デバイスピクセル）のときの取っておく絵の 1 辺（拡大鏡との差を偶数にして、真ん中に置いたとき半画素ずれないように） */
+export function magTileSide(s: number, k = drawTune.magTileK): number {
+  return s + 2 * Math.round(((k - 1) * s) / 2);
+}
 
 /** 拡大鏡の M-1〜M-3 の記録（確かめ用の画面と検査に出す。図面の中身は持たない） */
 export interface MagStats {
@@ -696,6 +714,10 @@ export class Renderer {
       this.probeTargets = null;
       this.dropCull();
       this.motionImg = null;
+      // T-1・W-2（D-187）：取っておいた絵・作りかけの小さな絵も描画面と一緒に消えた（戻ったら作り直す）
+      this.magT = null;
+      this.magTProg = null;
+      this.aroundJob = null;
       // 段階 B-2（D-176）：測りかけの印は描画面と一緒に消えた。測った時間も捨てる（戻ったら測り直す）
       this.costProbe = null;
       this.exactCost = null;
@@ -863,6 +885,10 @@ export class Renderer {
     this.kLines = null;
     this.dropFine();
     this.dropCull();
+    // T-1・W-2（D-187）：図面が変わるので、取っておいた絵は使わない
+    this.dropMagTile();
+    this.cancelAround();
+    this.motionImg?.dropAround();
     this.serial++;
     this.lineVao = null;
     this.triVao = null;
@@ -1167,7 +1193,15 @@ export class Renderer {
     if (!this.swCache || now - this.swCache.at > 500) {
       const s5 = stage5();
       // 円の細かい描き直し（D-182）は、描き方を比べる検査用の描画（check）では使わない（比べる 2 つの描き方で同じ条件にするため）
-      this.swCache = { at: now, v: { kCull: s5.kCull, motionImage: s5.motionImage, magWide: s5.magWide, magFinish: s5.magFinish, magShare: s5.magShare, fineCurve: !this.checkMode && s5.fineCurve } };
+      // I-115・T-1・W-2（D-187）も、比べる検査用の描画（check）では使わない
+      this.swCache = {
+        at: now,
+        v: {
+          kCull: s5.kCull, motionImage: s5.motionImage, magWide: s5.magWide, magFinish: s5.magFinish, magShare: s5.magShare,
+          fineCurve: !this.checkMode && s5.fineCurve,
+          costBySegs: !this.checkMode && s5.costBySegs, magTile: !this.checkMode && s5.magTile, aroundImage: !this.checkMode && s5.aroundImage,
+        },
+      };
     }
     return this.swCache.v;
   }
@@ -1192,9 +1226,11 @@ export class Renderer {
    * 段階 B-2（D-176）：正確な 1 こまを GPU が描き終えるまでの時間。key は状態の番号と画面の大きさ（図面・レイヤ・色・背景・
    * 画素の比・描画面の作り直し・画面の大きさが変われば番号か大きさが変わるので、古い値は使わない）。slow は絵を使う決め
    */
-  private exactCost: { key: string; ms: number; slow: boolean; n: number; streak: number } | null = null;
+  private exactCost: { key: string; ms: number; slow: boolean; n: number; streak: number; segs: number } | null = null;
   /** 測りかけの 1 こま（GPU の印 fenceSync を置き、描き終わりを待たずに後から見に行く。画面の処理は止めない） */
-  private costProbe: { sync: WebGLSync; t0: number; key: string } | null = null;
+  private costProbe: { sync: WebGLSync; t0: number; key: string; segs: number } | null = null;
+  /** I-115（D-187）：本数の比で見積もって決めた回数（絵にした・正確に描いた）と、少ない本数なので見積もらず正確に描いた回数 */
+  readonly costEst = { slow: 0, fast: 0, light: 0 };
   /** 測れなかった回数（GPU の印を置けない・2 秒たっても描き終わりが分からない）。測れなければ値を残さず、本数の決めのまま（D-177） */
   costFails = 0;
   /** 拡大鏡の M-2（D-177）：拡大鏡の中を全部の線で描いたときの時間（key は状態の番号と拡大鏡の大きさ） */
@@ -1203,7 +1239,8 @@ export class Renderer {
   /** 拡大鏡の M-1〜M-3 の記録 */
   readonly magStats: MagStats = { own: 0, share: 0, finish: 0, full: 0, finishTries: 0, finishMiss: 0, finishMs: [], finishSkipUnknown: 0, finishSkipSlow: 0 };
   /** 直近の拡大鏡のこまの描き方（確かめ用の検査で使う）。buildMs はそのこまで表づくりに使った時間 */
-  lastInset: { how: 'off' | 'own' | 'share' | 'finish' | 'full'; buildMs: number } = { how: 'off', buildMs: 0 };
+  /** tile：T-1（D-187）で取っておいた絵を最初に描いた・描き直した・写しただけ（how は描いたときの表の使い方、写しただけなら reuse） */
+  lastInset: { how: 'off' | 'own' | 'share' | 'finish' | 'full' | 'reuse'; buildMs: number; tile?: 'first' | 'rebuild' | 'reuse' } = { how: 'off', buildMs: 0 };
   /** 拡大鏡の M-1：指の進む向き（拡大鏡の中心の動き、図面座標／こま。なめらかにした値）と、前のこまの中心・時刻 */
   private insetMove: { x: number; y: number; vx: number; vy: number; at: number } | null = null;
 
@@ -1219,18 +1256,29 @@ export class Renderer {
   /** 段階 B-2：動かしている間に絵を使うか。同じ状態で時間を測れていれば時間で、まだなら本数で決める */
   private motionWanted(segs: number, W: number, H: number, dpr: number): boolean {
     const c = this.exactCost;
-    if (drawTune.motionByTime && c && c.key === this.costKey(W, H, dpr)) return c.slow;
+    if (drawTune.motionByTime && c && c.key === this.costKey(W, H, dpr)) {
+      // I-115（D-187）：測った 1 こま（例：拡大して表で少しだけ描いた）より今の表示で描く本数がずっと多いなら、
+      // その速い時間をそのまま使わず、本数の比で見積もる。全部を描いても速い本数（motionMinSegs 未満）なら見積もらず正確に描く
+      // （軽い図面で絵にしない）。本数が減る向き（遅いと測ったあと拡大した）は今までどおり（測り直すまで絵。正確な絵を早く出しすぎない）
+      if (this.sw().costBySegs && !c.slow && c.segs > 0 && segs > c.segs * drawTune.costSegRatio) {
+        if (segs < drawTune.motionMinSegs) { this.costEst.light++; return false; }
+        const slow = (c.ms * segs) / c.segs >= drawTune.motionSlowMs;
+        if (slow) this.costEst.slow++; else this.costEst.fast++;
+        return slow;
+      }
+      return c.slow;
+    }
     return segs >= drawTune.motionMinSegs;
   }
 
   /** 段階 B-2（D-176）：いま描いた正確な 1 こまの終わりを GPU の印で後から見て、かかった時間を残す */
-  private probeExactCost(t0: number, key: string): void {
+  private probeExactCost(t0: number, key: string, segs: number): void {
     if (this.costProbe || this.isLost) return;
     const gl = this.gl;
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (!sync) { this.costFails++; return; }
     gl.flush();
-    this.costProbe = { sync, t0, key };
+    this.costProbe = { sync, t0, key, segs };
     const check = (): void => {
       const p = this.costProbe;
       if (!p || p.sync !== sync) return;
@@ -1242,15 +1290,18 @@ export class Renderer {
       this.costProbe = null;
       // 2 秒たっても分からない：測れなかったものとし、値は残さない（前に測った値も、本数の決めもそのまま）
       if (!done) { this.costFails++; return; }
-      this.noteExactCost(p.key, now - p.t0);
+      this.noteExactCost(p.key, now - p.t0, p.segs);
     };
     window.setTimeout(check, 4);
   }
 
-  private noteExactCost(key: string, ms: number): void {
+  private noteExactCost(key: string, ms: number, segs: number): void {
     const c = this.exactCost;
-    if (!c || c.key !== key) {
-      this.exactCost = { key, ms, slow: ms >= drawTune.motionSlowMs, n: 1, streak: 0 };
+    // I-115（D-187）：本数が大きく違う 1 こまは、前の記録の続きにしない（新しい記録として、その時間で決め直す）
+    const r = drawTune.costSegRatio;
+    const other = this.sw().costBySegs && !!c && c.segs > 0 && segs > 0 && (segs > c.segs * r || segs * r < c.segs);
+    if (!c || c.key !== key || other) {
+      this.exactCost = { key, ms, slow: ms >= drawTune.motionSlowMs, n: 1, streak: 0, segs };
       return;
     }
     // 行ったり来たりしないように、遅いと決めたら速いときだけ戻す（あいだの値は前の決めのまま）。
@@ -1258,7 +1309,7 @@ export class Renderer {
     const toward = c.slow ? ms <= drawTune.motionFastMs : ms >= drawTune.motionSlowMs;
     let slow = c.slow, streak = toward ? c.streak + 1 : 0;
     if (streak >= Math.max(1, drawTune.motionFlipN)) { slow = !slow; streak = 0; }
-    this.exactCost = { key, ms, slow, n: c.n + 1, streak };
+    this.exactCost = { key, ms, slow, n: c.n + 1, streak, segs };
   }
 
   /** 拡大鏡の M-2（D-177）：拡大鏡の中を全部の線で描いた時間を、GPU の印で後から見て残す（画面の処理は止めない） */
@@ -1338,7 +1389,8 @@ export class Renderer {
    */
   private finePlan(view: View, w: number, h: number, dpr: number, widthScale: number, inset: boolean): FinePlan | null {
     const scene = this.scene;
-    if (!scene || !this.sw().fineCurve || this.lineHook || this.kindFilter) return null;
+    // W-2 の小さな絵（noFine）は動かす間だけの近似の絵なので、細かく描き直さない（画面用の細かい曲線をこわさない）
+    if (!scene || !this.sw().fineCurve || this.lineHook || this.kindFilter || this.noFine) return null;
     const slot = inset ? this.fine.inset : this.fine.main;
     const key = `${this.serial}|${view.cx}|${view.cy}|${view.zoom}|${w}|${h}|${dpr}|${widthScale}`;
     if (slot.key === key) {
@@ -1415,6 +1467,66 @@ export class Renderer {
   /** 段階 B-2：動かす間の絵の様子（確かめ用の画面と検査に出す） */
   get motionInfo(): { img: MotionImage | null; off: string | null } {
     return { img: this.motionImg, off: this.motionOff };
+  }
+
+  /** T-1（D-187）：表を作るときに先に取った拡大鏡の絵の量（これより大きい絵は作らない。表を作り直すまで変わらない） */
+  private tileReserved = 0;
+  /** W-2（D-187）：表を作るときに先に取った小さな絵の量 */
+  private aroundReserved = 0;
+
+  /** 端末が実際に MSAA を使っているか（F-3 で頼まなくても使うことがあるので、描画面に聞く） */
+  get msaaActual(): boolean {
+    return this.gl.getContextAttributes()?.antialias ?? this.msaa;
+  }
+
+  /**
+   * B-1 の表を作る前に予算から先に取っておく量（バイト）：B-2 の絵、W-2 の小さな絵、T-1 の拡大鏡の絵。
+   * 表はこれを除いた残りで作るので、全部を一緒に使っても GPU の線データの予算の中に収まる（D-187）
+   */
+  private extraReserve(): { total: number; around: number; tile: number } {
+    const sw = this.sw();
+    const W = this.canvas.width, H = this.canvas.height;
+    let img = 0, around = 0, tile = 0;
+    if (sw.motionImage) {
+      img = MotionImage.bytesFor(W, H);
+      if (sw.aroundImage) { const [w, h] = aroundSize(W, H); around = w * h * 4; }
+    }
+    if (sw.magTile && !this.msaaActual) {
+      const side = magTileSide(Math.round(MAG_TILE_RESERVE_CSS * (this.lastDpr || 1)));
+      tile = side * side * 4;
+    }
+    return { total: img + around + tile, around, tile };
+  }
+
+  /**
+   * W-2・T-1（D-187）：bytes の絵を GPU に持ってよいか。B-1 の表があれば、表を作るときに先に取った量の中だけ。
+   * 表が無ければ、K の表・B-2 の絵・もう 1 つの絵と合わせて予算の中か
+   */
+  private extraFits(kind: 'around' | 'tile', bytes: number): boolean {
+    if (this.kCull || this.kCullInset) {
+      const have = kind === 'tile' ? this.tileReserved : this.aroundReserved;
+      if (bytes <= have) return true;
+      // 表を作ったあとで切り替えが入った（先に取った量が今の切り替えより少ない）：表を捨て、次のこまで先に取る量を数え直して作り直す
+      const rs = this.extraReserve();
+      if ((kind === 'tile' ? rs.tile : rs.around) > have) this.dropCull();
+      return false;
+    }
+    const other = kind === 'tile' ? (this.motionImg?.aroundBytes ?? 0) : this.magTileBytes;
+    const img = this.sw().motionImage ? MotionImage.bytesFor(this.canvas.width, this.canvas.height) : 0;
+    return img + other + bytes <= this.extraBudget();
+  }
+
+  /** 確かめ用：GPU に足して持っている量（B-1 の表・B-2 の絵・W-2 の小さな絵・T-1 の拡大鏡の絵、バイト）と、予算に使える量 */
+  get extraBytes(): { cull: number; cullPeak: number; motion: number; around: number; tile: number; budget: number; reserved: number } {
+    return {
+      cull: (this.kCull?.gpuBytes ?? 0) + (this.kCullInset?.gpuBytes ?? 0),
+      cullPeak: (this.kCull?.peakGpuBytes ?? 0) + (this.kCullInset?.peakGpuBytes ?? 0),
+      motion: this.motionImg?.gpuBytes ?? 0,
+      around: this.motionImg?.aroundBytes ?? 0,
+      tile: this.magTileBytes,
+      budget: this.extraBudget(),
+      reserved: this.extraReserve().total,
+    };
   }
 
   /** 段階 B-1・B-2 が GPU に足して持てる量（K の表・今の描き方の線データと合わせて GPU の線データの予算の中） */
@@ -1622,8 +1734,11 @@ export class Renderer {
     if (n < drawTune.cullMinSegs) { this.cullOff = '線分が少ない（全部を描いても速い）'; return null; }
     const have = inset ? this.kCullInset : this.kCull;
     if (have) { this.cullOff = null; return have; }
-    // 予算：B-2 の絵の分を先に取り、残りを画面用 3：拡大鏡用 1 に分ける（どちらも 2 つずつ持つので 8 バイト／本）
-    const img = this.sw().motionImage ? MotionImage.bytesFor(this.canvas.width, this.canvas.height) : 0;
+    // 予算：B-2 の絵（と W-2 の小さな絵・T-1 の拡大鏡の絵）の分を先に取り、残りを画面用 3：拡大鏡用 1 に分ける（どちらも 2 つずつ持つので 8 バイト／本）
+    const rs = this.extraReserve();
+    this.tileReserved = rs.tile;
+    this.aroundReserved = rs.around;
+    const img = rs.total;
     const left = Math.max(0, this.extraBudget() - img);
     const cap = Math.min(Math.floor(n / 2), inset ? Math.floor(drawTune.cullMaxSegs / 4) : drawTune.cullMaxSegs, Math.floor((left * (inset ? 0.25 : 0.75)) / 8));
     if (Math.floor(n / 2) < 65536) { this.cullOff = '線分が少ない（全部を描いても速い）'; return null; }
@@ -1672,10 +1787,14 @@ export class Renderer {
     // 段階 B-2：同じ表示なら写しを置く。指で動かしている間で、正確に描くと遅い表示なら、写しをずらして見せる
     const m = this.motionFor(W, H);
     const segs = this.segsFor(view, W, H, dpr);
+    // W-2：動かし始めたら、作りかけの小さな絵はやめる（これ以上 GPU に頼まない）
+    if (this.motion && this.aroundJob) this.cancelAround();
     if (m && m.valid(this.serialFor(dpr), W, H) && (m.sameView(view) || (this.motion && this.motionWanted(segs, W, H, dpr)))) {
       const how = m.draw(view, this.background);
       this.lastFrame = { how, segs: 0, culled: false };
       gl.viewport(0, 0, W, H);
+      // W-2：止まっていて写しを置いただけのときも、小さな絵が無ければ（捨てた・切り替えた直後など）作る
+      if (!this.motion && how !== 'motion' && this.sw().aroundImage) this.scheduleAround(view, dpr);
       return;
     }
     const t0 = performance.now();
@@ -1684,14 +1803,130 @@ export class Renderer {
       m.stats.exactFrames++;
       m.capture(view, this.serialFor(dpr), W, H);
       // 絵を使える形のときだけ測る（確かめ用の描画面・切り替え OFF では測らない）
-      this.probeExactCost(t0, this.costKey(W, H, dpr));
+      this.probeExactCost(t0, this.costKey(W, H, dpr), segs);
+      // W-2（D-187）：止まって正確に描いたら、少し待ってこの場所のまわりの小さな絵を作る（同じ場所・同じ状態で作ってあれば作らない）
+      if (!this.motion && this.sw().aroundImage) this.scheduleAround(view, dpr);
     }
+  }
+
+  // ---- W-2（D-187）：止めた場所のまわりの小さな絵 ----
+  /** 作る予定・作っている途中（null なら何もしていない）。gen は始めた順の番号（やめたら古い番号の続きは何もしない） */
+  private aroundJob: { gen: number; view: View; dpr: number; serial: number; strip: number; t0: number; timer: number; sync: WebGLSync | null; stripT0: number } | null = null;
+  private aroundGen = 0;
+
+  /** W-2：作る予定・作りかけをやめる（指が触れた・動かし始めた・図面や状態が変わった）。GPU に頼み済みの分は待たない */
+  cancelAround(): void {
+    const j = this.aroundJob;
+    if (!j) return;
+    this.aroundJob = null;
+    clearTimeout(j.timer);
+    if (j.sync && !this.gl.isContextLost()) this.gl.deleteSync(j.sync);
+    // 作り始めていれば（帯を 1 つでも頼んだ）、その絵は使わない
+    if (j.strip > 0 || j.sync) { this.motionImg?.abortAround(); if (this.motionImg) this.motionImg.around.aborted++; }
+  }
+
+  private scheduleAround(view: View, dpr: number): void {
+    const m = this.motionImg;
+    if (!m) return;
+    const serial = this.serialFor(dpr);
+    const have = m.aroundView;
+    if (have && have.ready && have.serial === serial && have.view.cx === view.cx && have.view.cy === view.cy && have.view.zoom === (view.zoom * AROUND_SCALE) / AROUND_SPAN) return;
+    // 同じ場所・同じ状態の小さな絵を作っている途中なら、そのまま続ける
+    const cur = this.aroundJob;
+    if (cur && cur.serial === serial && cur.dpr === dpr && cur.view.cx === view.cx && cur.view.cy === view.cy && cur.view.zoom === view.zoom) return;
+    this.cancelAround();
+    const gen = ++this.aroundGen;
+    const job = { gen, view: { ...view }, dpr, serial, strip: 0, t0: 0, timer: 0, sync: null as WebGLSync | null, stripT0: 0 };
+    job.timer = window.setTimeout(() => this.stepAround(gen), drawTune.aroundDelayMs);
+    this.aroundJob = job;
+  }
+
+  /**
+   * W-2：小さな絵を aroundStrips 回に分けて 1 回分ずつ GPU に頼む。前の回を GPU が描き終えたか印で見て（待たない。まだなら少しあとで見に来る）、
+   * 描き終えていれば次の回を頼む。指が触れたら cancelAround でやめるので、GPU に積まれるのはいつも 1 回分まで。
+   * K の図面は線分を番号の範囲で分ける（1 回に頂点も画素も約 1/n。横の帯で分けると毎回全部の線分の頂点を計算するので軽くならない）
+   */
+  private stepAround(gen: number): void {
+    const j = this.aroundJob;
+    if (!j || j.gen !== gen) return;
+    j.timer = 0;
+    const m = this.motionImg;
+    const gl = this.gl;
+    if (this.isLost || !m || !this.scene || this.motion || !this.sw().aroundImage || this.serialFor(j.dpr) !== j.serial) { this.cancelAround(); return; }
+    if (j.sync) {
+      const st = gl.clientWaitSync(j.sync, 0, 0);
+      if (st === gl.TIMEOUT_EXPIRED) {
+        // まだ描き終えていない。15 秒たっても分からなければやめる（GPU が遅いと 1 回分に数秒かかることがある。描画面を取り上げられたときは上でやめる）
+        if (performance.now() - j.stripT0 > 15000) { this.cancelAround(); return; }
+        j.timer = window.setTimeout(() => this.stepAround(gen), 4);
+        return;
+      }
+      gl.deleteSync(j.sync);
+      j.sync = null;
+      const ms = performance.now() - j.stripT0;
+      if (m.around.stripMs.length >= 200) m.around.stripMs.shift();
+      m.around.stripMs.push(Math.round(ms * 10) / 10);
+      if (j.strip >= drawTune.aroundStrips) {
+        // 全部の帯を描き終えた：使えるようにする
+        m.setAround(j.serial);
+        m.around.builds++;
+        if (m.around.buildMs.length >= 50) m.around.buildMs.shift();
+        m.around.buildMs.push(Math.round((performance.now() - j.t0) * 10) / 10);
+        this.aroundJob = null;
+        return;
+      }
+    }
+    const W = this.canvas.width, H = this.canvas.height;
+    const [w, h] = aroundSize(W, H);
+    if (j.strip === 0) {
+      if (!this.extraFits('around', w * h * 4)) { m.around.failed = 'GPU の予算が足りない'; this.aroundJob = null; return; }
+      j.t0 = performance.now();
+    }
+    const av: View = { cx: j.view.cx, cy: j.view.cy, zoom: (j.view.zoom * AROUND_SCALE) / AROUND_SPAN };
+    const fb = j.strip === 0 ? m.beginAround(w, h, av, j.serial) : m.aroundTarget;
+    if (!fb) { this.aroundJob = null; return; }
+    const n = drawTune.aroundStrips;
+    const keepFrame = this.lastFrame;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.viewport(0, 0, w, h);
+    // 分け方：K で描く図面は線分を番号の範囲で n 回に分ける（1 回に頂点も画素も約 1/n）。
+    // K でない図面は絵を横の帯 n 本に分ける（画素だけ 1/n。K でない図面は線分が少ないので頂点は軽い）
+    const segs = this.kLines && this.kProg && !this.lineHook ? this.kLines.stats.segments : 0;
+    if (segs > 0) {
+      this.aroundPart = { first: j.strip === 0, last: j.strip === n - 1, range: [Math.floor((segs * j.strip) / n), Math.floor((segs * (j.strip + 1)) / n)] };
+    } else {
+      const y0 = Math.floor((h * j.strip) / n), y1 = Math.floor((h * (j.strip + 1)) / n);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, y0, w, Math.max(1, y1 - y0));
+    }
+    // B-1 の表は使わない（画面用の表の範囲の外を描くので。表を作り直さないよう probe で描く）。線の太さは画面と同じ見え方
+    this.probe = true;
+    this.noFine = true;
+    try {
+      this.paint(av, 0, 0, w, h, j.dpr * AROUND_SCALE);
+    } finally {
+      this.probe = false;
+      this.noFine = false;
+      this.aroundPart = null;
+      this.lastFrame = keepFrame;
+      gl.disable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+    }
+    j.strip++;
+    j.stripT0 = performance.now();
+    j.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    if (!j.sync) { this.cancelAround(); return; }
+    j.timer = window.setTimeout(() => this.stepAround(gen), 4);
   }
 
   /** 確かめ用（B-0）：描く部分。ふだんは全部 */
   private parts = { fills: true, lines: true, dots: true };
-  /** 確かめ用（B-0）：true のあいだは B-1 の表を使わない（今の描き方の内訳を測るため） */
+  /** 確かめ用（B-0）：true のあいだは B-1 の表を使わない（今の描き方の内訳を測るため）。W-2 の小さな絵を描くときも */
   private probe = false;
+  /** W-2：true のあいだは曲線を細かく描き直さない */
+  private noFine = false;
 
   /**
    * 確かめ用（B-0、D-170）：描く部分（塗り・線・実点）を選んで、B-1 の表も B-2 の絵も使わずに 1 こまを描く。
@@ -1868,6 +2103,17 @@ export class Renderer {
    */
   drawInset(view: View, x: number, y: number, w: number, h: number, dpr: number): void {
     if (this.isLost) return;
+    this.insetShown = null;
+    // T-1（D-187）：取っておいた正確な絵から写す（使えないとき・失敗したときは下の今の描き方）
+    if (this.sw().magTile && !this.probe && !this.lineHook && !this.kindFilter) {
+      try {
+        if (this.drawInsetTiled(view, x, y, w, h, dpr)) return;
+      } catch {
+        this.magTStats.fails++;
+        this.dropMagTile();
+      }
+      this.insetShown = null;
+    }
     const gl = this.gl;
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(x, y, w, h);
@@ -1885,13 +2131,165 @@ export class Renderer {
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
 
+  // ---- T-1（D-187）：拡大鏡の正確な絵の使い回し ----
+  private magT: { tex: WebGLTexture; fbo: WebGLFramebuffer; tw: number; th: number; view: View | null; key: string } | null = null;
+  private magTProg: WebGLProgram | null = null;
+  private magTU: Record<string, WebGLUniformLocation | null> = {};
+  /**
+   * 拡大鏡の絵が実際に見せている場所（図面座標。写す位置を 1 画素に丸めたぶん、拡大鏡の中心からずれる）。
+   * 画面の側は、拡大鏡の中の印・文字をこの場所に合わせて描く（計測・吸着の座標は丸めない）。T-1 で写していないときは null
+   */
+  insetShown: { cx: number; cy: number; zoom: number } | null = null;
+  /**
+   * T-1 の記録：写しただけのこま・描き直したこま（最初の 1 回 first とそれ以外 rebuild）・使わなかったこま（MSAA あり・予算・失敗）、
+   * 時間（ms、命令を出し終えるまで。GPU が描き終えるまでは画面の側の 1 こまの時間で見る）、丸めの最大（デバイス画素）
+   */
+  readonly magTStats = { reuse: 0, first: 0, rebuild: 0, skipped: 0, fails: 0, buildMs: [] as number[], reuseMs: [] as number[], maxRound: 0, skipWhy: '' };
+
+  get magTileBytes(): number {
+    return this.magT ? this.magT.tw * this.magT.th * 4 : 0;
+  }
+
+  /** D-187：切り替えを替えたとき、B-1 の表・取っておいた絵・小さな絵を捨てる（次に要るとき予算を取り直して作る） */
+  resetExtras(): void {
+    this.dropCull();
+    this.dropMagTile();
+    this.cancelAround();
+    this.motionImg?.dropAround();
+  }
+
+  /** 取っておいた拡大鏡の絵を消す（拡大鏡を閉じたとき・図面が変わったとき） */
+  dropMagTile(): void {
+    const gl = this.gl;
+    if (this.magT && !gl.isContextLost()) { gl.deleteFramebuffer(this.magT.fbo); gl.deleteTexture(this.magT.tex); }
+    this.magT = null;
+  }
+
+  /**
+   * T-1：拡大鏡を、取っておいた正確な絵から 1 画素ずつ写す（拡大・縮小しない）。絵は拡大鏡と同じ倍率・同じ描き方で、
+   * 拡大鏡の縦横 MAG_TILE_K 倍の範囲を描いたもの。拡大鏡の範囲が絵の中に収まらない・状態（図面・レイヤ・線色・背景・画素の比・
+   * 画面の大きさ・倍率・細かい描き直しの入り切り）が違うときは、その場所で描き直す。写す位置は 1 画素単位に丸め、
+   * 実際に見せている場所を insetShown に残す。使えないとき（MSAA あり・予算の外・作れない）は false（今の描き方で描く）
+   */
+  private drawInsetTiled(view: View, x: number, y: number, w: number, h: number, dpr: number): boolean {
+    const gl = this.gl;
+    const st = this.magTStats;
+    if (this.msaaActual) { st.skipped++; st.skipWhy = 'MSAA あり'; return false; }
+    const tw = magTileSide(w), th = magTileSide(h);
+    if (!this.extraFits('tile', tw * th * 4)) { st.skipped++; st.skipWhy = 'GPU の予算'; this.dropMagTile(); return false; }
+    const t1 = performance.now();
+    const key = `${this.serialFor(dpr)}|${view.zoom}|${dpr}|${tw}x${th}|${this.canvas.width}x${this.canvas.height}|${this.sw().fineCurve ? 1 : 0}`;
+    let t = this.magT;
+    if (!t || t.tw !== tw || t.th !== th) {
+      this.dropMagTile();
+      while (gl.getError() !== gl.NO_ERROR) { /* 前の誤りを読み捨てる */ }
+      const tex = gl.createTexture();
+      const fbo = gl.createFramebuffer();
+      if (!tex || !fbo) { if (tex) gl.deleteTexture(tex); if (fbo) gl.deleteFramebuffer(fbo); st.fails++; st.skipWhy = '作れない'; return false; }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, tw, th);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      const fbs = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      const ok = fbs === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const err = gl.getError();
+      if (!ok || err !== gl.NO_ERROR) {
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(tex);
+        st.fails++;
+        st.skipWhy = `作れない（GL ${err}・${fbs}・${tw}x${th}）`;
+        return false;
+      }
+      t = this.magT = { tex, fbo, tw, th, view: null, key: '' };
+    }
+    const inside = (tv: View): boolean => {
+      // 拡大鏡の範囲（図面座標）が絵の範囲の中か（端に 1 画素の余裕）
+      const hx = (w / 2 + 1) / view.zoom, hy = (h / 2 + 1) / view.zoom;
+      const tx = tw / 2 / tv.zoom, ty = th / 2 / tv.zoom;
+      return Math.abs(view.cx - tv.cx) + hx <= tx && Math.abs(view.cy - tv.cy) + hy <= ty;
+    };
+    let built = false;
+    if (t.key !== key || !t.view || !inside(t.view)) {
+      // 描き直す：今の拡大鏡の中心を真ん中にして、拡大鏡と同じ倍率・線の太さで（拡大鏡と同じ描き方。表は拡大鏡用のもの）
+      const first = !t.view;
+      const tv = { cx: view.cx, cy: view.cy, zoom: view.zoom };
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo);
+      gl.viewport(0, 0, tw, th);
+      this.insetVp = [tw, th];
+      this.lastInset = { how: 'off', buildMs: 0 };
+      try {
+        this.paint(tv, 0, 0, tw, th, dpr, 1.6, true);
+      } finally {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      }
+      t.view = tv;
+      t.key = key;
+      built = true;
+      if (first) st.first++; else st.rebuild++;
+      this.lastInset = { ...this.lastInset, tile: first ? 'first' : 'rebuild' };
+    } else {
+      st.reuse++;
+      this.lastInset = { how: 'reuse', buildMs: 0, tile: 'reuse' };
+    }
+    // 絵の画素 → 画面の画素：拡大鏡の左下 (x, y) が、絵の (ox, oy) に当たる
+    const fx = (view.cx - t.view!.cx) * view.zoom + tw / 2 - w / 2;
+    const fy = (view.cy - t.view!.cy) * view.zoom + th / 2 - h / 2;
+    const ox = Math.round(fx), oy = Math.round(fy);
+    st.maxRound = Math.max(st.maxRound, Math.abs(fx - ox), Math.abs(fy - oy));
+    // 見せている場所：丸めたぶんだけ中心がずれる（図面座標）
+    this.insetShown = { cx: view.cx + (ox - fx) / view.zoom, cy: view.cy + (oy - fy) / view.zoom, zoom: view.zoom };
+    if (!this.magTProg) {
+      this.magTProg = link(gl, `#version 300 es
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`, `#version 300 es
+precision highp float;
+uniform highp sampler2D uT;
+uniform ivec2 uOff;
+out vec4 c;
+void main() { c = texelFetch(uT, ivec2(gl_FragCoord.xy) + uOff, 0); }`);
+      for (const n of ['uT', 'uOff']) this.magTU[n] = gl.getUniformLocation(this.magTProg, n);
+    }
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(x, y, w, h);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.useProgram(this.magTProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.uniform1i(this.magTU.uT, 0);
+    // gl_FragCoord は画面の画素。拡大鏡の左下 (x, y) → 絵の (ox, oy)
+    gl.uniform2i(this.magTU.uOff, ox - x, oy - y);
+    gl.bindVertexArray(null);
+    gl.disable(gl.BLEND);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.BLEND);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.disable(gl.SCISSOR_TEST);
+    const ms = Math.round((performance.now() - t1) * 10) / 10;
+    const into = built ? st.buildMs : st.reuseMs;
+    if (into.length >= 500) into.shift();
+    into.push(ms);
+    return true;
+  }
+
+  /**
+   * W-2（D-187）：小さな絵を何回かに分けて描くとき、この回に描く分（null＝全部を 1 回で）。
+   * 線分は番号の範囲で分ける。番号の順に描くので、全部の回を描き終えると 1 回で描いたのと同じ絵になる。
+   * 1 回目だけ下地を消して塗りを描き、最後の回だけ実点を描く（1 回で描くときと同じ重なりの順）
+   */
+  private aroundPart: { first: boolean; last: boolean; range: readonly [number, number] } | null = null;
+
   /** 左下が (x, y)、大きさ w × h のビューポート（デバイスピクセル）に描く */
   private paint(view: View, x: number, y: number, w: number, h: number, dpr: number, widthScale = 1, inset = false): void {
     const gl = this.gl;
     if (!inset) this.lastFrame = { how: 'exact', segs: 0, culled: false };
 
-    gl.clearColor(this.background[0], this.background[1], this.background[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    const part = this.aroundPart;
+    if (!part || part.first) {
+      gl.clearColor(this.background[0], this.background[1], this.background[2], 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
 
     const sx = (2 * view.zoom) / w;
     const sy = (2 * view.zoom) / h;
@@ -1899,7 +2297,7 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.paletteTex);
 
-    if (this.triCount > 0 && this.parts.fills) {
+    if (this.triCount > 0 && this.parts.fills && (!part || part.first)) {
       // パレットに塗り用の色が続いていれば、塗りはそちらで描く
       const colors = this.scene?.colorGroup?.length ?? 0;
       const fillOffset = colors > 0 && this.palette.length >= colors * 8 ? colors : 0;
@@ -1949,7 +2347,7 @@ export class Renderer {
           gl.useProgram(kp.prog);
           gl.uniform1i(kp.u.uKind, this.kindFilter);
         }
-        this.kLines.draw(kp, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes, cull, skip);
+        this.kLines.draw(kp, view, x, y, w, h, dpr, widthScale, this.paletteTex, this.layerMask, this.dashes, cull, skip, part ? part.range : null);
         gl.useProgram(this.lineProg);
       } else if (this.lineCount > 0) {
         if (!inset) this.lastFrame = { how: 'exact', segs: this.lineCount, culled: false };
@@ -1966,7 +2364,7 @@ export class Renderer {
         gl.uniform2f(this.uLine.center, view.cx, view.cy);
       }
       // 実点は線の上に描く
-      if (this.dotCount > 0 && this.dotVao && this.parts.dots) {
+      if (this.dotCount > 0 && this.dotVao && this.parts.dots && (!part || part.last)) {
         gl.bindVertexArray(this.dotVao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.dotCount);
       }

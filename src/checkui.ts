@@ -11,6 +11,7 @@ import { BACKGROUND_RGB, buildPalette } from './render/theme.ts';
 import { CPU_OFF, CPU_ON, cpuMode, modeCode, sameCpuMode, setStage5Dev, stage5, stage5DevRaw } from './stage5.ts';
 import { actualSw, methodNames, msaaText, runMagCheck, magReportText, runSpeedCheck, speedReportText } from './mcheck.ts';
 import { timeStats } from './render/kcull.ts';
+import { drawTune } from './render/renderer.ts';
 import { loadRecent } from './storage.ts';
 import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -99,7 +100,8 @@ function kmText(app: App, sc: NonNullable<App['scene']>): string {
     + `・図形 ${sc.entities.count.toLocaleString()} 個・一部未表示の原因 ${causes}・開くのにかかった時間 ${open}`
     + ` ／ 段階B：ふだんは B-1 ${s5.kCull ? '入' : '切'}・B-2 ${s5.motionImage ? '入' : '切'}・${bText(app)}`
     + ` ／ D-182：拡大鏡 M-1 ${s5.magWide ? '入' : '切'}・M-2 ${s5.magFinish ? '入' : '切'}・M-3 ${s5.magShare ? '入' : '切'}`
-    + `・円の細かい描き直し ${s5.fineCurve ? '入' : '切'}・止めた判定 S-1 ${s5.quickSettle ? '入' : '切'}・${msaaText(app.renderer)}`;
+    + `・円の細かい描き直し ${s5.fineCurve ? '入' : '切'}・止めた判定 S-1 ${s5.quickSettle ? '入' : '切'}・${msaaText(app.renderer)}`
+    + ` ／ D-187：I-115 本数の比 ${s5.costBySegs ? '入' : '切'}・T-1 拡大鏡の絵の使い回し ${s5.magTile ? `入（範囲 ${drawTune.magTileK} 倍）` : '切'}${s5.magTile && app.renderer.msaaActual ? '（MSAA が入っているので働かない）' : ''}・W-2 まわりの小さな絵 ${s5.aroundImage ? '入' : '切'}`;
 }
 
 /** D-170：段階 B-1・B-2 の様子（使えているか・使えない理由・持っている量） */
@@ -119,6 +121,22 @@ function bText(app: App): string {
 }
 
 /** D-182：ふだんの操作の記録（この図面を開いてから。数と時間だけ） */
+/** D-187：I-115・T-1・W-2 の様子と、GPU に足して持っている量（数えた量。端末の実メモリではない） */
+function extraText(app: App): string {
+  const R = app.renderer;
+  const e = R.extraBytes;
+  const mb = (b: number): string => (b / 1048576).toFixed(1);
+  const t = R.magTStats;
+  const a = R.motionInfo.img?.around;
+  const c = R.costEst;
+  return `I-115 本数の比で決めた：絵 ${c.slow}・正確 ${c.fast}・少ない本数で正確 ${c.light}`
+    + ` ／ T-1（範囲 ${drawTune.magTileK} 倍）：写した ${t.reuse}・最初 ${t.first}・描き直し ${t.rebuild}・使わなかった ${t.skipped}${t.skipWhy ? `（${t.skipWhy}）` : ''}・失敗 ${t.fails}・丸め最大 ${t.maxRound.toFixed(2)} 画素`
+    + ` ／ W-2：作った ${a?.builds ?? 0}・途中でやめた ${a?.aborted ?? 0}・使ったこま ${a?.frames ?? 0}${a?.failed ? `・作れない（${a.failed}）` : ''}`
+    + `${a && a.stripMs.length ? `・1 回分（${drawTune.aroundStrips} 回に分けて作る）平均 ${timeStats(a.stripMs).avg}ms 最大 ${timeStats(a.stripMs).max}ms` : ''}`
+    + `${a && a.buildMs.length ? `・作り終えるまで 平均 ${timeStats(a.buildMs).avg}ms 最大 ${timeStats(a.buildMs).max}ms` : ''}`
+    + ` ／ GPU に足した量（数えた量）：表 ${mb(e.cull)}MB（最大 ${mb(e.cullPeak)}）・B-2 の絵 ${mb(e.motion)}・W-2 ${mb(e.around)}・T-1 ${mb(e.tile)}・予算の残り ${mb(e.budget)}MB・先に取る量 ${mb(e.reserved)}MB`;
+}
+
 function opLogText(app: App): string {
   const log = app.opLog;
   const st = (a: number[]): string => {
@@ -141,7 +159,10 @@ function opLogText(app: App): string {
     `  長押し ${log.mag.holds} 回・${st(log.mag.frames)}`,
     `  拡大鏡の表ができる前（全部の線で描いた）：${st(log.mag.pre)}`,
     `  できた後：${st(log.mag.post)}`,
-    `  描き方の内訳：自分の表 ${h.own}・画面用の表〈M-3〉${h.share}・そのこまで作り終えた〈M-2〉${h.finish}・全部の線 ${h.full}`,
+    `  描き方の内訳：自分の表 ${h.own}・画面用の表〈M-3〉${h.share}・そのこまで作り終えた〈M-2〉${h.finish}・全部の線 ${h.full}・取っておいた絵を写しただけ〈T-1〉${h.reuse}`
+      + `（内訳の合計は、こまの間隔の数＋長押しの最初のこま ${log.mag.holds}。最初のこまは前のこまが無いので間隔に入らない）`,
+    `  T-1 拡大鏡の絵：最初に描いた ${st(log.mag.tile.first)}／描き直した ${st(log.mag.tile.rebuild)}／写しただけ ${st(log.mag.tile.reuse)}`,
+    `  ${extraText(app)}`,
     '□ 画面の縦横（大きさ）が変わった時',
     `  変わった ${log.rotate.changes} 回・正確に描き直した ${log.rotate.redraws} 回・変わってから描き直して次のこままで：${tm(log.rotate.ms)}`,
     '□ 指を離さず止めた時',
@@ -192,6 +213,10 @@ export function addCheckTools(app: App): void {
     '<button type="button" class="chip small" id="btn-check-msaa"></button>',
     '<button type="button" class="chip small" id="btn-check-fine"></button>',
     '<button type="button" class="chip small" id="btn-check-settle"></button>',
+    '<button type="button" class="chip small" id="btn-check-costsegs"></button>',
+    '<button type="button" class="chip small" id="btn-check-magtile"></button>',
+    '<button type="button" class="chip small" id="btn-check-magtilek"></button>',
+    '<button type="button" class="chip small" id="btn-check-around"></button>',
     '<button type="button" class="chip small" id="btn-check-oplog">ふだんの操作の記録をコピー（拡大鏡・縦横・指を止めた時）</button>',
     '</div>',
     '<p class="sub check-result" id="check-result"></p>',
@@ -218,8 +243,18 @@ export function addCheckTools(app: App): void {
   // D-182：円の細かい描き直し（I-114 案 A）と止めた判定（S-1）の入り・切りを、その端末だけで替えて比べる（読み込み直しは要らない）
   const fineBtn = box.querySelector<HTMLButtonElement>('#btn-check-fine')!;
   const settleBtn = box.querySelector<HTMLButtonElement>('#btn-check-settle')!;
+  // D-187：I-115・T-1・W-2 の入り・切り（その端末だけ。T-1・W-2 は GPU の予算を取り直すため、表を作り直す）
+  const d187 = [
+    ['btn-check-costsegs', 'costBySegs', 'I-115 本数の比で見積もる'],
+    ['btn-check-magtile', 'magTile', 'T-1 拡大鏡の絵の使い回し'],
+    ['btn-check-around', 'aroundImage', 'W-2 まわりの小さな絵'],
+  ] as const;
+  // D-187（T-1）：拡大鏡の絵を取っておく範囲（拡大鏡の縦横の 2 倍・3 倍）を比べる。その場だけ（開き直すと 2 倍）
+  const tileKBtn = box.querySelector<HTMLButtonElement>('#btn-check-magtilek')!;
   const toggleText = (): void => {
     const s5 = stage5();
+    for (const [id, key, name] of d187) box.querySelector<HTMLButtonElement>(`#${id}`)!.textContent = s5[key] ? `${name}を切る（いまは入）` : `${name}を入れる（いまは切）`;
+    tileKBtn.textContent = `T-1 の絵の範囲を ${drawTune.magTileK === 2 ? 3 : 2} 倍にする（いまは ${drawTune.magTileK} 倍。アプリを開き直すと 2 倍）`;
     fineBtn.textContent = s5.fineCurve ? '円の細かい描き直しを切る（いまは入）' : '円の細かい描き直しを入れる（いまは切）';
     settleBtn.textContent = s5.quickSettle ? '止めた判定 S-1 を切る（いまは入）' : '止めた判定 S-1 を入れる（いまは切）';
   };
@@ -230,6 +265,24 @@ export function addCheckTools(app: App): void {
     toggleText();
     box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
     window.setTimeout(() => app.requestDraw(true), 600);
+  });
+  for (const [id, key] of d187) {
+    box.querySelector<HTMLButtonElement>(`#${id}`)!.addEventListener('click', () => {
+      setStage5Dev(key, !stage5()[key]);
+      stage(key, stage5()[key] ? 1 : 0);
+      toggleText();
+      box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+      // 切り替えの読み直し（0.5 秒ごと）を待ってから、表と取っておいた絵を作り直す（予算を取り直す）
+      window.setTimeout(() => { app.renderer.resetExtras(); app.requestDraw(true); }, 600);
+    });
+  }
+  tileKBtn.addEventListener('click', () => {
+    drawTune.magTileK = drawTune.magTileK === 2 ? 3 : 2;
+    stage('magTileK', drawTune.magTileK);
+    toggleText();
+    box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+    // 先に取る量が変わるので、表と取っておいた絵を作り直す
+    window.setTimeout(() => { app.renderer.resetExtras(); app.requestDraw(true); }, 100);
   });
   settleBtn.addEventListener('click', () => {
     setStage5Dev('quickSettle', !stage5().quickSettle);
