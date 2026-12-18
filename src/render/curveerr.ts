@@ -23,6 +23,12 @@ export interface CurveErr {
   count: Int32Array;
   /** err のいちばん大きい値（曲線が無ければ 0） */
   max: number;
+  /**
+   * 弦が元の式を等分した点を結んだものか（D-184）。表示上限・予算で途中までしか描いていない円や、壊れた座標の弦を落とした円は false。
+   * false の曲線は、細かい描き直し（見えていない所まで描いてしまう）も吸着の候補の広げ方もしない（今までどおり）。
+   * 開いた直後の吸着で全部の曲線を調べると時間がかかる（x33 で約 0.1 秒）ので、要るときに 1 件ずつ調べて覚える
+   */
+  even(k: number): boolean;
 }
 
 const cache = new WeakMap<Scene, CurveErr>();
@@ -40,7 +46,8 @@ export function curveErrors(scene: Scene): CurveErr {
   const err = new Float32Array(n);
   const from = new Int32Array(n);
   const count = new Int32Array(n);
-  const lines = segsOf(scene).count;
+  const segs = segsOf(scene);
+  const lines = segs.count;
   const ranges = scene.curveLines;
   let max = 0;
   for (let k = 0; k < n; k++) {
@@ -66,7 +73,35 @@ export function curveErrors(scene: Scene): CurveErr {
     err[k] = e;
     if (e > max) max = e;
   }
-  const out = { err, from, count, max };
+  // 0 まだ調べていない・1 等分・2 等分でない（途中まで）
+  const state = new Uint8Array(n);
+  const even = (k: number): boolean => {
+    if (!state[k]) {
+      const o = k * CURVE_STRIDE;
+      const R = Math.max(Math.hypot(cv[o + 3], cv[o + 4]), Math.hypot(cv[o + 5], cv[o + 6]));
+      state[k] = count[k] > 0 && evenChords(segs, from[k], count[k], cv, o, R) ? 1 : 2;
+    }
+    return state[k] === 1;
+  };
+  const out = { err, from, count, max, even };
   cache.set(scene, out);
   return out;
+}
+
+/**
+ * 弦 a〜a+c−1 が、曲線（cv の o 番目から）を c 等分した点を順に結んだものか。座標は Float32 なので、その丸めの分は許す。
+ * 最初の弦の終わり・真ん中の弦の終わり・最後の弦の終わりで確かめる（上限で途中から先を描かなかった曲線は、最後の弦の終わりが曲線の終わりに来ない）
+ */
+function evenChords(
+  segs: { x2(i: number): number; y2(i: number): number }, a: number, c: number, cv: ArrayLike<number>, o: number, R: number,
+): boolean {
+  const cx = cv[o + 1], cy = cv[o + 2], ux = cv[o + 3], uy = cv[o + 4], vx = cv[o + 5], vy = cv[o + 6];
+  const st = cv[o + 7], sw = cv[o + 8];
+  const tol = F32_REL * (Math.abs(cx) + Math.abs(cy) + R) * 2 + 1e-12;
+  for (const j of new Set([0, c >> 1, c - 1])) {
+    const t = st + (sw * (j + 1)) / c;
+    const x = cx + ux * Math.cos(t) + vx * Math.sin(t), y = cy + uy * Math.cos(t) + vy * Math.sin(t);
+    if (!(Math.abs(segs.x2(a + j) - x) <= tol && Math.abs(segs.y2(a + j) - y) <= tol)) return false;
+  }
+  return true;
 }

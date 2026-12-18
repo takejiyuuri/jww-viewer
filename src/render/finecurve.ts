@@ -33,6 +33,8 @@ export const MAX_RANGES = 128;
 export const MAX_PIECES = 1 << 15;
 /** 1 本の弦を折る数の上限 */
 const MAX_SPLIT = 512;
+/** 検査だけが小さくする上限（上限に当たった曲線が弦のまま描かれ、消えないことを確かめる）。MAX_RANGES・MAX_PIECES より大きくしない */
+export const fineLimits = { curves: MAX_RANGES, pieces: MAX_PIECES };
 
 export interface FinePlan {
   /** 描かない線分の番号の範囲 [始まり, 終わり) を、始まりの順に重ならないよう並べたもの（2 つずつ） */
@@ -62,64 +64,102 @@ export interface FineAttr {
 }
 
 /** 曲線の外接する箱を升目に入れたもの（拡大したときに、見ている所の曲線だけを調べるため） */
+/** 升目の 1 段（同じ大きさの升目を g × g 並べたもの） */
+interface Level {
+  g: number;
+  cw: number;
+  ch: number;
+  start: Int32Array;
+  items: Int32Array;
+}
+
+/**
+ * 曲線の外接する箱を、何段かの升目に入れたもの。曲線は「2 × 2 升以内に収まる、いちばん細かい段」にだけ入れる
+ * （1 つの曲線が入る升は 4 つまで。細かい段だけで大きな円を何十升にも入れるとメモリが増えるため。D-184）。
+ * どの段でも 2 × 2 升に収まらない大きな曲線は big に入れていつも調べる
+ */
 interface Grid {
   x0: number;
   y0: number;
-  cw: number;
-  ch: number;
-  g: number;
-  start: Int32Array;
-  items: Int32Array;
-  /** 升目をたくさん覆う大きな曲線（いつも調べる） */
+  w: number;
+  h: number;
+  levels: Level[];
+  /** どの段にも収まらない大きな曲線（いつも調べる） */
   big: Int32Array;
   stamp: Int32Array;
   tick: number;
 }
 
 const grids = new WeakMap<Scene, Grid>();
-const GRID = 128;
-const BIG_CELLS = 256;
+
+/** 曲線を升目に入れた表が使っているメモリ（バイト。まだ作っていなければ 0）。検査で追加のメモリを数えるため */
+export function fineGridBytes(scene: Scene): number {
+  const g = grids.get(scene);
+  if (!g) return 0;
+  let n = g.big.byteLength + g.stamp.byteLength;
+  for (const l of g.levels) n += l.start.byteLength + l.items.byteLength;
+  return n;
+}
+
+/** 升目の段（細かい順）。1 段目は 128 × 128 升 */
+const GRID_LEVELS = [128, 32, 8];
+/** 1 つの曲線を入れる升の数の上限（2 × 2） */
+const MAX_CELLS = 4;
 
 function gridOf(scene: Scene, ce: CurveErr): Grid {
   const hit = grids.get(scene);
   if (hit) return hit;
   const cv = scene.curves;
   const n = ce.err.length;
+  // 細かく描き直すことのある曲線だけ入れる（弦の無いものは入れない）
+  const use = (k: number): boolean => ce.count[k] > 0 && ce.err[k] > 0;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let k = 0; k < n; k++) {
-    if (!ce.count[k]) continue;
+    if (!use(k)) continue;
     const o = k * CURVE_STRIDE;
     const bx = Math.hypot(cv[o + 3], cv[o + 5]), by = Math.hypot(cv[o + 4], cv[o + 6]);
     x0 = Math.min(x0, cv[o + 1] - bx); x1 = Math.max(x1, cv[o + 1] + bx);
     y0 = Math.min(y0, cv[o + 2] - by); y1 = Math.max(y1, cv[o + 2] + by);
   }
-  const g = GRID;
   if (!(x1 >= x0)) { x0 = y0 = 0; x1 = y1 = 1; }
-  const cw = Math.max((x1 - x0) / g, 1e-9), ch = Math.max((y1 - y0) / g, 1e-9);
-  const cell = (v: number, a: number, s: number): number => Math.max(0, Math.min(g - 1, Math.floor((v - a) / s)));
-  const counts = new Int32Array(g * g + 1);
-  const bigList: number[] = [];
-  const box = (k: number): [number, number, number, number] => {
+  const w = Math.max(x1 - x0, 1e-9), h = Math.max(y1 - y0, 1e-9);
+  const cell = (v: number, a: number, s: number, g: number): number => Math.max(0, Math.min(g - 1, Math.floor((v - a) / s)));
+  // 曲線ごとに入れる段（-1 は big）
+  const at = new Int8Array(n).fill(-2);
+  const span = (k: number, li: number): [number, number, number, number] => {
+    const g = GRID_LEVELS[li], cw = w / g, ch = h / g;
     const o = k * CURVE_STRIDE;
     const bx = Math.hypot(cv[o + 3], cv[o + 5]), by = Math.hypot(cv[o + 4], cv[o + 6]);
-    return [cell(cv[o + 1] - bx, x0, cw), cell(cv[o + 2] - by, y0, ch), cell(cv[o + 1] + bx, x0, cw), cell(cv[o + 2] + by, y0, ch)];
+    return [cell(cv[o + 1] - bx, x0, cw, g), cell(cv[o + 2] - by, y0, ch, g), cell(cv[o + 1] + bx, x0, cw, g), cell(cv[o + 2] + by, y0, ch, g)];
   };
+  const bigList: number[] = [];
+  const counts = GRID_LEVELS.map((g) => new Int32Array(g * g + 1));
   for (let k = 0; k < n; k++) {
-    if (!ce.count[k]) continue;
-    const [a, b, c, d] = box(k);
-    if ((c - a + 1) * (d - b + 1) > BIG_CELLS) { bigList.push(k); continue; }
-    for (let y = b; y <= d; y++) for (let x = a; x <= c; x++) counts[y * g + x + 1]++;
+    if (!use(k)) continue;
+    let li = 0;
+    for (; li < GRID_LEVELS.length; li++) {
+      const [a, b, c, d] = span(k, li);
+      if ((c - a + 1) * (d - b + 1) > MAX_CELLS) continue;
+      const g = GRID_LEVELS[li];
+      for (let y = b; y <= d; y++) for (let x = a; x <= c; x++) counts[li][y * g + x + 1]++;
+      break;
+    }
+    if (li === GRID_LEVELS.length) { bigList.push(k); at[k] = -1; } else at[k] = li;
   }
-  for (let i = 1; i <= g * g; i++) counts[i] += counts[i - 1];
-  const items = new Int32Array(counts[g * g]);
-  const fillAt = counts.slice(0, g * g);
+  const levels: Level[] = GRID_LEVELS.map((g, li) => {
+    const start = counts[li];
+    for (let i = 1; i <= g * g; i++) start[i] += start[i - 1];
+    return { g, cw: w / g, ch: h / g, start, items: new Int32Array(start[g * g]) };
+  });
+  const fillAt = levels.map((l) => l.start.slice(0, l.g * l.g));
   for (let k = 0; k < n; k++) {
-    if (!ce.count[k]) continue;
-    const [a, b, c, d] = box(k);
-    if ((c - a + 1) * (d - b + 1) > BIG_CELLS) continue;
-    for (let y = b; y <= d; y++) for (let x = a; x <= c; x++) items[fillAt[y * g + x]++] = k;
+    const li = at[k];
+    if (li < 0) continue;
+    const [a, b, c, d] = span(k, li);
+    const l = levels[li];
+    for (let y = b; y <= d; y++) for (let x = a; x <= c; x++) l.items[fillAt[li][y * l.g + x]++] = k;
   }
-  const out: Grid = { x0, y0, cw, ch, g, start: counts, items, big: Int32Array.from(bigList), stamp: new Int32Array(n), tick: 0 };
+  const out: Grid = { x0, y0, w, h, levels, big: Int32Array.from(bigList), stamp: new Int32Array(n), tick: 0 };
   grids.set(scene, out);
   return out;
 }
@@ -153,16 +193,18 @@ export function planFine(
     cand.push(k);
   };
   const m = ce.max + pad;
-  const g = grid.g;
-  const cl = (v: number, a: number, s: number): number => Math.max(0, Math.min(g - 1, Math.floor((v - a) / s)));
-  const ca = cl(rx0 - m, grid.x0, grid.cw), cc = cl(rx1 + m, grid.x0, grid.cw);
-  const cb = cl(ry0 - m, grid.y0, grid.ch), cd = cl(ry1 + m, grid.y0, grid.ch);
-  const outside = rx1 + m < grid.x0 || rx0 - m > grid.x0 + grid.cw * g || ry1 + m < grid.y0 || ry0 - m > grid.y0 + grid.ch * g;
+  const outside = rx1 + m < grid.x0 || rx0 - m > grid.x0 + grid.w || ry1 + m < grid.y0 || ry0 - m > grid.y0 + grid.h;
   if (!outside) {
-    for (let y = cb; y <= cd; y++) {
-      for (let x = ca; x <= cc; x++) {
-        const c = y * g + x;
-        for (let p = grid.start[c]; p < grid.start[c + 1]; p++) take(grid.items[p]);
+    for (const l of grid.levels) {
+      const g = l.g;
+      const cl = (v: number, a: number, sz: number): number => Math.max(0, Math.min(g - 1, Math.floor((v - a) / sz)));
+      const ca = cl(rx0 - m, grid.x0, l.cw), cc = cl(rx1 + m, grid.x0, l.cw);
+      const cb = cl(ry0 - m, grid.y0, l.ch), cd = cl(ry1 + m, grid.y0, l.ch);
+      for (let y = cb; y <= cd; y++) {
+        for (let x = ca; x <= cc; x++) {
+          const c = y * g + x;
+          for (let p = l.start[c]; p < l.start[c + 1]; p++) take(l.items[p]);
+        }
       }
     }
   }
@@ -175,6 +217,8 @@ export function planFine(
     const e = ce.err[k];
     const eDev = e * zoom;
     if (!(eDev > thr)) continue;
+    // 途中までしか描いていない曲線は細かく描き直さない（弦のまま。見えていない所を描かないように。D-184）
+    if (!ce.even(k)) continue;
     const o = k * CURVE_STRIDE;
     const cx = cv[o + 1], cy = cv[o + 2], ux = cv[o + 3], uy = cv[o + 4], vx = cv[o + 5], vy = cv[o + 6];
     const bx = Math.hypot(ux, vx), by = Math.hypot(uy, vy);
@@ -211,7 +255,8 @@ export function planFine(
   for (const hit of hits) {
     const split = Math.min(MAX_SPLIT, Math.max(1, Math.ceil(Math.sqrt(hit.eDev / FINE_SAG_PX))));
     const add = split * hit.chords.length;
-    if (chosen.length >= MAX_RANGES || pieces + add > MAX_PIECES) { left++; continue; }
+    const maxCurves = Math.min(MAX_RANGES, fineLimits.curves), maxPieces = Math.min(MAX_PIECES, fineLimits.pieces);
+    if (chosen.length >= maxCurves || pieces + add > maxPieces) { left++; continue; }
     chosen.push({ k: hit.k, split, chords: hit.chords });
     pieces += add;
   }
