@@ -107,12 +107,13 @@ const MAGCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown>
 // 確認用ビルド（feature/100mb-tf2、D-182）：円の細かい描き直し（I-114 案 A）と止めた判定（S-1）は既定 ON。
 // MSAA なし（F-3）は既定 OFF のまま（確かめ用の画面のボタンで入り・切りを替えて実機で比べる）
 const FINECURVE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_FINECURVE !== 'off';
-const NOMSAA_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_NOMSAA === 'on';
+/** F-3（MSAA なし）：確認用ビルド40（D-187）から既定 ON（T-1 は MSAA なしでだけ働くため）。VITE_NOMSAA=off で切れる。確かめ用の画面のボタンで入り切りできる */
+const NOMSAA_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_NOMSAA !== 'off';
 const QUICKSETTLE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_QUICKSETTLE !== 'off';
-/** I-115・T-1・W-2 の既定（D-187 で既定 OFF、確認用ビルドだけ ON）。VITE_COSTSEGS=on・VITE_MAGTILE=on・VITE_AROUNDIMG=on のときだけ入る */
-const COSTSEGS_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_COSTSEGS === 'on';
-const MAGTILE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGTILE === 'on';
-const AROUNDIMG_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_AROUNDIMG === 'on';
+/** I-115・T-1・W-2 の既定。**確認用ビルド（feature/100mb-tf2、D-187）だけ既定 ON**（通常ビルドは既定 OFF）。自動検査で VITE_COSTSEGS=off・VITE_MAGTILE=off・VITE_AROUNDIMG=off のときだけ切る */
+const COSTSEGS_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_COSTSEGS !== 'off';
+const MAGTILE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGTILE !== 'off';
+const AROUNDIMG_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_AROUNDIMG !== 'off';
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
