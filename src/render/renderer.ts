@@ -1861,6 +1861,13 @@ export class Renderer {
         j.timer = window.setTimeout(() => this.stepAround(gen), 4);
         return;
       }
+      if (st !== gl.ALREADY_SIGNALED && st !== gl.CONDITION_SATISFIED) {
+        // WAIT_FAILED など（描き終えたか確かめられない）：作るのをやめ、作りかけの絵は使わない（動かす間は今までどおり空白、止めたら正確な絵）
+        m.around.waitFailed++;
+        m.around.failed = `GPU の描き終わりを確かめられない（${st === gl.WAIT_FAILED ? 'WAIT_FAILED' : st}）`;
+        this.cancelAround();
+        return;
+      }
       gl.deleteSync(j.sync);
       j.sync = null;
       const ms = performance.now() - j.stripT0;

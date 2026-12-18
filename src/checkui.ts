@@ -131,7 +131,7 @@ function extraText(app: App): string {
   const c = R.costEst;
   return `I-115 本数の比で決めた：絵 ${c.slow}・正確 ${c.fast}・少ない本数で正確 ${c.light}`
     + ` ／ T-1（範囲 ${drawTune.magTileK} 倍）：写した ${t.reuse}・最初 ${t.first}・描き直し ${t.rebuild}・使わなかった ${t.skipped}${t.skipWhy ? `（${t.skipWhy}）` : ''}・失敗 ${t.fails}・丸め最大 ${t.maxRound.toFixed(2)} 画素`
-    + ` ／ W-2：作った ${a?.builds ?? 0}・途中でやめた ${a?.aborted ?? 0}・使ったこま ${a?.frames ?? 0}${a?.failed ? `・作れない（${a.failed}）` : ''}`
+    + ` ／ W-2：作った ${a?.builds ?? 0}・途中でやめた ${a?.aborted ?? 0}・使ったこま ${a?.frames ?? 0}${a?.waitFailed ? `・描き終わりを確かめられずやめた ${a.waitFailed}` : ''}${a?.failed ? `・作れない（${a.failed}）` : ''}`
     + `${a && a.stripMs.length ? `・1 回分（${drawTune.aroundStrips} 回に分けて作る）平均 ${timeStats(a.stripMs).avg}ms 最大 ${timeStats(a.stripMs).max}ms` : ''}`
     + `${a && a.buildMs.length ? `・作り終えるまで 平均 ${timeStats(a.buildMs).avg}ms 最大 ${timeStats(a.buildMs).max}ms` : ''}`
     + ` ／ GPU に足した量（数えた量）：表 ${mb(e.cull)}MB（最大 ${mb(e.cullPeak)}）・B-2 の絵 ${mb(e.motion)}・W-2 ${mb(e.around)}・T-1 ${mb(e.tile)}・予算の残り ${mb(e.budget)}MB・先に取る量 ${mb(e.reserved)}MB`;

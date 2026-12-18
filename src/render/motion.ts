@@ -85,6 +85,8 @@ export interface AroundStats {
   builds: number;
   aborted: number;
   failed: string | null;
+  /** GPU の描き終わりを確かめられず（WAIT_FAILED など）やめた回数 */
+  waitFailed: number;
   /** 小さな絵で絵の外を埋めたこま */
   frames: number;
   /** 作り始めてから作り終えるまで（ms、GPU が描き終えたのを印で見た時刻まで。直近 50 回） */
@@ -266,7 +268,7 @@ export class MotionImage {
 
   // ---- W-2（D-187）：止めた場所のまわりの小さな絵 ----
   private ov: { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number; view: View; serial: number; ready: boolean } | null = null;
-  readonly around: AroundStats = { builds: 0, aborted: 0, failed: null, frames: 0, buildMs: [], stripMs: [] };
+  readonly around: AroundStats = { builds: 0, aborted: 0, failed: null, waitFailed: 0, frames: 0, buildMs: [], stripMs: [] };
 
   /** GPU の量（小さな絵、バイト。作りかけも数える） */
   get aroundBytes(): number {
