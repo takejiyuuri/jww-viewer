@@ -6,5 +6,6 @@
  */
 export const CHECK_BUILD = false;
 
+// location が無い所（node で動かす検証 tools/verify-*.ts が stage5.ts を通して読む）では先に false にして、import.meta.env を見ない
 export const CHECK_SCREEN: boolean = CHECK_BUILD
-  || (import.meta.env.DEV && new URLSearchParams(location.search).has('check'));
+  || (typeof location !== 'undefined' && import.meta.env.DEV && new URLSearchParams(location.search).has('check'));

@@ -73,6 +73,8 @@ function upload(scene: Scene): Uint8Array[] {
   Object.assign(r, {
     gl, buffers: [], lineVao: null, triVao: null, dotVao: null, lineCount: 0, triCount: 0, dotCount: 0,
     dashes: new Uint32Array(128), lost: false, compact: null, scene: null,
+    // I-114 案 A（D-182）の細かく描き直す曲線の入れ物（setScene が空にする）
+    fine: { main: { key: '', plan: null, vao: null, bufs: [] }, inset: { key: '', plan: null, vao: null, bufs: [] } },
   });
   Object.defineProperty(r, 'isLost', { get: () => false });
   // エ（送ったあとに詰める）で scene の欄が空になるので、写しで送る

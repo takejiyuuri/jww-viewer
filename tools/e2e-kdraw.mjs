@@ -382,8 +382,9 @@ if (firstSmall) {
   const opened = (n) => page.waitForFunction((x) => document.getElementById('title')?.textContent === x && !window.__jww.active, n, { timeout: 120000 });
   const viaApp = async (on) => {
     await page.evaluate((x) => {
-      if (x) localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true }));
-      else localStorage.removeItem('jww-viewer:dev-stage5');
+      // true・false：開発用の切り替えで入れる・切る。null：切り替えなし（既定）
+      if (x === null) localStorage.removeItem('jww-viewer:dev-stage5');
+      else localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: x }));
     }, on);
     await page.reload({ waitUntil: 'networkidle' });
     await page.setInputFiles('#file', sample);
@@ -400,8 +401,12 @@ if (firstSmall) {
   check('アプリ：開発用の切り替え {"kDraw":true} で開くと K で描き、処理の段階の記録に k-on が残る', a.method === 'k' && /^k-on/.test(a.rec ?? ''), a);
   const shotOn = await page.locator('canvas').first().screenshot();
   const b = await viaApp(false);
-  check('アプリ：切り替えが無ければ（既定）今の描き方（理由 off）', b.method === 'lines' && b.fallback === 'off', b.method + '/' + b.fallback);
+  check('アプリ：開発用の切り替え {"kDraw":false} で開くと今の描き方（理由 off）', b.method === 'lines' && b.fallback === 'off', b.method + '/' + b.fallback);
   const shotOff = await page.locator('canvas').first().screenshot();
+  // 1.5.2 の正式版（D-195）から K は既定 ON。自動検査で VITE_KDRAW=off を付けたときだけ既定 OFF
+  const c = await viaApp(null);
+  const kDefault = process.env.VITE_KDRAW !== 'off';
+  check(`アプリ：切り替えが無ければ（既定）${kDefault ? 'K で描く' : '今の描き方（理由 off）'}`, kDefault ? c.method === 'k' : (c.method === 'lines' && c.fallback === 'off'), c.method + '/' + c.fallback);
   check('アプリ：どちらも画面に何か描かれている', shotOn.length > 2000 && shotOff.length > 2000);
   await page.evaluate(() => localStorage.removeItem('jww-viewer:dev-stage5'));
 }
