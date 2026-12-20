@@ -288,7 +288,8 @@ export class MotionImage {
     const gl = this.gl;
     if (!this.ov || this.ov.w !== w || this.ov.h !== h) {
       this.dropAround();
-      while (gl.getError() !== gl.NO_ERROR) { /* 前の誤りを読み捨てる */ }
+      // 回数に上限を付ける（エラーが出続ける端末・検査の差し替えでも止まらないように。ほかの所〈kdraw.ts・motion.ts の取り込み〉と同じ）
+      for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++) { /* 前の誤りを読み捨てる */ }
       const tex = gl.createTexture();
       const fbo = gl.createFramebuffer();
       if (!tex || !fbo) { this.around.failed = '作れない'; if (tex) gl.deleteTexture(tex); if (fbo) gl.deleteFramebuffer(fbo); return null; }

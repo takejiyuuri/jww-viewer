@@ -2193,7 +2193,8 @@ export class Renderer {
     let t = this.magT;
     if (!t || t.tw !== tw || t.th !== th) {
       this.dropMagTile();
-      while (gl.getError() !== gl.NO_ERROR) { /* 前の誤りを読み捨てる */ }
+      // 回数に上限を付ける（エラーが出続ける端末・検査の差し替えでも止まらないように。ほかの所〈kdraw.ts・motion.ts の取り込み〉と同じ）
+      for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++) { /* 前の誤りを読み捨てる */ }
       const tex = gl.createTexture();
       const fbo = gl.createFramebuffer();
       if (!tex || !fbo) { if (tex) gl.deleteTexture(tex); if (fbo) gl.deleteFramebuffer(fbo); st.fails++; st.skipWhy = '作れない'; return false; }

@@ -4,7 +4,7 @@
 //  2. 画面を回したとき（縦横が入れ替わる）：古い絵（B-2・W-2・T-1）を使わず、作り直しても予算の中
 //  3. 図面を閉じた・開き直したとき：足して持つ量が 0 に戻る
 //  4. 描画面を取り上げられて戻ったとき：作りかけの小さな絵をやめ、戻ったらまた作れる。拡大鏡の絵も作り直す
-//  5. 絵を作れないとき（GPU に場所を取れない）：W-2・T-1 とも今の描き方に戻る（止まらない、絵が同じ）
+//  5. 絵を作れないとき（GPU に場所を取れない）：W-2・T-1 とも今の描き方に戻る（止まらない、絵が同じ）。GL のエラーが出続けるときも（D-195）
 //  ※ ここで数えるのは「数えた量」。iPhone の実際のメモリは実機で測る（PC の GPU はソフトの代わりなので実メモリは比べられない）
 //   node tools/e2e-d187all.mjs [図面.jww]...（引数なしなら samples/d-jitsumu2.jww）
 import { chromium, devices } from 'playwright';
@@ -174,7 +174,20 @@ const inPage = async ({ key, W, H, DPR, S, fileBase }) => {
   aroundFail.moveHow = r.lastFrame.how;
   r.motion = false;
   gl.texStorage2D = keepTS;
-  out.allocFail = { tile: tileFail, around: aroundFail };
+  // 4b. GL のエラーが出続ける（getError がいつも OUT_OF_MEMORY）：D-195 で見つけた。前の誤りを読み捨てる繰り返しに上限が無く、
+  // T-1・W-2 の絵を作り始める所でページが止まっていた（e2e-mdraw の「描画面が戻って K が作れない」で再現）。直す前はここから戻らない
+  const keepGE = gl.getError.bind(gl);
+  gl.getError = () => gl.OUT_OF_MEMORY;
+  r.dropMagTile();
+  img().dropAround();
+  const te0 = performance.now();
+  r.drawInset({ ...mvF, cx: mvF.cx + 2 / mvF.zoom }, ix, iy, S, S, DPR); sync();
+  exact({ ...vF, cx: vF.cx + 5 / vF.zoom });
+  const errAround = await waitAround();
+  const errLoop = { ms: Math.round(performance.now() - te0), tile: r.lastInset?.tile ?? null, why: r.magTStats.skipWhy, around: errAround, failed: img().around.failed, job: !!r['aroundJob'] };
+  gl.getError = keepGE;
+  for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++) { /* 読み捨て */ }
+  out.allocFail = { tile: tileFail, around: aroundFail, errLoop };
   // 5. 図面を閉じる：足して持つ量が 0 に
   r.clearScene(); sync();
   out.closed = bytes();
@@ -206,6 +219,9 @@ for (const f of files) {
   check('T-1 の絵を作れなければ今の描き方で描き、次のこまでまた作れる', tf.tile === null && tf.shown === null && tf.how !== 'reuse' && tf.bytes === 0 && tf.next === 'first', tf);
   console.log(`    W-2 の小さな絵を作れない：${af.failed}・作りかけ ${af.job ? '残る' : 'なし'}・動かしたこま ${af.moveHow}`);
   check('W-2 の小さな絵を作れなければ使わず、動かしても止まらない', !af.ready && !!af.failed && !af.job && af.bytes === 0 && af.moveHow === 'motion', af);
+  const el = o.allocFail.errLoop;
+  console.log(`    GL のエラーが出続ける：戻るまで ${el.ms}ms・T-1 ${el.tile}（${el.why}）・W-2 ${el.failed}`);
+  check('GL のエラーが出続けても止まらず、T-1・W-2 とも絵を使わず今の描き方に戻る（D-195）', el.tile === null && !el.around && !!el.failed && !el.job, el);
   check('図面を閉じたら足して持つ量が 0', o.closed.sum === 0, o.closed);
   served.delete(key);
 }

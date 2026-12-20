@@ -804,7 +804,7 @@ async function runLoadCheck(app: App, kind: 'one' | 'chain', progress: (text: st
       drawAndRead: (v) => {
         const gl = (app.renderer as unknown as { gl: WebGL2RenderingContext }).gl;
         if (!gl || gl.isContextLost()) return null;
-        while (gl.getError() !== gl.NO_ERROR) { /* 前の誤りを読み捨てる */ }
+        for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++) { /* 前の誤りを読み捨てる（回数に上限） */ }
         app.renderer.draw(v, app.dpr);
         const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
         if (!pixels || pixels.length !== w * h * 4) pixels = new Uint8Array(w * h * 4);
