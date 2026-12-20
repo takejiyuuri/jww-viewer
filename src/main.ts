@@ -66,6 +66,11 @@ const MOTION_SETTLE_MS = 200;
  */
 const MOTION_SETTLE_QUICK_MS = 120;
 const MOTION_JITTER_PX = 1.5;
+/**
+ * 確かめ用（D-194）：拡大鏡のこまの間隔の記録で、前のこまのあとこれより長く描く頼みが無ければ「指を止めていた間」として除く（ms）。
+ * 指を動かしている間は、前のこまを描き終えてすぐ次の頼みが来る（重いこまの間に来た指の動きも、描き終えた直後に届く）
+ */
+const MAG_IDLE_MS = 100;
 
 const PAPER_NAMES = ['A0', 'A1', 'A2', 'A3', 'A4', '', '', '', '2A', '3A', '4A', '5A', '10m', '50m', '100m'];
 
@@ -818,13 +823,18 @@ export class App {
   opLog = App.newOpLog();
   static newOpLog() {
     return {
-      mag: { frames: [] as number[], pre: [] as number[], post: [] as number[], how: { own: 0, share: 0, finish: 0, full: 0, off: 0, reuse: 0 }, holds: 0, tile: { first: [] as number[], rebuild: [] as number[], reuse: [] as number[] } },
+      mag: { frames: [] as number[], pre: [] as number[], post: [] as number[], how: { own: 0, share: 0, finish: 0, full: 0, off: 0, reuse: 0 }, holds: 0, tile: { first: [] as number[], rebuild: [] as number[], reuse: [] as number[] }, idle: [] as number[] },
       rotate: { changes: 0, redraws: 0, ms: [] as number[] },
       settle: { waits: [] as number[], draws: [] as number[] },
     };
   }
   /** 拡大鏡のこまの間隔を測るための前のこまの時刻（拡大鏡が出ていなければ 0） */
   private magFrameAt = 0;
+  /**
+   * 描いてほしいと頼まれた時刻（まだ描いていない頼みのうち最初のもの）。こまは頼まれたときだけ描くので、
+   * 指を止めていた間（頼みが無かった間）はこまの間隔に入れない（D-194：1 秒を超えた記録は、指を止めていた間だった）
+   */
+  private drawAskedAt = 0;
   /** 大きさが変わって、まだ正確に描き直していない（変わった時刻） */
   private rotatePending = 0;
   /** 最後に「動いた」と見なした時刻と、止まって正確に描くのを待っているか（S-1 の記録） */
@@ -2567,6 +2577,7 @@ export class App {
       }, 110);
     }
     if (this.frameHandle) return;
+    this.drawAskedAt = performance.now();
     this.frameHandle = requestAnimationFrame(() => {
       this.frameHandle = 0;
       this.draw();
@@ -2640,7 +2651,10 @@ export class App {
     const tile = this.renderer.lastInset.tile;
     log.how[how]++;
     if (this.magFrameAt) {
-      const dt = Math.round((now - this.magFrameAt) * 10) / 10;
+      // 前のこまを描いたあと、しばらく描く頼みが無かった（指を止めていた）：その間は除き、頼まれてから描くまでを間隔とする
+      const idle = this.drawAskedAt - this.magFrameAt > MAG_IDLE_MS;
+      if (idle && log.idle.length < 4000) log.idle.push(Math.round((this.drawAskedAt - this.magFrameAt) * 10) / 10);
+      const dt = Math.round((now - (idle ? this.drawAskedAt : this.magFrameAt)) * 10) / 10;
       if (log.frames.length < 4000) {
         log.frames.push(dt);
         (how === 'full' ? log.pre : log.post).push(dt);

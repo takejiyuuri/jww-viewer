@@ -157,6 +157,7 @@ function opLogText(app: App): string {
     `方式：${methodNames(app.renderer.lineMethod.method, actualSw())}・止めた判定 S-1 ${s5.quickSettle ? '入（120ms・揺れ 1.5 CSS ピクセルまで無視）' : '切（200ms）'}・${msaaText(app.renderer)}`,
     '□ 計測中の拡大鏡（こまの間隔＝前のこまから次のこままで。画面に出る速さの目安）',
     `  長押し ${log.mag.holds} 回・${st(log.mag.frames)}`,
+    `  指を止めていた間（描く頼みが無かった間。こまの間隔に入れず、頼まれてから描くまでを数えた）：${log.mag.idle.length ? `${log.mag.idle.length} 回・最長 ${timeStats(log.mag.idle).max}ms` : 'なし'}`,
     `  拡大鏡の表ができる前（全部の線で描いた）：${st(log.mag.pre)}`,
     `  できた後：${st(log.mag.post)}`,
     `  描き方の内訳：自分の表 ${h.own}・画面用の表〈M-3〉${h.share}・そのこまで作り終えた〈M-2〉${h.finish}・全部の線 ${h.full}・取っておいた絵を写しただけ〈T-1〉${h.reuse}`
