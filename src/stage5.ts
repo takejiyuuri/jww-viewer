@@ -42,13 +42,18 @@
  *   半分の細かさで描いた絵で埋める（空白のままにしない）。絵は止めて 0.4 秒後に、何回かに分けて作り、指が触れたら作るのをやめる。
  *   動かす間だけの絵で、止めたら今と同じ正確な絵。**既定 OFF**。開発用の記録に {"aroundImage":true}、または VITE_AROUNDIMG=on のときだけ入る
  *
+ * **1.5.2 正式版（D-195）**：上の kDraw〜aroundImage の「既定 OFF」は開発中の記録。正式版では承認済みの方式（K・M・B-1・B-2・M-2・
+ * I-114 案 A・F-3・S-1・I-115・T-1・W-2）を既定 ON、M-1・M-3 は既定 OFF。正式版は開発用の記録を読まない（DEV_SETTINGS_READ）。
+ *
  * lazyCurves・snapLevels・snapCurves の 3 つ（CPU 本命）は、D-142 で既定 ON にした（それまでは既定 OFF で確かめていた）。
  * 従来の形へ戻す手段：
- * - その端末だけ：開発用の記録（localStorage の jww-viewer:dev-stage5）に {"lazyCurves":false,"snapLevels":false,"snapCurves":false}
+ * - その端末だけ（確認用ビルドと開発中だけ）：開発用の記録（localStorage の jww-viewer:dev-stage5）に {"lazyCurves":false,"snapLevels":false,"snapCurves":false}
  * - 自動検査をまとめて従来の形で流す：環境変数 VITE_STAGE5_BASE=off を付けて開発サーバー・ビルドを動かす
  * - 全員：次の版で下の STAGE5_BASE_ON を false にする（保存しているのは図面のファイルなので、データの移しかえは要らない）
  * 円ごとに 1 ビットでも作り直しが合わない円や、上限で途中まで切れた円は、ON でもその円だけ従来の形（線分を持つ）になる
  */
+import { CHECK_BUILD } from './checkbuild.ts';
+
 export interface Stage5 {
   pending: boolean;
   release: boolean;
@@ -92,25 +97,27 @@ const DEV_KEY = 'jww-viewer:dev-stage5';
 /** CPU 本命（lazyCurves・snapLevels・snapCurves）の既定。自動検査で VITE_STAGE5_BASE=off のときだけ従来の形にする */
 const STAGE5_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_STAGE5_BASE !== 'off';
 
-/** K の既定（D-159 で既定 OFF）。自動検査を K で流すときだけ VITE_KDRAW=on にする */
-const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KDRAW === 'on';
-
-/** M の既定（D-163 で既定 OFF）。自動検査を M で流すときだけ VITE_MDRAW=on にする */
-const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW === 'on';
-
-/** 段階 B-1・B-2 の既定（D-170 で既定 OFF、確認用ビルドだけ ON）。自動検査や確認用ビルドで VITE_KCULL=on・VITE_BMOTION=on のときだけ入る */
-const KCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KCULL === 'on';
-const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_BMOTION === 'on';
-/** 拡大鏡の M-1〜M-3 の既定（D-177 で既定 OFF、確認用ビルドだけ ON）。自動検査や確認用ビルドで VITE_MAGCULL=on のときだけ 3 つとも入る */
-const MAGCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGCULL === 'on';
-/** I-114 案 A・F-3・S-1 の既定（D-182 で既定 OFF、確認用ビルドだけ ON）。VITE_FINECURVE=on・VITE_NOMSAA=on・VITE_QUICKSETTLE=on のときだけ入る */
-const FINECURVE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_FINECURVE === 'on';
-const NOMSAA_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_NOMSAA === 'on';
-const QUICKSETTLE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_QUICKSETTLE === 'on';
-/** I-115・T-1・W-2 の既定（D-187 で既定 OFF、確認用ビルドだけ ON）。VITE_COSTSEGS=on・VITE_MAGTILE=on・VITE_AROUNDIMG=on のときだけ入る */
-const COSTSEGS_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_COSTSEGS === 'on';
-const MAGTILE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGTILE === 'on';
-const AROUNDIMG_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_AROUNDIMG === 'on';
+// 1.5.2 正式版の既定（D-195）：承認済みの方式は既定 ON。自動検査で VITE_*=off を付けたときだけ切る（従来の形と比べるため）
+const env = (import.meta as { env?: Record<string, unknown> }).env;
+const baseOn = (name: string): boolean => env?.[name] !== 'off';
+/** K（D-159）・M（D-163）。安全上限は図形 500 万個・描く線分 1,200 万本・部品の展開 150 万個（D-195 で正式値） */
+const KDRAW_BASE_ON = baseOn('VITE_KDRAW');
+const MDRAW_BASE_ON = baseOn('VITE_MDRAW');
+/** 段階 B-1・B-2（D-170・D-181 で正式採用候補） */
+const KCULL_BASE_ON = baseOn('VITE_KCULL');
+const BMOTION_BASE_ON = baseOn('VITE_BMOTION');
+/** 拡大鏡の M-2（D-186 で正式採用候補）。M-1・M-3 は不採用（D-186）で既定 OFF、VITE_MAGWIDE=on・VITE_MAGSHARE=on のときだけ入る */
+const MAGFINISH_BASE_ON = baseOn('VITE_MAGCULL');
+const MAGWIDE_BASE_ON = env?.VITE_MAGWIDE === 'on';
+const MAGSHARE_BASE_ON = env?.VITE_MAGSHARE === 'on';
+/** I-114 案 A（D-186 で解決扱い）・F-3 MSAA なし（D-186 で正式採用候補）・S-1（D-186 で正式採用候補） */
+const FINECURVE_BASE_ON = baseOn('VITE_FINECURVE');
+const NOMSAA_BASE_ON = baseOn('VITE_NOMSAA');
+const QUICKSETTLE_BASE_ON = baseOn('VITE_QUICKSETTLE');
+/** I-115（D-194 で解決扱い）・T-1 2 倍（D-194 で正式採用候補）・W-2（D-195 で修正版を採用候補） */
+const COSTSEGS_BASE_ON = baseOn('VITE_COSTSEGS');
+const MAGTILE_BASE_ON = baseOn('VITE_MAGTILE');
+const AROUNDIMG_BASE_ON = baseOn('VITE_AROUNDIMG');
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
@@ -124,9 +131,9 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   mDraw: MDRAW_BASE_ON,
   kCull: KCULL_BASE_ON,
   motionImage: BMOTION_BASE_ON,
-  magWide: MAGCULL_BASE_ON,
-  magFinish: MAGCULL_BASE_ON,
-  magShare: MAGCULL_BASE_ON,
+  magWide: MAGWIDE_BASE_ON,
+  magFinish: MAGFINISH_BASE_ON,
+  magShare: MAGSHARE_BASE_ON,
   fineCurve: FINECURVE_BASE_ON,
   noMsaa: NOMSAA_BASE_ON,
   quickSettle: QUICKSETTLE_BASE_ON,
@@ -169,7 +176,15 @@ export function stage5(): Stage5 {
   return s;
 }
 
+/**
+ * 開発用の記録を読むか（D-195・I-117）。正式版（App Store・Web に出す版）では読まない：
+ * 確認用ビルドで押したボタンの記録が端末に残っていても、正式版は既定どおりに動く。記録は消さず、ほかの設定・保存した図面・計測の記録にも触らない。
+ * 確認用ビルド（CHECK_BUILD）と開発中（npm run dev・自動検査）だけ読む
+ */
+export const DEV_SETTINGS_READ: boolean = CHECK_BUILD || env?.DEV === true;
+
 function readDev(s: Stage5): void {
+  if (!DEV_SETTINGS_READ) return;
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
