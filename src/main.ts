@@ -855,6 +855,11 @@ export class App {
    * 指を止めていた間（頼みが無かった間）はこまの間隔に入れない（D-194：1 秒を超えた記録は、指を止めていた間だった）
    */
   private drawAskedAt = 0;
+  /**
+   * 最後の指の動きが起きた時刻（イベントの timeStamp。ほかの処理で画面の処理が詰まっていて、指の動きの処理が遅れて
+   * 始まっても、起きた時刻は変わらない）。指を止めていた間を除くとき、詰まっていた分まで除かないようにする（D-195）
+   */
+  private inputAt = 0;
   /** 大きさが変わって、まだ正確に描き直していない（変わった時刻） */
   private rotatePending = 0;
   /** 最後に「動いた」と見なした時刻と、止まって正確に描くのを待っているか（S-1 の記録） */
@@ -2663,6 +2668,11 @@ export class App {
     }
   }
 
+  /** 確かめ用（D-195）：指の動きが起きた時刻を控える（拡大鏡のこまの記録だけに使う） */
+  private noteInput(e: Event): void {
+    if (e.timeStamp > 0 && e.timeStamp <= performance.now()) this.inputAt = e.timeStamp;
+  }
+
   /** 確かめ用（D-182）：拡大鏡を描いたこまを記録する（draw の中で、拡大鏡を描いた直後） */
   private logMagFrame(): void {
     const log = this.opLog.mag;
@@ -2671,10 +2681,13 @@ export class App {
     const tile = this.renderer.lastInset.tile;
     log.how[how]++;
     if (this.magFrameAt) {
-      // 前のこまを描いたあと、しばらく描く頼みが無かった（指を止めていた）：その間は除き、頼まれてから描くまでを間隔とする
-      const idle = this.drawAskedAt - this.magFrameAt > MAG_IDLE_MS;
-      if (idle && log.idle.length < 4000) log.idle.push(Math.round((this.drawAskedAt - this.magFrameAt) * 10) / 10);
-      const dt = Math.round((now - (idle ? this.drawAskedAt : this.magFrameAt)) * 10) / 10;
+      // 前のこまを描いたあと、しばらく描く頼みが無かった（指を止めていた）：その間は除き、指が動いてから描くまでを間隔とする。
+      // 指の動きが起きた時刻はイベントの時刻で見る（ほかの処理で詰まって頼みが遅れた分は、除かずに間隔に入れる。D-195）
+      let askedAt = this.drawAskedAt;
+      if (this.inputAt > this.magFrameAt && this.inputAt < askedAt) askedAt = this.inputAt;
+      const idle = askedAt - this.magFrameAt > MAG_IDLE_MS;
+      if (idle && log.idle.length < 4000) log.idle.push(Math.round((askedAt - this.magFrameAt) * 10) / 10);
+      const dt = Math.round((now - (idle ? askedAt : this.magFrameAt)) * 10) / 10;
       if (log.frames.length < 4000) {
         log.frames.push(dt);
         (how === 'full' ? log.pre : log.post).push(dt);
@@ -2806,7 +2819,7 @@ export class App {
     const stage = el('stage');
     // W-2（D-187）：指が触れたら、止まっている間に作っていた小さな絵はやめる（操作を待たせない）
     stage.addEventListener('pointerdown', (e) => { this.renderer.cancelAround(); this.onDown(e as PointerEvent); });
-    stage.addEventListener('pointermove', (e) => this.onMove(e as PointerEvent));
+    stage.addEventListener('pointermove', (e) => { this.noteInput(e); this.onMove(e as PointerEvent); });
     stage.addEventListener('pointerup', (e) => this.onUp(e as PointerEvent));
     stage.addEventListener('pointercancel', (e) => this.onCancel(e as PointerEvent));
     stage.addEventListener('wheel', (e) => { this.renderer.cancelAround(); this.onWheel(e as WheelEvent); }, { passive: false });
