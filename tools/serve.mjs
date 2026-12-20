@@ -59,6 +59,8 @@ export async function startServer(opts = {}) {
     configFile: path.join(projectRoot, 'vite.config.ts'),
     plugins: [caPlugin],
     logLevel: opts.quiet ? 'error' : 'info',
+    // 2 つの木で同時に検査を流すとき、下準備の置き場（node_modules/.vite）を分ける（同じ置き場だと「Outdated Optimize Dep」で落ちる）
+    ...(process.env.E2E_VITE_CACHE ? { cacheDir: process.env.E2E_VITE_CACHE } : {}),
   };
 
   let server;

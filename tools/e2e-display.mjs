@@ -223,6 +223,8 @@ const widths = await page.evaluate(async () => {
     const n = lines.length / 4;
     return {
       linePos: new Float32Array(lines), lineColor: new Uint16Array(n), lineLayer: new Uint8Array(n),
+      // 線種・破線の位置も持たせる（本物の図面は必ず持つ。円の細かい描き直し（I-114）が読む）
+      lineStyle: new Uint8Array(n), lineDist: new Float32Array(n),
       triPos: new Float32Array(0), triColor: new Uint16Array(0), triLayer: new Uint8Array(0),
     };
   };
@@ -374,6 +376,8 @@ const styles = await page.evaluate(async () => {
     }
     return {
       linePos: new Float32Array(lines), lineColor: new Uint16Array(n), lineLayer: new Uint8Array(n),
+      // 線種・破線の位置も持たせる（本物の図面は必ず持つ。円の細かい描き直し（I-114）が読む）
+      lineStyle: new Uint8Array(n), lineDist: new Float32Array(n),
       lineStyle: new Uint8Array(n).fill(style), lineDist: dist, dashes,
       triPos: new Float32Array(0), triColor: new Uint16Array(0), triLayer: new Uint8Array(0),
       ...extra,
