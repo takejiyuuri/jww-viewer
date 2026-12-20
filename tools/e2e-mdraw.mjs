@@ -302,19 +302,67 @@ if (far) {
 // 9. 確認用ビルドの「動かす速さを測る」（D-165）：いまの描き方（K）のまま測り、余分なデータを作らず、元の表示に戻す。
 //    swiftshader では 100MB 級の 1 こまが数秒かかるので、ここでは円のある小さい図面で働きだけを確かめる（速さは iPhone で測る）
 async function speedCheck(T) {
-  const sp = await page.evaluate(async () => {
+  // MDRAW_CULLMIN=本数 で B-1 を使う線分の下限を下げて測る（B-1 の「全部描いた」の数え方を小さい図面で確かめるとき）
+  const sp = await page.evaluate(async (cullMin) => {
     const app = window.__jww;
     const { runSpeedCheck, speedReportText } = await import('/src/mcheck.ts');
+    const { drawTune } = await import('/src/render/renderer.ts');
+    const min0 = drawTune.cullMinSegs;
+    if (cullMin) drawTune.cullMinSegs = cullMin;
     const { K2Control } = await import('/src/kcheck2.ts');
     const sc = app.scene, before = { ...app.view }, m0 = app.renderer.lineMethod.method;
+    // D-179（I-113）：測る倍率がアプリの全体表示と合っているか。描いた倍率を全部記録する（拡大鏡は別の関数なので入らない）
+    const zs = [], R = app.renderer, draw0 = R.draw;
+    R.draw = function (v, d) { zs.push(v.zoom); return draw0.call(this, v, d); };
     const r = await runSpeedCheck({ scene: sc, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH, frames: 8, current: () => app.scene === sc }, new K2Control());
+    R.draw = draw0;
+    drawTune.cullMinSegs = min0;
     app.requestDraw(true);
-    return { r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
-  });
-  check(`9 ${T}：動かす速さを測る（K のまま 6 つの動き・止めた所、エラーなし、表示と描き方はそのまま）`,
-    !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 6 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
+    // アプリ自身の描き直し（いまの表示の倍率）は除く。測る側の「全体」＝測る側でいちばん小さい倍率
+    const mine = zs.filter((z) => z !== before.zoom);
+    const zmin = Math.min(...mine);
+    const zoom = { fit: before.zoom, zmin, ratio: zmin / before.zoom, dpr: app.dpr, levels: [...new Set(mine.map((z) => Math.round((z / zmin) * 1000) / 1000))].filter((x) => [1, 2, 4, 8, 16].includes(x)) };
+    return { zoom, r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
+  }, Number(process.env.MDRAW_CULLMIN ?? 0));
+  check(`9 ${T}：動かす速さを測る（K のまま 8 つの動き＋計測中 2 つ・止めた所・B-0 の内訳・B-1/B-2 の比べ、エラーなし、表示と描き方はそのまま）`,
+    !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 10 && sp.r.parts.length === 3 && sp.r.modes.length >= 2 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
   console.log('--  ' + sp.text.split('\n').slice(1, 9).join(' ／ '));
+  // 全体＝アプリの全体表示とほぼ同じ（アプリは上下のバーを避けるので少し小さい。測る側は全部の図形の範囲、アプリは見えている図形の範囲なので少し違うことがある：比 0.95〜1.35）。ビルド36 までは画素の比 3 で 1/3 だった
+  console.log(`--  倍率：アプリの全体 ${sp.zoom.fit.toPrecision(4)}・測った全体 ${sp.zoom.zmin.toPrecision(4)}（比 ${sp.zoom.ratio.toFixed(3)}、画素の比 ${sp.zoom.dpr}）、全体の何倍で移動・拡大したか ${sp.zoom.levels.join('・')}`);
+  check(`9 ${T}：測る「全体」がアプリの全体表示とほぼ同じ倍率（画素の比 ${sp.zoom.dpr}）、2・4・8・16 倍もその倍数`, sp.zoom.ratio >= 0.95 && sp.zoom.ratio <= 1.35 && [1, 2, 4, 8, 16].every((x) => sp.zoom.levels.includes(x)), sp.zoom);
+  // D-179：動きごとに 33ms 超・100ms 超のこま数、B-1 を使う描き方では全部描いたこま数も出す
+  const gAll = sp.r.modes.flatMap((m) => m.gestures.map((g) => ({ m: m.key, ...g })));
+  check(`9 ${T}：動きごとに 33ms 超・100ms 超のこま数（B-1 では全部描いたこま数も）が出る`,
+    gAll.length > 0 && gAll.every((g) => g.n > 0 && g.over33 >= g.over100 && g.over33 <= g.n && (g.m.startsWith('now') ? g.full === null : g.full >= 0 && g.full <= g.n))
+    && /33ms超 \d+\/\d+・100ms超 \d+\/\d+・全部描いた \d+/.test(sp.text), gAll.slice(0, 4));
+  console.log('--  ' + sp.text.split('\n').filter((l) => /全部描いた/.test(l)).slice(0, 10).join(' ／ '));
   check(`9 ${T}：測ったあとも画面に何か描かれている`, !(await blank()));
+  // D-177：B-0 の追加の行（拡大鏡の内訳・線の種類・太さ・画素数・MSAA）と、測った順番・最初と最後の同じ 1 こま
+  const rows = sp.r.parts.flatMap((p) => p.rows.map((x) => x.label));
+  const want = ['拡大鏡だけ・全部の線（表なし）', '拡大鏡だけ・1 画素だけ塗る（頂点の計算の重さ）', '円・円弧だけ（線だけ）', '直線（実線）だけ', '破線・点線（直線）だけ', '線の太さを 1 画素に（線だけ）', '画素を 1/4 に（同じ見え方を縦横半分で、線だけ）', '縦横半分の別の描画先・MSAA なし（線だけ）', '縦横半分の別の描画先・MSAA あり（線だけ）'];
+  check(`9 ${T}：B-0 の追加の行がそろう（拡大鏡の内訳・線の種類・太さ・画素数・MSAA）`, want.every((w) => rows.filter((x) => x === w).length === 3), want.filter((w) => rows.filter((x) => x === w).length !== 3));
+  check(`9 ${T}：測った順番と、最初と最後の同じ 1 こまが出る`, sp.r.order.some((x) => x.startsWith('同じ 1 こま')) && sp.r.order.length >= 4, sp.r.order);
+  // D-182：アプリの今の方式（M-1〜M-3・円の細かい描き直しも）で最初と最後に測る・方式の名前・表ができる前と後・MSAA
+  const acts = sp.r.modes.filter((m) => m.key.startsWith('actual'));
+  check(`9 ${T}：D-182 アプリの今の方式で最初と最後に測り、方式の名前・拡大鏡の表ができる前と後・MSAA が出る`,
+    sp.r.modes[0].key === 'actual-1' && sp.r.modes.at(-1).key === 'actual-2' && acts.length === 2 && sp.r.modes.every((m) => m.methods.length > 0)
+    && sp.r.modes.every((m) => m.gestures.filter((g) => g.how).every((g) => g.pre.n + g.post.n + g.how.off === g.n && g.how.own + g.how.share + g.how.finish + g.how.full + g.how.off + (g.how.reuse ?? 0) === g.n))
+    && /方式：/.test(sp.text) && /拡大鏡の表ができる前|拡大鏡は表を使わない/.test(sp.text) && /MSAA/.test(sp.text), sp.r.modes.map((m) => [m.key, m.methods]));
+  console.log('--  ' + sp.text.split('\n').filter((l) => /方式：|拡大鏡の表ができる前|拡大鏡は表を使わない/.test(l)).slice(0, 6).join(' ／ '));
+  // D-177：計測中の拡大鏡の方式の比べ（8 つの方式 × 全体・16 倍 × 指の速さ 3 通り）。表示と切り替えは元に戻る
+  const mg = await page.evaluate(async () => {
+    const app = window.__jww;
+    const { runMagCheck, magReportText } = await import('/src/mcheck.ts');
+    const { K2Control } = await import('/src/kcheck2.ts');
+    const { drawTune } = await import('/src/render/renderer.ts');
+    const sc = app.scene, before = { ...app.view }, sw0 = app.renderer.swOverride, pad0 = drawTune.magPad;
+    const r = await runMagCheck({ scene: sc, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH, frames: 12, current: () => app.scene === sc }, new K2Control());
+    app.requestDraw(true);
+    return { r, text: magReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, swBack: app.renderer.swOverride === sw0 && drawTune.magPad === pad0 };
+  });
+  check(`9 ${T}：計測中の拡大鏡の方式を比べる（8 方式 × 6 つの動き、エラーなし、表示と切り替えは元のまま）`,
+    !mg.r.error && !mg.r.stopped && mg.r.modes.length === 8 && mg.r.modes.every((m) => m.gestures.length === 6 && m.gestures.every((x) => x.frames.max > 0)) && mg.same && mg.swBack, { error: mg.r.error, stopped: mg.r.stopped, n: mg.r.modes.length });
+  console.log('--  ' + mg.text.split('\n').slice(0, 6).join(' ／ '));
 }
 
 // 7. 小さい図面
@@ -327,7 +375,9 @@ async function speedCheck(T) {
     const s = await look();
     // 円・円弧の無い図面（持たない円が無い）は K を使わず今の描き方（今までと同じ）
     if (o.ok && s.kPlan && !s.badge && s.causes === null && (s.method === 'k' || s.fallback === 'not-lazy')) good++;
-    if (o.ok && s.method === 'k' && !speedDone) { speedDone = true; await speedCheck(`小さい図面 ${small.indexOf(f)}`); }
+    // MDRAW_SPEED_AT=名前の一部 で、速さを測る図面を選べる（B-1 を使う大きさの図面で確かめるとき）
+    const want = process.env.MDRAW_SPEED_AT;
+    if (o.ok && s.method === 'k' && !speedDone && (!want || path.basename(f).includes(want))) { speedDone = true; await speedCheck(`小さい図面 ${small.indexOf(f)}`); }
     else bad.push({ f: small.indexOf(f), ok: o.ok, kPlan: s.kPlan, method: s.method, fallback: s.fallback, causes: s.causes });
   }
   check(`7 小さい図面 ${small.length} 枚：M を入れても開け、欠けず、K の予定で K で描く（円・円弧の無い図面は今の描き方）`, good === small.length, bad);

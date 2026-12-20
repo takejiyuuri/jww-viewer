@@ -13,6 +13,34 @@
  *   **既定 OFF**（D-159：既定 ON は別承認）。開発用の記録に {"kDraw":true}、または自動検査で VITE_KDRAW=on のときだけ入る
  * - mDraw（段階 A-3、D-163）：M。kDraw・lazyCurves と一緒に入っているとき、線分の上限（500 万本）を K の量の予算に替えて読む
  *   （render/budget.ts）。**既定 OFF**（D-163）。開発用の記録に {"mDraw":true}、または自動検査で VITE_MDRAW=on のときだけ入る
+ * - kCull（段階 B-1、D-170）：K で描くとき、吸着の索引で見える範囲の線分だけを番号表に詰めて描く（render/kcull.ts）。
+ *   **既定 OFF**。開発用の記録に {"kCull":true}、または VITE_KCULL=on のときだけ入る
+ * - motionImage（段階 B-2、D-170）：指で動かす間だけ直前の正確な絵をずらして見せ、止めたら 0.5 秒以内に正確に描く（render/motion.ts）。
+ *   計測・吸着はいつも正確なデータで行う。**既定 OFF**。開発用の記録に {"motionImage":true}、または VITE_BMOTION=on のときだけ入る
+ * - magWide・magFinish・magShare（拡大鏡を速くする M-1・M-2・M-3、D-177）：kCull が入っているときの拡大鏡の表の作り方。
+ *   M-1＝表を広く作り指の進む向きへ先回り、M-2＝表が間に合わないこまはそのこまで作り終える（拡大鏡の表だけ、20ms まで）、
+ *   M-3＝画面用の表が拡大鏡を完全に覆うならそれで描く。どれも描く線分を選ぶだけで、絵は全部を描いたときと同じ。
+ *   **既定 OFF**。1 つずつ開発用の記録に {"magWide":true} などで、3 つまとめては VITE_MAGCULL=on のときだけ入る
+ * - fineCurve（I-114 案 A、D-182）：とても大きく拡大して、円の弦と元の曲線の隔たりが画面で 2 CSS ピクセルを超えたら、
+ *   見えている曲線を細かく折り直して描く（render/finecurve.ts）。それより小さい倍率では絵は変わらない。
+ *   **既定 OFF**。開発用の記録に {"fineCurve":true}、または VITE_FINECURVE=on のときだけ入る
+ * - noMsaa（F-3、D-182）：描画面の MSAA（端末のギザギザ取り）を使わない。線の縁は今もシェーダでぼかしている。
+ *   描画面を作るときに決まるので、切り替えたら次に描画面を作るとき（開き直し）から効く。
+ *   **既定 OFF**。開発用の記録に {"noMsaa":true}、または VITE_NOMSAA=on のときだけ入る
+ * - quickSettle（S-1、D-182）：B-2 で指を止めたと見なすまでを 200ms から 120ms にし（S-1a）、
+ *   指を離さず止めたときの小さな揺れ（合わせて 1.5 CSS ピクセル以内）は止まったままと見なす（S-1b）。
+ *   止めたかどうかの判定だけで、図面の動きと計測の座標は変えない。**既定 OFF**。開発用の記録に {"quickSettle":true}、
+ *   または VITE_QUICKSETTLE=on のときだけ入る
+ * - costBySegs（I-115、D-187）：B-2 で絵を使うかを決める「正確な 1 こまの時間」に、そのとき描いた線分の本数も残し、
+ *   今の表示で描く本数が大きく違う（1.5 倍以上）ときは、その時間をそのまま使わず本数の比で見積もる
+ *   （拡大して測った速い時間を全体表示に使わない）。**既定 OFF**。開発用の記録に {"costBySegs":true}、または VITE_COSTSEGS=on のときだけ入る
+ * - magTile（T-1、D-187）：拡大鏡の正確な絵を、拡大鏡の縦横 2 倍の範囲で描いて取っておき、指がその範囲の中にいる間は
+ *   同じ倍率のまま 1 画素ずつ写すだけにする（拡大・縮小しない）。描画面が MSAA なし（F-3）のときだけ働く。
+ *   計測・吸着の座標は変えない（拡大鏡の印は、写した絵の位置に合わせて描く）。**既定 OFF**。開発用の記録に {"magTile":true}、
+ *   または VITE_MAGTILE=on のときだけ入る
+ * - aroundImage（W-2、D-187）：B-2 で動かす間、直前の絵の外に見える所を、止めた場所のまわり（画面の縦横 2 倍の範囲）を
+ *   半分の細かさで描いた絵で埋める（空白のままにしない）。絵は止めて 0.4 秒後に、何回かに分けて作り、指が触れたら作るのをやめる。
+ *   動かす間だけの絵で、止めたら今と同じ正確な絵。**既定 OFF**。開発用の記録に {"aroundImage":true}、または VITE_AROUNDIMG=on のときだけ入る
  *
  * lazyCurves・snapLevels・snapCurves の 3 つ（CPU 本命）は、D-142 で既定 ON にした（それまでは既定 OFF で確かめていた）。
  * 従来の形へ戻す手段：
@@ -31,6 +59,28 @@ export interface Stage5 {
   snapCurves: boolean;
   kDraw: boolean;
   mDraw: boolean;
+  /** 段階 B-1（D-170）：K で描くとき、見える範囲の線分だけを詰めた番号表で描く（render/kcull.ts）。既定 OFF */
+  kCull: boolean;
+  /** 段階 B-2（D-170）：指で動かす間は直前の正確な絵をずらして見せ、止めたら正確に描く（render/motion.ts）。既定 OFF */
+  motionImage: boolean;
+  /** 拡大鏡の M-1（D-177）：拡大鏡の表を広く作り、指の進む向きへ先回りする。既定 OFF */
+  magWide: boolean;
+  /** 拡大鏡の M-2（D-177）：拡大鏡の表が間に合わないこまは、そのこまで作り終える（得なときだけ、20ms まで）。既定 OFF */
+  magFinish: boolean;
+  /** 拡大鏡の M-3（D-177）：画面用の表が拡大鏡を完全に覆うなら、それで拡大鏡を描く。既定 OFF */
+  magShare: boolean;
+  /** I-114 案 A（D-182）：とても大きく拡大したとき、見えている曲線を細かく折り直して描く。既定 OFF */
+  fineCurve: boolean;
+  /** F-3（D-182）：描画面の MSAA を使わない（描画面を作るときに決まる）。既定 OFF */
+  noMsaa: boolean;
+  /** S-1（D-182）：B-2 で止めたと見なすまで 120ms、指を離さず止めたときの小さな揺れは無視する。既定 OFF */
+  quickSettle: boolean;
+  /** I-115（D-187）：B-2 の時間の記録に本数も残し、本数が大きく違う表示では本数の比で見積もる。既定 OFF */
+  costBySegs: boolean;
+  /** T-1（D-187）：拡大鏡の正確な絵を広めに取っておき、指がその中にいる間は写すだけにする（MSAA なしのときだけ）。既定 OFF */
+  magTile: boolean;
+  /** W-2（D-187）：B-2 の絵の外を、止めた場所のまわりの小さな絵で埋める。既定 OFF */
+  aroundImage: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
@@ -48,6 +98,20 @@ const KDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }
 /** M の既定（D-163 で既定 OFF）。自動検査を M で流すときだけ VITE_MDRAW=on にする */
 const MDRAW_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MDRAW === 'on';
 
+/** 段階 B-1・B-2 の既定（D-170 で既定 OFF、確認用ビルドだけ ON）。自動検査や確認用ビルドで VITE_KCULL=on・VITE_BMOTION=on のときだけ入る */
+const KCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_KCULL === 'on';
+const BMOTION_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_BMOTION === 'on';
+/** 拡大鏡の M-1〜M-3 の既定（D-177 で既定 OFF、確認用ビルドだけ ON）。自動検査や確認用ビルドで VITE_MAGCULL=on のときだけ 3 つとも入る */
+const MAGCULL_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGCULL === 'on';
+/** I-114 案 A・F-3・S-1 の既定（D-182 で既定 OFF、確認用ビルドだけ ON）。VITE_FINECURVE=on・VITE_NOMSAA=on・VITE_QUICKSETTLE=on のときだけ入る */
+const FINECURVE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_FINECURVE === 'on';
+const NOMSAA_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_NOMSAA === 'on';
+const QUICKSETTLE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_QUICKSETTLE === 'on';
+/** I-115・T-1・W-2 の既定（D-187 で既定 OFF、確認用ビルドだけ ON）。VITE_COSTSEGS=on・VITE_MAGTILE=on・VITE_AROUNDIMG=on のときだけ入る */
+const COSTSEGS_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_COSTSEGS === 'on';
+const MAGTILE_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_MAGTILE === 'on';
+const AROUNDIMG_BASE_ON: boolean = (import.meta as { env?: Record<string, unknown> }).env?.VITE_AROUNDIMG === 'on';
+
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
   release: true,
@@ -58,6 +122,17 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   snapCurves: STAGE5_BASE_ON,
   kDraw: KDRAW_BASE_ON,
   mDraw: MDRAW_BASE_ON,
+  kCull: KCULL_BASE_ON,
+  motionImage: BMOTION_BASE_ON,
+  magWide: MAGCULL_BASE_ON,
+  magFinish: MAGCULL_BASE_ON,
+  magShare: MAGCULL_BASE_ON,
+  fineCurve: FINECURVE_BASE_ON,
+  noMsaa: NOMSAA_BASE_ON,
+  quickSettle: QUICKSETTLE_BASE_ON,
+  costBySegs: COSTSEGS_BASE_ON,
+  magTile: MAGTILE_BASE_ON,
+  aroundImage: AROUNDIMG_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -71,6 +146,22 @@ export function stage5DevRaw(): string | null {
   }
 }
 
+/**
+ * 確かめ用（D-182、F-3）：開発用の記録の 1 つの切り替えだけを書き換える（ほかの切り替えはそのまま）。
+ * 確かめ用の画面のボタンから、MSAA の入り・切りを実機で比べるときに使う
+ */
+export function setStage5Dev(key: 'noMsaa' | 'fineCurve' | 'quickSettle' | 'costBySegs' | 'magTile' | 'aroundImage', value: boolean): void {
+  let v: Record<string, unknown> = {};
+  try {
+    const cur = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as unknown;
+    if (cur && typeof cur === 'object') v = cur as Record<string, unknown>;
+  } catch {
+    // 読めなければ空から
+  }
+  v[key] = value;
+  localStorage.setItem(DEV_KEY, JSON.stringify(v));
+}
+
 /** いまの切り替え（開発用の記録が無ければ既定のまま） */
 export function stage5(): Stage5 {
   const s: Stage5 = { ...STAGE5_DEFAULT };
@@ -82,7 +173,7 @@ function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare', 'fineCurve', 'noMsaa', 'quickSettle', 'costBySegs', 'magTile', 'aroundImage'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {

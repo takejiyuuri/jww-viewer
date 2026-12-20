@@ -8,8 +8,10 @@ import type { App } from './main.ts';
 import type { Scene } from './render/geometry.ts';
 import { segsOf } from './render/segs.ts';
 import { BACKGROUND_RGB, buildPalette } from './render/theme.ts';
-import { CPU_OFF, CPU_ON, cpuMode, modeCode, sameCpuMode, stage5, stage5DevRaw } from './stage5.ts';
-import { runSpeedCheck, speedReportText } from './mcheck.ts';
+import { CPU_OFF, CPU_ON, cpuMode, modeCode, sameCpuMode, setStage5Dev, stage5, stage5DevRaw } from './stage5.ts';
+import { actualSw, methodNames, msaaText, runMagCheck, magReportText, runSpeedCheck, speedReportText } from './mcheck.ts';
+import { timeStats } from './render/kcull.ts';
+import { drawTune } from './render/renderer.ts';
 import { loadRecent } from './storage.ts';
 import { fetchSample } from './sample.ts';
 import { CHECK_SCREEN } from './checkbuild.ts';
@@ -95,7 +97,80 @@ function kmText(app: App, sc: NonNullable<App['scene']>): string {
   const causes = sc.missing?.causes.join('・') ?? 'なし';
   const open = app.lastOpenMs > 0 ? `${(app.lastOpenMs / 1000).toFixed(1)} 秒` : '-';
   return `K・M：ふだんは K ${s5.kDraw ? '入' : '切'}・M ${s5.mDraw ? '入' : '切'}・表示中の図面は ${sc.kPlan ? 'K の予定で読んだ' : 'K の予定なしで読んだ'}・描き方 ${how}`
-    + `・図形 ${sc.entities.count.toLocaleString()} 個・一部未表示の原因 ${causes}・開くのにかかった時間 ${open}`;
+    + `・図形 ${sc.entities.count.toLocaleString()} 個・一部未表示の原因 ${causes}・開くのにかかった時間 ${open}`
+    + ` ／ 段階B：ふだんは B-1 ${s5.kCull ? '入' : '切'}・B-2 ${s5.motionImage ? '入' : '切'}・${bText(app)}`
+    + ` ／ D-182：拡大鏡 M-1 ${s5.magWide ? '入' : '切'}・M-2 ${s5.magFinish ? '入' : '切'}・M-3 ${s5.magShare ? '入' : '切'}`
+    + `・円の細かい描き直し ${s5.fineCurve ? '入' : '切'}・止めた判定 S-1 ${s5.quickSettle ? '入' : '切'}・${msaaText(app.renderer)}`
+    + ` ／ D-187：I-115 本数の比 ${s5.costBySegs ? '入' : '切'}・T-1 拡大鏡の絵の使い回し ${s5.magTile ? `入（範囲 ${drawTune.magTileK} 倍）` : '切'}${s5.magTile && app.renderer.msaaActual ? '（MSAA が入っているので働かない）' : ''}・W-2 まわりの小さな絵 ${s5.aroundImage ? '入' : '切'}`;
+}
+
+/** D-170：段階 B-1・B-2 の様子（使えているか・使えない理由・持っている量） */
+function bText(app: App): string {
+  const ci = app.renderer.cullInfo;
+  const mi = app.renderer.motionInfo;
+  const mb = (b: number): string => (b / 1e6).toFixed(1);
+  const b1 = ci.off === null || ci.main
+    ? `B-1 は表を使える（画面用 GPU ${mb(ci.main?.gpuBytes ?? 0)}MB・拡大鏡用 ${mb(ci.inset?.gpuBytes ?? 0)}MB）`
+    : ci.off === 'off' ? 'B-1 は切' : `B-1 は使わない（${ci.off}）`;
+  const b2 = mi.img ? `B-2 は絵を持っている（GPU ${mb(mi.img.gpuBytes)}MB）`
+    : mi.off === 'off' ? 'B-2 は切' : mi.off ? `B-2 は使わない（${mi.off}）` : 'B-2 はまだ絵がない';
+  // D-176：動かす間に絵を使うかは、正確な 1 こまの時間で決める
+  const ec = app.renderer.exactCostInfo;
+  const b3 = ec ? `正確な 1 こま 約 ${Math.round(ec.ms)}ms（動かす間は${ec.slow ? '絵' : '正確に描く'}）` : '';
+  return `${b1}・${b2}${b3 ? '・' + b3 : ''}`;
+}
+
+/** D-182：ふだんの操作の記録（この図面を開いてから。数と時間だけ） */
+/** D-187：I-115・T-1・W-2 の様子と、GPU に足して持っている量（数えた量。端末の実メモリではない） */
+function extraText(app: App): string {
+  const R = app.renderer;
+  const e = R.extraBytes;
+  const mb = (b: number): string => (b / 1048576).toFixed(1);
+  const t = R.magTStats;
+  const a = R.motionInfo.img?.around;
+  const c = R.costEst;
+  return `I-115 本数の比で決めた：絵 ${c.slow}・正確 ${c.fast}・少ない本数で正確 ${c.light}`
+    + ` ／ T-1（範囲 ${drawTune.magTileK} 倍）：写した ${t.reuse}・最初 ${t.first}・描き直し ${t.rebuild}・使わなかった ${t.skipped}${t.skipWhy ? `（${t.skipWhy}）` : ''}・失敗 ${t.fails}・丸め最大 ${t.maxRound.toFixed(2)} 画素`
+    + ` ／ W-2：作った ${a?.builds ?? 0}・途中でやめた ${a?.aborted ?? 0}・使ったこま ${a?.frames ?? 0}${a?.waitFailed ? `・描き終わりを確かめられずやめた ${a.waitFailed}` : ''}${a?.failed ? `・作れない（${a.failed}）` : ''}`
+    + `${a && a.stripMs.length ? `・1 回分（${drawTune.aroundStrips} 回に分けて作る）平均 ${timeStats(a.stripMs).avg}ms 最大 ${timeStats(a.stripMs).max}ms` : ''}`
+    + `${a && a.buildMs.length ? `・作り終えるまで 平均 ${timeStats(a.buildMs).avg}ms 最大 ${timeStats(a.buildMs).max}ms` : ''}`
+    + ` ／ GPU に足した量（数えた量）：表 ${mb(e.cull)}MB（最大 ${mb(e.cullPeak)}）・B-2 の絵 ${mb(e.motion)}・W-2 ${mb(e.around)}・T-1 ${mb(e.tile)}・予算の残り ${mb(e.budget)}MB・先に取る量 ${mb(e.reserved)}MB`;
+}
+
+function opLogText(app: App): string {
+  const log = app.opLog;
+  const st = (a: number[]): string => {
+    if (!a.length) return 'なし';
+    const t = timeStats(a);
+    return `${a.length} こま 平均 ${t.avg}ms・95% ${t.p95}ms・最大 ${t.max}ms・33ms超 ${a.filter((x) => x > 33).length}・100ms超 ${a.filter((x) => x > 100).length}`;
+  };
+  const tm = (a: number[]): string => {
+    if (!a.length) return 'なし';
+    const t = timeStats(a);
+    return `${a.length} 回 平均 ${t.avg}ms・95% ${t.p95}ms・最大 ${t.max}ms`;
+  };
+  const s5 = stage5();
+  const ms = app.motionStats;
+  const h = log.mag.how;
+  return [
+    '■ ふだんの操作の記録（D-182。この図面を開いてから。数と時間だけ）',
+    `方式：${methodNames(app.renderer.lineMethod.method, actualSw())}・止めた判定 S-1 ${s5.quickSettle ? '入（120ms・揺れ 1.5 CSS ピクセルまで無視）' : '切（200ms）'}・${msaaText(app.renderer)}`,
+    '□ 計測中の拡大鏡（こまの間隔＝前のこまから次のこままで。画面に出る速さの目安）',
+    `  長押し ${log.mag.holds} 回・${st(log.mag.frames)}`,
+    `  指を止めていた間（描く頼みが無かった間。こまの間隔に入れず、頼まれてから描くまでを数えた）：${log.mag.idle.length ? `${log.mag.idle.length} 回・最長 ${timeStats(log.mag.idle).max}ms` : 'なし'}`,
+    `  拡大鏡の表ができる前（全部の線で描いた）：${st(log.mag.pre)}`,
+    `  できた後：${st(log.mag.post)}`,
+    `  描き方の内訳：自分の表 ${h.own}・画面用の表〈M-3〉${h.share}・そのこまで作り終えた〈M-2〉${h.finish}・全部の線 ${h.full}・取っておいた絵を写しただけ〈T-1〉${h.reuse}`
+      + `（内訳の合計は、こまの間隔の数＋長押しの最初のこま ${log.mag.holds}。最初のこまは前のこまが無いので間隔に入らない）`,
+    `  T-1 拡大鏡の絵：最初に描いた ${st(log.mag.tile.first)}／描き直した ${st(log.mag.tile.rebuild)}／写しただけ ${st(log.mag.tile.reuse)}`,
+    `  ${extraText(app)}`,
+    '□ 画面の縦横（大きさ）が変わった時',
+    `  変わった ${log.rotate.changes} 回・正確に描き直した ${log.rotate.redraws} 回・変わってから描き直して次のこままで：${tm(log.rotate.ms)}`,
+    '□ 指を離さず止めた時',
+    `  動いたと見なした ${ms.moves}・小さな揺れとして止めた判定を進めた ${ms.jitters}（揺れ 最大 ${ms.maxJitterPx.toFixed(1)} CSS ピクセル）・止まって正確に描いた ${ms.settles}`,
+    `  最後に動いてから正確に描き始めるまで：${tm(log.settle.waits)}`,
+    `  正確な 1 こま（描き始めてから次のこままで）：${tm(log.settle.draws)}`,
+  ].join('\n');
 }
 
 /** 要点（D-142 3）：結果のいちばん上に出す */
@@ -134,6 +209,16 @@ export function addCheckTools(app: App): void {
     '<button type="button" class="chip small" id="btn-check-draw-copy" hidden>描き方の比べの結果をコピー</button>',
     '<button type="button" class="chip small" id="btn-check-speed">動かす速さを測る（いまの描き方のまま）</button>',
     '<button type="button" class="chip small" id="btn-check-speed-copy" hidden>速さの結果をコピー</button>',
+    '<button type="button" class="chip small" id="btn-check-mag">計測中の拡大鏡の方式を比べる</button>',
+    '<button type="button" class="chip small" id="btn-check-mag-copy" hidden>拡大鏡の比べの結果をコピー</button>',
+    '<button type="button" class="chip small" id="btn-check-msaa"></button>',
+    '<button type="button" class="chip small" id="btn-check-fine"></button>',
+    '<button type="button" class="chip small" id="btn-check-settle"></button>',
+    '<button type="button" class="chip small" id="btn-check-costsegs"></button>',
+    '<button type="button" class="chip small" id="btn-check-magtile"></button>',
+    '<button type="button" class="chip small" id="btn-check-magtilek"></button>',
+    '<button type="button" class="chip small" id="btn-check-around"></button>',
+    '<button type="button" class="chip small" id="btn-check-oplog">ふだんの操作の記録をコピー（拡大鏡・縦横・指を止めた時）</button>',
     '</div>',
     '<p class="sub check-result" id="check-result"></p>',
   ].join('');
@@ -146,6 +231,69 @@ export function addCheckTools(app: App): void {
     const text = [`■ 処理の段階の記録（新しい起動 6 回分・全 ${n} 件のうち）`, checkHeader(), stageLogText(6)].join('\n');
     result.textContent = `記録 ${n} 件。新しい起動 6 回分をコピーしました`;
     copyPart(app, 'btn-check-stage', text, '強制終了の記録をコピーしました');
+  });
+  // D-182（F-3）：MSAA の入り・切りを替えて、アプリを読み込み直す（描画面を作るときにだけ決まるため）
+  const msaaBtn = box.querySelector<HTMLButtonElement>('#btn-check-msaa')!;
+  msaaBtn.textContent = stage5().noMsaa ? 'MSAA を入れて読み込み直す（いまは切）' : 'MSAA を切って読み込み直す（いまは入）';
+  msaaBtn.addEventListener('click', () => {
+    if (app.k2Ctl || app.lcCtl || app.allRunning) return;
+    setStage5Dev('noMsaa', !stage5().noMsaa);
+    stage('msaa', stage5().noMsaa ? 0 : 1);
+    location.reload();
+  });
+  // D-182：円の細かい描き直し（I-114 案 A）と止めた判定（S-1）の入り・切りを、その端末だけで替えて比べる（読み込み直しは要らない）
+  const fineBtn = box.querySelector<HTMLButtonElement>('#btn-check-fine')!;
+  const settleBtn = box.querySelector<HTMLButtonElement>('#btn-check-settle')!;
+  // D-187：I-115・T-1・W-2 の入り・切り（その端末だけ。T-1・W-2 は GPU の予算を取り直すため、表を作り直す）
+  const d187 = [
+    ['btn-check-costsegs', 'costBySegs', 'I-115 本数の比で見積もる'],
+    ['btn-check-magtile', 'magTile', 'T-1 拡大鏡の絵の使い回し'],
+    ['btn-check-around', 'aroundImage', 'W-2 まわりの小さな絵'],
+  ] as const;
+  // D-187（T-1）：拡大鏡の絵を取っておく範囲（拡大鏡の縦横の 2 倍・3 倍）を比べる。その場だけ（開き直すと 2 倍）
+  const tileKBtn = box.querySelector<HTMLButtonElement>('#btn-check-magtilek')!;
+  const toggleText = (): void => {
+    const s5 = stage5();
+    for (const [id, key, name] of d187) box.querySelector<HTMLButtonElement>(`#${id}`)!.textContent = s5[key] ? `${name}を切る（いまは入）` : `${name}を入れる（いまは切）`;
+    tileKBtn.textContent = `T-1 の絵の範囲を ${drawTune.magTileK === 2 ? 3 : 2} 倍にする（いまは ${drawTune.magTileK} 倍。アプリを開き直すと 2 倍）`;
+    fineBtn.textContent = s5.fineCurve ? '円の細かい描き直しを切る（いまは入）' : '円の細かい描き直しを入れる（いまは切）';
+    settleBtn.textContent = s5.quickSettle ? '止めた判定 S-1 を切る（いまは入）' : '止めた判定 S-1 を入れる（いまは切）';
+  };
+  toggleText();
+  fineBtn.addEventListener('click', () => {
+    setStage5Dev('fineCurve', !stage5().fineCurve);
+    stage('fineCurve', stage5().fineCurve ? 1 : 0);
+    toggleText();
+    box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+    window.setTimeout(() => app.requestDraw(true), 600);
+  });
+  for (const [id, key] of d187) {
+    box.querySelector<HTMLButtonElement>(`#${id}`)!.addEventListener('click', () => {
+      setStage5Dev(key, !stage5()[key]);
+      stage(key, stage5()[key] ? 1 : 0);
+      toggleText();
+      box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+      // 切り替えの読み直し（0.5 秒ごと）を待ってから、表と取っておいた絵を作り直す（予算を取り直す）
+      window.setTimeout(() => { app.renderer.resetExtras(); app.requestDraw(true); }, 600);
+    });
+  }
+  tileKBtn.addEventListener('click', () => {
+    drawTune.magTileK = drawTune.magTileK === 2 ? 3 : 2;
+    stage('magTileK', drawTune.magTileK);
+    toggleText();
+    box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+    // 先に取る量が変わるので、表と取っておいた絵を作り直す
+    window.setTimeout(() => { app.renderer.resetExtras(); app.requestDraw(true); }, 100);
+  });
+  settleBtn.addEventListener('click', () => {
+    setStage5Dev('quickSettle', !stage5().quickSettle);
+    stage('quickSettle', stage5().quickSettle ? 1 : 0);
+    toggleText();
+    box.querySelector<HTMLElement>('#check-mode')!.textContent = modeText(app);
+  });
+  // D-182：ふだんの計測の拡大鏡・画面の縦横・指を離さず止めた時の記録（押したその場でコピー）
+  box.querySelector('#btn-check-oplog')!.addEventListener('click', () => {
+    copyPart(app, 'btn-check-oplog', [opLogText(app), checkHeader()].join('\n'), 'ふだんの操作の記録をコピーしました');
   });
   box.querySelector('#btn-check-k')!.addEventListener('click', () => {
     // 押したその場で調べてコピーする（iOS は押した直後でないとコピーできない）。図面の表示とは別の場で計算する
@@ -174,7 +322,7 @@ export function addCheckTools(app: App): void {
     if (a3) a3.disabled = running;
     const a3copy = document.getElementById('btn-check-a3-copy') as HTMLButtonElement | null;
     if (a3copy) a3copy.hidden = running || !a3Text;
-    for (const id of ['btn-check-snap', 'btn-check-draw', 'btn-check-speed']) {
+    for (const id of ['btn-check-snap', 'btn-check-draw', 'btn-check-speed', 'btn-check-mag']) {
       const b = document.getElementById(id) as HTMLButtonElement | null;
       if (b) b.disabled = running;
     }
@@ -184,6 +332,8 @@ export function addCheckTools(app: App): void {
     if (dc) dc.hidden = running || !drawText;
     const spc = document.getElementById('btn-check-speed-copy') as HTMLButtonElement | null;
     if (spc) spc.hidden = running || !speedText;
+    const mgc = document.getElementById('btn-check-mag-copy') as HTMLButtonElement | null;
+    if (mgc) mgc.hidden = running || !magText;
     const stop = document.getElementById('btn-check-k2-stop') as HTMLButtonElement | null;
     const copy = document.getElementById('btn-check-k2-copy') as HTMLButtonElement | null;
     if (start) start.disabled = running;
@@ -196,11 +346,13 @@ export function addCheckTools(app: App): void {
     syncCopyLabel('btn-check-snap-copy', snapText);
     syncCopyLabel('btn-check-draw-copy', drawText);
     syncCopyLabel('btn-check-speed-copy', speedText);
+    syncCopyLabel('btn-check-mag-copy', magText);
   };
   let a3Text = '';
   let snapText = '';
   let drawText = '';
   let speedText = '';
+  let magText = '';
   const k2Say = (text: string): void => {
     app.checkSayText = text;
     const r = document.getElementById('check-result');
@@ -402,6 +554,9 @@ export function addCheckTools(app: App): void {
     void runSpeedCheck({
       scene, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH,
       current: () => app.scene === scene,
+      // 段階 B-0：ふだんの 1 こま全体・文字の描き直し・重ね描きも測る。拡大鏡はアプリと同じくらいの大きさ・倍率
+      appFrame: (v, part) => app.checkFrame(v, part),
+      magnifier: { size: Math.round(Math.max(64, Math.min(234, Math.min(app.cssW, app.cssH) * 0.572))), magnify: 3.5 },
     }, ctl, (text) => k2Say(`動かす速さを測っています：${text}`)).then((r) => {
       speedText = [modeText(app), speedReportText(r), checkHeader()].join('\n');
       k2Say(r.error ? `測れませんでした：${r.error}` : r.stopped ? `止めました：${r.stopped}` : '測り終わりました。「速さの結果をコピー」を押してください');
@@ -412,6 +567,29 @@ export function addCheckTools(app: App): void {
     });
   });
   box.querySelector('#btn-check-speed-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-speed-copy', speedText, '速さの結果をコピーしました'));
+  // D-177：計測中（拡大鏡）の速さを、拡大鏡の方式（M-1〜M-3）ごとに比べる
+  box.querySelector('#btn-check-mag')!.addEventListener('click', () => {
+    const scene = app.scene;
+    if (!scene) { k2Say('先に図面を開いてください'); return; }
+    if (app.k2Ctl) return;
+    const ctl = new K2Control();
+    app.k2Ctl = ctl;
+    k2Buttons();
+    k2Say('拡大鏡の方式を比べています…（数分。終わるまで画面に触らずにお待ちください）');
+    void runMagCheck({
+      scene, renderer: app.renderer, view: { ...app.view }, dpr: app.dpr, width: app.cssW, height: app.cssH,
+      current: () => app.scene === scene,
+      magnifier: { size: Math.round(Math.max(64, Math.min(234, Math.min(app.cssW, app.cssH) * 0.572))), magnify: 3.5 },
+    }, ctl, (text) => k2Say(`拡大鏡の方式を比べています：${text}`)).then((r) => {
+      magText = [modeText(app), magReportText(r), checkHeader()].join('\n');
+      k2Say(r.error ? `測れませんでした：${r.error}` : r.stopped ? `止めました：${r.stopped}` : '比べ終わりました。「拡大鏡の比べの結果をコピー」を押してください');
+    }).catch((e: unknown) => k2Say(`測れませんでした：${e instanceof Error ? e.message : String(e)}`)).finally(() => {
+      app.k2Ctl = null;
+      app.requestDraw(true);
+      k2Buttons();
+    });
+  });
+  box.querySelector('#btn-check-mag-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-mag-copy', magText, '拡大鏡の比べの結果をコピーしました'));
   box.querySelector('#btn-check-k2-copy')!.addEventListener('click', () => copyPart(app, 'btn-check-k2-copy', app.k2Text, '円の描き方の比べの結果をコピーしました'));
 }
 

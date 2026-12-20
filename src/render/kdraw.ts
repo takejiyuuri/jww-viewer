@@ -18,7 +18,7 @@ import { CURVE_STRIDE, type Scene } from './builder.ts';
 import { segsOf } from './segs.ts';
 import { K_ANCHOR_L as ANCHOR_L, K_BLOCK_SHIFT, K_TEX_W as TEX_W, anchorStepOf, kFarCheck, kRows } from './budget.ts';
 import {
-  DASH_DOT, JOIN_MAX_TURN, LINE_FS, LINE_VS, NOT_JOINED, POINT_MIN, joinAt, lineWidthAt, link, type View,
+  DASH_DOT, DOT_STYLE, JOIN_MAX_TURN, LINE_FS, LINE_VS, NOT_JOINED, POINT_MIN, joinAt, lineWidthAt, link, type View,
 } from './renderer.ts';
 
 /**
@@ -91,6 +91,11 @@ export function kVertexSource(): string {
 precision highp float;
 precision highp int;
 layout(location = 0) in vec2 aCorner;
+// 段階 B-1（D-170）：詰めた番号表で描くとき、この線分の番号（uUseIdx が false なら使わない）
+layout(location = 1) in uint aIdx;
+uniform bool uUseIdx;
+// W-2（D-187）：番号表を使わないとき、gl_InstanceID にこの数を足した番号の線分を描く（ふだんは 0＝今と同じ）
+uniform uint uBase;
 uniform highp sampler2D uLinePos;
 uniform highp usampler2D uLineAttr;
 uniform highp sampler2D uLineDist;
@@ -119,7 +124,7 @@ vec2 offK(vec4 uv, vec2 dd, float t, int kk) {
   ivec2 aJoin_;
   float aDist_;
   uint aColorIndex_, aLayer_, aStyle_;
-  uint inst = uint(gl_InstanceID);
+  uint inst = uUseIdx ? aIdx : uBase + uint(gl_InstanceID);
   uint b = inst >> ${BLOCK_SHIFT}u;
   int lo = int(texelFetch(uBlock, at(b), 0).x), hi = int(texelFetch(uBlock, at(b + 1u), 0).x);
   // lo..hi の中で start <= inst の最後の区切り
@@ -185,6 +190,8 @@ vec2 offK(vec4 uv, vec2 dd, float t, int kk) {
     aDist_ = C.w + float(segI) * C.z;
   }
 `;
+  if (!body.includes('skipped(uint(gl_InstanceID))')) throw new Error('線のシェーダに描かない範囲の判定がない');
+  body = body.replace('skipped(uint(gl_InstanceID))', 'skipped(inst)');
   body = body.replace('void main() {', `void main() {${prelude}`)
     .replace(/\baSeg\b/g, 'aSeg_').replace(/\baJoin\b/g, 'aJoin_').replace(/\baDist\b/g, 'aDist_')
     .replace(/\baColorIndex\b/g, 'aColorIndex_').replace(/\baLayer\b/g, 'aLayer_').replace(/\baStyle\b/g, 'aStyle_');
@@ -200,7 +207,30 @@ export interface KProgram {
 export function kProgram(gl: WebGL2RenderingContext): KProgram {
   const prog = link(gl, kVertexSource(), LINE_FS);
   const u: Record<string, WebGLUniformLocation | null> = {};
-  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash']) {
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uBase', 'uSkip', 'uSkipN']) {
+    u[name] = gl.getUniformLocation(prog, name);
+  }
+  return { prog, u };
+}
+
+/**
+ * 確かめ用（B-0、D-177）：線の種類だけを描く K のプログラム（uKind：0＝全部、1＝円・円弧、2＝直線の実線、3＝直線の破線・点線、
+ * 4＝そのほか〈実点〉）。ふだんの描画では使わない（ふだんのプログラムは kProgram のまま）
+ */
+export function kProgramKind(gl: WebGL2RenderingContext): KProgram {
+  let src = kVertexSource();
+  const swap = (a: string, b: string): void => {
+    if (!src.includes(a)) throw new Error(`線の種類のプログラムを作れない（${a.slice(0, 30)}）`);
+    src = src.replace(a, b);
+  };
+  swap('uniform vec2 uEyeL;', 'uniform vec2 uEyeL;\nuniform int uKind;');
+  swap('uvec2 run = texelFetch(uRuns, at(uint(lo)), 0).xy;', 'uvec2 run = texelFetch(uRuns, at(uint(lo)), 0).xy;\n  bool isArc_ = (run.y & 1u) != 0u;');
+  swap('gl_Position = vec4(clip + side + cap, 0.0, 1.0);', `gl_Position = vec4(clip + side + cap, 0.0, 1.0);
+  int kind_ = isArc_ ? 1 : vDashUnit == 0u ? 2 : vDashUnit == ${DOT_STYLE}u ? 4 : 3;
+  if (uKind != 0 && uKind != kind_) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);`);
+  const prog = link(gl, src, LINE_FS);
+  const u: Record<string, WebGLUniformLocation | null> = {};
+  for (const name of [...TEX_NAMES, 'uEyeH', 'uEyeL', 'uCenter', 'uScale', 'uPixel', 'uHalfWidth', 'uPalette', 'uLayerMask', 'uZoom', 'uWinCenter', 'uDot', 'uPointMin', 'uDash', 'uUseIdx', 'uBase', 'uKind', 'uSkip', 'uSkipN']) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   return { prog, u };
@@ -620,6 +650,9 @@ export class KLines {
   draw(
     p: KProgram, view: View, x: number, y: number, w: number, h: number, dpr: number, widthScale: number,
     paletteTex: WebGLTexture | null, layerMask: Uint32Array, dashes: Uint32Array,
+    cull: { vao: WebGLVertexArrayObject; count: number } | null = null,
+    skip: { ranges: Uint32Array; n: number } | null = null,
+    range: readonly [number, number] | null = null,
   ): void {
     if (this.disposed) return;
     const gl = this.gl, u = p.u;
@@ -645,8 +678,20 @@ export class KLines {
     gl.uniform1f(u.uDot, DASH_DOT * dpr * widthScale);
     gl.uniform1f(u.uPointMin, POINT_MIN * dpr * widthScale);
     gl.uniform4uiv(u.uDash, dashes);
-    gl.bindVertexArray(this.vao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.stats.segments);
+    // 段階 B-1：詰めた番号表があれば、その番号の線分だけを番号の順に描く（無ければ全部を番号の順に）
+    gl.uniform1i(u.uUseIdx, cull ? 1 : 0);
+    // W-2（D-187）：番号の範囲 [from, to) だけを描く（番号の順は同じなので、範囲を順に描けば全部を 1 回で描いたのと同じ絵）
+    const from = !cull && range ? Math.max(0, Math.min(range[0], this.stats.segments)) : 0;
+    const to = !cull && range ? Math.max(from, Math.min(range[1], this.stats.segments)) : this.stats.segments;
+    gl.uniform1ui(u.uBase, from);
+    // I-114（D-182、案 A）：細かく描き直した曲線の弦は描かない（無ければ 0 本）
+    if (skip && skip.n > 0) gl.uniform4uiv(u.uSkip, skip.ranges);
+    gl.uniform1i(u.uSkipN, skip ? skip.n : 0);
+    // 番号の入力を使わないときも、整数の型の既定値にしておく（WebGL2 は入力の型が合わないと描かない）
+    if (!cull) gl.vertexAttribI4ui(1, 0, 0, 0, 0);
+    gl.bindVertexArray(cull ? cull.vao : this.vao);
+    const count = cull ? cull.count : to - from;
+    if (count > 0) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     gl.bindVertexArray(null);
     // ほかの描画のために、使ったテクスチャの組を外して TEXTURE0 に戻す
     for (let i = 0; i < TEX_NAMES.length; i++) {
