@@ -8,6 +8,7 @@
 //    （座標は変えないので、多くても正確な絵が増えるだけ）
 // 4. 2 本指で止めて揺らす：同じく約 120ms で止めたになる
 // 5. ふだんの操作の記録：拡大鏡（長押しで動かす）のこま・画面の縦横を変えたときの描き直し・止めた時の待ち
+// 6. 拡大鏡を出したまま指を止めた間（描く頼みが無い間）は、こまの間隔に入れない（D-194。前は次のこまに止めていた時間が全部入っていた）
 // 図面の名前や中身は出さない
 import { chromium, devices } from 'playwright';
 import { startServer } from './serve.mjs';
@@ -102,6 +103,20 @@ const run = async (quick) => {
     await sleep(300);
     a.points.length = 0;
     res.mag = { frames: a.opLog.mag.frames.length, holds: a.opLog.mag.holds, how: { ...a.opLog.mag.how } };
+    // 6（D-194）：長押しで拡大鏡を出して動かし、指を 1.2 秒止めてから、また動かす。止めていた間はこまの間隔に入れない
+    {
+      const f0 = a.opLog.mag.frames.length, i0 = (a.opLog.mag.idle ?? []).length;
+      ev('pointerdown', 1, 150, 380);
+      await sleep(700);
+      for (let k = 0; k < 10; k++) { ev('pointermove', 1, 150 + k * 3, 380 + k); await sleep(20); }
+      await sleep(1200);
+      for (let k = 0; k < 10; k++) { ev('pointermove', 1, 180 + k * 3, 390 + k); await sleep(20); }
+      ev('pointerup', 1, 210, 400);
+      await sleep(300);
+      a.points.length = 0;
+      const fr = a.opLog.mag.frames.slice(f0);
+      res.idleHold = { frames: fr.length, max: Math.max(...fr), idle: (a.opLog.mag.idle ?? []).slice(i0) };
+    }
     res.settleLog = { waits: a.opLog.settle.waits.slice(0, 5), draws: a.opLog.settle.draws.length };
     return res;
   });
@@ -132,6 +147,7 @@ check(`2 本指で止めて揺らす：入りは約 120ms で止めたになる�
 check(`止めた時の記録：待ち ${JSON.stringify(on.settleLog.waits)}ms・正確な 1 こま ${on.settleLog.draws} 回`, on.settleLog.waits.length > 0 && on.settleLog.waits.every((w) => w >= 100 && w < 400), on.settleLog);
 check(`拡大鏡の記録：長押し ${on.mag.holds} 回・こま ${on.mag.frames}（${JSON.stringify(on.mag.how)}）`, on.mag.holds >= 1 && on.mag.frames >= 5, on.mag);
 check(`縦横の記録：変わった ${on.rotate.changes} 回・正確に描き直した ${on.rotate.redraws} 回・時間 ${JSON.stringify(on.rotate.ms)}`, on.rotate.changes >= 2 && on.rotate.redraws === on.rotate.changes && on.rotate.ms.length === on.rotate.redraws, on.rotate);
+check(`指を 1.2 秒止めた間はこまの間隔に入れない（こま ${on.idleHold.frames}・最大 ${on.idleHold.max}ms・止めていた間 ${JSON.stringify(on.idleHold.idle)}ms）`, on.idleHold.frames >= 10 && on.idleHold.max < 600 && on.idleHold.idle.some((x) => x >= 1100), on.idleHold);
 check('ページのエラーなし', !on.errors.length && !off.errors.length, [...on.errors, ...off.errors].slice(0, 5));
 console.log(failures ? `\n${failures} 件 NG` : '\nすべて OK');
 await browser.close();
