@@ -1,8 +1,8 @@
 import type { View } from './renderer.ts';
 import type { MeasureMode, MeasurePoint } from '../measure/measure.ts';
-import type { Axis, SnapResult } from '../measure/snap.ts';
+import { circlePoints, samePoint, type Axis, type SnapResult } from '../measure/snap.ts';
 import {
-  SNAP_LABEL, formatAngle, formatArea, formatLength, formatVolume, measureAngles, measureArea, measureLengths, polygonCenter,
+  formatAngle, formatArea, formatLength, formatVolume, measureAngles, measureArea, measureLengths, polygonCenter, snapLabel,
 } from '../measure/measure.ts';
 import { RECORD_COLOR, RECORD_INK, type MeasureInk } from '../measure/colors.ts';
 import type { Background } from './theme.ts';
@@ -143,6 +143,8 @@ export class Overlay {
    * 拡大鏡の中に文字を描く。文字は別のキャンバスで描いているので、描き方は外から渡してもらう。
    * x, y, w, h は拡大鏡の範囲（デバイスピクセル）
    */
+  /** 拡大鏡の中に出した吸着先の名前の位置（キャンバスの画素。検査で重なりを確かめるのに使う。出していなければ null） */
+  magnifierLabelBox: { x: number; y: number; w: number; h: number; text: string; inside: boolean } | null = null;
   drawMagnifierText: ((ctx: CanvasRenderingContext2D, view: View, x: number, y: number, w: number, h: number) => void) | null = null;
 
   readonly canvas: HTMLCanvasElement;
@@ -187,6 +189,7 @@ export class Overlay {
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.w, this.h);
+    this.magnifierLabelBox = null;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
@@ -260,9 +263,12 @@ export class Overlay {
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // 円の 9 点の印（D-160）。吸着先の印より下に描く
+      if (s.preview.circle) this.drawCirclePoints(s.preview, (wx, wy) => this.toScreen(view, wx, wy), k, ink);
+
       this.marker(px, py, k, true, ink);
       if (s.preview.kind !== 'free') {
-        this.pill(px, py - 26 * k, SNAP_LABEL[s.preview.kind], k, null);
+        this.pill(px, py - 26 * k, snapLabel(s.preview), k, null);
       }
     }
 
@@ -331,6 +337,19 @@ export class Overlay {
         ctx.restore();
       }
 
+      // 円の 9 点の印は、拡大鏡の中にも拡大鏡の倍率で正しい位置に描く（枠の外は切る）
+      const mv0 = s.magnifierView;
+      if (mv0 && s.preview?.circle) {
+        ctx.save();
+        this.roundRect(x, y, size, size, 14 * k);
+        ctx.clip();
+        this.drawCirclePoints(s.preview, (wx, wy) => [
+          cx + ((wx - mv0.x) * mv0.zoom * k) / mv0.dpr,
+          cy - ((wy - mv0.y) * mv0.zoom * k) / mv0.dpr,
+        ], k, ink);
+        ctx.restore();
+      }
+
       // 中心は指が触れている場所。吸着先の印より控えめに、けれど見える程度に
       ctx.strokeStyle = INK[this.background].halo;
       ctx.lineWidth = 3.2 * k;
@@ -375,8 +394,49 @@ export class Overlay {
           ctx.arc(sx, sy, 5.5 * k, 0, Math.PI * 2);
           ctx.stroke();
         }
+        // 吸着先の名前を拡大鏡の枠の中にも出す（I-065、D-162）。吸着点の上の名前は指に隠れるので、
+        // 指から離れた拡大鏡の中で読めるようにする。吸着先の印・拡大鏡の中心とは重ねない
+        if (s.preview.kind !== 'free') this.magnifierLabel(snapLabel(s.preview), x, y, size, inside ? sy : null, k);
       }
     }
+  }
+
+  /**
+   * 拡大鏡の中の吸着先の名前。ふだんは枠の中の下側。吸着先の印が下側にあるときは上側に出す。
+   * 拡大鏡が小さくて枠の中に入れると中心（指の位置）を隠すときは、枠のすぐ外（下、入らなければ上）に出す
+   */
+  private magnifierLabel(text: string, x: number, y: number, size: number, markY: number | null, k: number): void {
+    const { h } = this.pillSize(text, k, false);
+    const pad = 6 * k;
+    /** 中心の十字（±10px）とその縁取りを避ける幅 */
+    const centerHalf = 13 * k;
+    /** 吸着先の印（±13px の十字）とその縁取りを避ける幅 */
+    const markHalf = 16 * k;
+    const bottomY = y + size - pad - h / 2;
+    const topY = y + pad + h / 2;
+    const clearsCenter = (ly: number): boolean => Math.abs(ly - (y + size / 2)) >= h / 2 + centerHalf;
+    const clearsMark = (ly: number): boolean => markY === null || Math.abs(ly - markY) >= h / 2 + markHalf;
+    let ly: number | null = null;
+    for (const cand of [bottomY, topY]) {
+      if (clearsCenter(cand) && clearsMark(cand)) {
+        ly = cand;
+        break;
+      }
+    }
+    if (ly === null) {
+      // 枠の外：下に入らなければ上
+      const below = y + size + pad + h / 2;
+      ly = below + h / 2 <= this.h ? below : Math.max(h / 2, y - pad - h / 2);
+    }
+    // 地の色は今の名前（吸着点の上）と同じ濃い半透明。暗い背景でも見分けられるよう、拡大鏡の枠と同じ色で縁取る
+    this.pill(x + size / 2, ly, text, k, null);
+    const { w } = this.pillSize(text, k, false);
+    this.magnifierLabelBox = { x: x + size / 2 - w / 2, y: ly - h / 2, w, h, text, inside: ly > y && ly < y + size };
+    const ctx = this.ctx;
+    ctx.strokeStyle = INK[this.background].frame;
+    ctx.lineWidth = 1 * k;
+    this.roundRect(x + size / 2 - w / 2, ly - h / 2, w, h, h / 2);
+    ctx.stroke();
   }
 
   /**
@@ -654,6 +714,58 @@ export class Overlay {
       ctx.stroke();
       ctx.strokeStyle = PICK;
       ctx.lineWidth = 3.5 * k;
+      ctx.stroke();
+    }
+  }
+
+  /**
+   * 円の 9 点の印（D-160）。ふだんは小さな白抜きの丸（中心は小さな十字を添える）、吸着中の点は計測の色で塗って大きく。
+   * 点の位置は吸着と同じ circlePoints の値を使う（印と吸着先を食い違わせない）
+   */
+  private drawCirclePoints(
+    p: SnapResult, toScreen: (x: number, y: number) => [number, number], k: number, ink: MeasureInk,
+  ): void {
+    const c = p.circle;
+    if (!c) return;
+    const ctx = this.ctx;
+    const pts = circlePoints(c.cx, c.cy, c.r);
+    // 吸着中の点：吸着先と同じ位置の点（円周点・中心のほか、同じ位置の交点・端点で選ばれたときも）
+    const active = p.kind === 'free' ? -1 : pts.findIndex(([x, y]) => samePoint(x, y, p.x, p.y));
+    const halo = INK[this.background].halo;
+    for (let j = 0; j < pts.length; j++) {
+      if (j === active) continue;
+      const [sx, sy] = toScreen(pts[j][0], pts[j][1]);
+      const r = 3.6 * k;
+      const ring = (): void => {
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        if (j === 0) {
+          ctx.moveTo(sx - r * 1.9, sy);
+          ctx.lineTo(sx - r, sy);
+          ctx.moveTo(sx + r, sy);
+          ctx.lineTo(sx + r * 1.9, sy);
+          ctx.moveTo(sx, sy - r * 1.9);
+          ctx.lineTo(sx, sy - r);
+          ctx.moveTo(sx, sy + r);
+          ctx.lineTo(sx, sy + r * 1.9);
+        }
+        ctx.stroke();
+      };
+      ctx.strokeStyle = halo;
+      ctx.lineWidth = 3.4 * k;
+      ring();
+      ctx.strokeStyle = ink.stroke;
+      ctx.lineWidth = 1.4 * k;
+      ring();
+    }
+    if (active >= 0) {
+      const [sx, sy] = toScreen(pts[active][0], pts[active][1]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5.6 * k, 0, Math.PI * 2);
+      ctx.fillStyle = ink.stroke;
+      ctx.fill();
+      ctx.strokeStyle = halo;
+      ctx.lineWidth = 2 * k;
       ctx.stroke();
     }
   }
