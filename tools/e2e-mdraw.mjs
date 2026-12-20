@@ -188,6 +188,9 @@ for (const f of bigs) {
       app.keptOrigins = new Map([['e2e-early', { x: a.x, y: a.y }], ['e2e-late', { x: late.x, y: late.y }]]);
       app.updateRecordsUi();
       window.__late = late;
+      // I-108（D-195）：読み直す前の記録の中身（点の座標・レイヤグループ・種類・値・縮尺）。読み直しても 1 つも変わらない（別の図形・別の場所へつなぎ直さない）こと
+      window.__recKey = () => JSON.stringify(app.records.map((r) => ({ no: r.no, v: r.value, s: r.scale, t: r.scaleText, p: r.points.map((q) => [q.x, q.y, q.glayer, q.kind]) })));
+      window.__recBefore = window.__recKey();
       return !!(a && b && late);
     });
     check(`3 ${T}：計測の記録を置けた（前のほうの図形・後ろのほうの図形・任意点）`, made);
@@ -233,9 +236,14 @@ for (const f of bigs) {
         n: app.records.length, outside: app.records.map((r) => !!r.outside), points: app.points.length,
         badges: app.recordBadges().map((b) => b.no), after2, before, after1,
         early: app.keptOrigins.has('e2e-early'), late: app.keptOrigins.has('e2e-late'), lateShown,
+        same: window.__recKey() === window.__recBefore,
+        // 重なる場合：後ろのほうの図形の点に、表示している図形の吸着点が同じ座標にある（そこに吸い付く）
+        snapLate: (() => { const g = app.snapIndex.query(L.x, L.y, 1e-6 * Math.max(1, Math.abs(L.x), Math.abs(L.y)) + 1e-9); return g.kind !== 'free' && g.x === L.x && g.y === L.y; })(),
       };
     });
     check(`3 ${T}：読み直しても計測の記録は 3 件とも残る（I-108）`, c3.n === 3, c3);
+    check(`3 ${T}：記録の中身（点の座標・レイヤグループ・種類・値・縮尺）は読み直しても 1 つも変わらない＝別の図形・別の場所へつなぎ直さない（I-108、D-195）`, c3.same, c3);
+    if (c3.lateShown) check(`3 ${T}：同じ座標に表示している別の図形が重なる：その座標に吸い付く点があり、記録 ② はその座標のまま図面に出る（I-108 重なり、D-195）`, c3.snapLate && !c3.outside[1], c3);
     if (c3.lateShown) {
       console.log(`--  3 ${T}：後ろのほうの図形の端の点が、読み直した図面の線分の端と重なる（表示している図形の上）ので、記録 ② はそのまま図面に出るのが正しい`);
       check(`3 ${T}：表示している図形の上の記録は 3 件とも図面に出る・計測中の点と起点も残る`,
@@ -408,6 +416,57 @@ if (seqArg.length) {
     check(`8 続けて開く ${tag(f)}：吸着は表示した線分だけ`, s.snap && s.snap.kind !== 'free' && s.snap.nearIn, s.snap);
   }
   console.log('--  続けて開く：' + rows.map((r) => `${r.T} ${r.sec}秒 線分${(r.segs / 1e6).toFixed(2)}百万 図形${(r.ent / 1e6).toFixed(2)}百万 ${r.causes ? `欠け(${r.causes.join('・')})` : '欠けなし'} GPU確保${r.kAllocMB}MB JS${r.heapMB}MB`).join(' → '));
+}
+
+// 3c. I-108 の重なり（D-195）：読み直して表示しなくなった図形の点が、表示している別の図形の点と同じ座標にある場合。
+// 読み直しの当て直し（applyNoKCarry）は記録の点の座標だけで決めるので、100MB 級を読み直さなくても、表示中の図面に当て直せば同じ判断になる。
+// ① 表示している図形の端の点 ② 同じ座標の点を「別の図形（別のレイヤグループ）から取った点」として ③ どの吸着点とも重ならない点（表示しなくなった図形だけの点）
+{
+  const f = small.find((x) => /jitsumu2/.test(x)) ?? small[0];
+  await fresh(null);
+  const o3 = await open(f);
+  const c = await page.evaluate(async () => {
+    const app = window.__jww;
+    const { segsOf } = await import('/src/render/segs.ts');
+    const R = segsOf(app.scene), p = new Float64Array(2);
+    const ends = [];
+    for (let i = 0; i < R.count && ends.length < 2; i += 97) {
+      if (R.snap(i) === 0) continue;
+      R.pointOf(i, false, p);
+      const g = app.snapIndex.query(p[0], p[1], 0.5);
+      if (g.kind === 'endpoint' && !ends.some((e) => e.x === g.x && e.y === g.y)) ends.push({ x: g.x, y: g.y, glayer: g.glayer, kind: g.kind, scale: null });
+    }
+    const [a, b] = ends;
+    // ② b と同じ座標・別のレイヤグループ（重なる別の図形から取った点のつもり）
+    const over = { x: b.x, y: b.y, glayer: (b.glayer + 1) % 16, kind: 'endpoint', scale: null };
+    // ③ 近くに吸着する点が無い所（1 mm ずつずらして探す）
+    let lone = null;
+    for (let k = 1; k < 200 && !lone; k++) {
+      const q = { x: a.x + k * 0.73, y: a.y + k * 0.41 };
+      const g = app.snapIndex.query(q.x, q.y, 1e-3);
+      if (g.kind === 'free') lone = { ...q, glayer: a.glayer, kind: 'endpoint', scale: null };
+    }
+    const rec = (no, points) => ({ no, mode: 'length', value: `${no}`, detail: '', points, scale: 1, fixedScale: false, scaleText: 'S=1/1', color: 'red', height: 2500, time: Date.now() });
+    app.records = [rec(1, [a, b]), rec(2, [a, over]), rec(3, [a, lone])];
+    app.nextRecordNo = 4;
+    app.points = [over];
+    app.keptOrigins = new Map([['e2e-over', { x: over.x, y: over.y }], ['e2e-lone', { x: lone.x, y: lone.y }]]);
+    const key = () => JSON.stringify(app.records.map((r) => ({ no: r.no, v: r.value, s: r.scale, t: r.scaleText, p: r.points.map((q) => [q.x, q.y, q.glayer, q.kind]) })));
+    const before = key();
+    const carry = app.carryForNoK(app.scene, app.info, null);
+    const notes = app.applyNoKCarry(carry, app.scene, app.snapIndex);
+    const g2 = app.snapIndex.query(over.x, over.y, 1e-6 * Math.max(1, Math.abs(over.x), Math.abs(over.y)));
+    return {
+      found: !!(a && b && lone), same: key() === before, outside: app.records.map((r) => !!r.outside), badges: app.recordBadges().map((x) => x.no),
+      points: app.points.length, over: app.keptOrigins.has('e2e-over'), lone: app.keptOrigins.has('e2e-lone'),
+      snapOver: g2.kind !== 'free' && g2.x === over.x && g2.y === over.y, notes,
+    };
+  });
+  check('3c 重なり：記録を置けた（表示している点・同じ座標の別の図形の点・吸着点の無い点）', o3.ok && c.found, c);
+  check('3c 重なり：当て直しても記録の中身（点の座標・レイヤグループ・種類・値・縮尺）は 1 つも変わらない（I-108、D-195）', c.same, c);
+  check('3c 重なり：同じ座標に表示している別の図形がある記録 ② は、その座標のまま図面に出る（そこに吸い付く点がある）', c.snapOver && c.outside[1] === false && c.badges.includes(2), c);
+  check('3c 重なり：どの図形とも重ならない記録 ③ だけ一覧にだけ残り、図面に出ない', JSON.stringify(c.outside) === '[false,false,true]' && JSON.stringify(c.badges) === '[1,2]', c);
+  check('3c 重なり：同じ座標の計測中の点・起点は残し、重ならない起点は外す', c.points === 1 && c.over && !c.lone, c);
 }
 
 check('ページのエラー・落ちなし', errors.length === 0, errors.slice(0, 5));
