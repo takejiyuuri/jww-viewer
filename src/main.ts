@@ -2661,7 +2661,10 @@ export class App {
       nextFrame(log.rotate.ms, this.rotatePending);
       this.rotatePending = 0;
     }
-    if (this.settlePending && exact) {
+    // I-120：指が元の位置に戻って、取ってある正確な絵をそのまま出したこま（same）も正確に描き始めたと数える
+    // （数えないと次に描き直すまで延びて長く記録される。確かめ用の記録だけで、表示は変わらない）
+    const settled = exact || this.renderer.lastFrame.how === 'same';
+    if (this.settlePending && settled) {
       this.settlePending = false;
       cap(log.settle.waits, t0 - this.lastRealMoveAt);
       nextFrame(log.settle.draws, t0);

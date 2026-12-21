@@ -9,6 +9,7 @@
 // 4. 2 本指で止めて揺らす：同じく約 120ms で止めたになる
 // 5. ふだんの操作の記録：拡大鏡（長押しで動かす）のこま・画面の縦横を変えたときの描き直し・止めた時の待ち
 // 6. 拡大鏡を出したまま指を止めた間（描く頼みが無い間）は、こまの間隔に入れない（D-194。前は次のこまに止めていた時間が全部入っていた）
+// 7. 止めたあと少し動かして同じ位置に戻して止める：取ってある正確な絵を出したこま（same）でも止めた記録をつける（I-120）
 // 図面の名前や中身は出さない
 import { chromium, devices } from 'playwright';
 import { startServer } from './serve.mjs';
@@ -117,6 +118,25 @@ const run = async (quick) => {
       const fr = a.opLog.mag.frames.slice(f0);
       res.idleHold = { frames: fr.length, max: Math.max(...fr), idle: (a.opLog.mag.idle ?? []).slice(i0) };
     }
+    // 7（I-120）：止めて正確に描いたあと、指を少し動かして同じ位置に戻して止める。取ってある正確な絵をそのまま出したこま（same）も
+    // 「正確に描き始めた」と数え、指を離す前に約 120ms で記録する（前は次に描き直すまで延びた）
+    {
+      const w0 = a.opLog.settle.waits.length;
+      let px = 160, py = 520;
+      ev('pointerdown', 1, px, py);
+      for (let k = 0; k < 6; k++) { px += 3; ev('pointermove', 1, px, py); await sleep(16); }
+      await sleep(400); // 止めて正確に描き、その絵を取っておく
+      const w1 = a.opLog.settle.waits.length;
+      for (let k = 0; k < 4; k++) { ev('pointermove', 1, px + (k + 1) * 4, py); await sleep(16); }
+      for (let k = 3; k >= 0; k--) { ev('pointermove', 1, px + k * 4, py); await sleep(16); }
+      const tBack = performance.now();
+      let how = null;
+      while (performance.now() - tBack < 500) { await sleep(16); if (a.renderer.lastFrame.how !== 'motion' && how === null) how = a.renderer.lastFrame.how; }
+      const w2 = a.opLog.settle.waits.length;
+      ev('pointerup', 1, px, py);
+      await sleep(300);
+      res.back = { first: w1 - w0, back: w2 - w1, how, wait: a.opLog.settle.waits[w2 - 1] ?? null };
+    }
     res.settleLog = { waits: a.opLog.settle.waits.slice(0, 5), draws: a.opLog.settle.draws.length };
     return res;
   });
@@ -148,6 +168,7 @@ check(`止めた時の記録：待ち ${JSON.stringify(on.settleLog.waits)}ms・
 check(`拡大鏡の記録：長押し ${on.mag.holds} 回・こま ${on.mag.frames}（${JSON.stringify(on.mag.how)}）`, on.mag.holds >= 1 && on.mag.frames >= 5, on.mag);
 check(`縦横の記録：変わった ${on.rotate.changes} 回・正確に描き直した ${on.rotate.redraws} 回・時間 ${JSON.stringify(on.rotate.ms)}`, on.rotate.changes >= 2 && on.rotate.redraws === on.rotate.changes && on.rotate.ms.length === on.rotate.redraws, on.rotate);
 check(`指を 1.2 秒止めた間はこまの間隔に入れない（こま ${on.idleHold.frames}・最大 ${on.idleHold.max}ms・止めていた間 ${JSON.stringify(on.idleHold.idle)}ms）`, on.idleHold.frames >= 10 && on.idleHold.max < 600 && on.idleHold.idle.some((x) => x >= 1100), on.idleHold);
+check(`I-120：同じ位置に戻して止めたとき、取ってある正確な絵を出したこま（${on.back.how}）でも、指を離す前に記録する（待ち ${on.back.wait}ms）`, on.back.first === 1 && on.back.back === 1 && on.back.wait !== null && on.back.wait >= 100 && on.back.wait < 400, on.back);
 check('ページのエラーなし', !on.errors.length && !off.errors.length, [...on.errors, ...off.errors].slice(0, 5));
 console.log(failures ? `\n${failures} 件 NG` : '\nすべて OK');
 await browser.close();
