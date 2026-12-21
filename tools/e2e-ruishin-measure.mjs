@@ -440,7 +440,8 @@ const release = async (s, type, id = 7) => {
   check('「累進」に戻ると累進表示は入ったまま（オフからにしない）、選んだ列・「寸法線上のみ」・起点もそのまま',
     s.tool === 'ruishin' && s.on && s.onPressed === 'true' && s.hidden === 14 && s.active === bottom.id && s.layerActive === bottom.id
     && s.along && s.alongPressed === 'true' && s.origins === inRuishin.origins && s.ruishinPanel && !s.readout, s);
-  check('「累進」を選んでいるあいだは、ボタンの角の点は出さない（ボタン自体が選んだ色になる）', !s.dot && s.label === '累進', s);
+  // 1.6.0（I-119）：累進表示が入っていれば、どのモードでも点を出す（ボタン全体が緑のときは明るい緑＋縁取り）
+  check('「累進」を選んでいるあいだも、累進表示が入っていればボタンの角に点を出す', s.dot && s.label === '累進（累進寸法を表示中）', s);
 }
 
 // ---------- 10. 拡大鏡の中にも累進の数字を描く（累進で起点を動かすとき） ----------
@@ -464,8 +465,8 @@ const release = async (s, type, id = 7) => {
   await page.click('#btn-tool-inspect');
   await wait(300);
   const i = await st();
-  check('「属性」のあいだは累進を隠して元の寸法（入・切・起点・選んだ列は覚えておく、点も出さない）',
-    i.tool === 'inspect' && i.on && i.hidden === 0 && !i.layer && !i.dot && i.label === '累進'
+  check('「属性」のあいだは累進を隠して元の寸法（入・切・起点・選んだ列は覚えておく。点は出して、抜けると累進寸法に戻ると示す）',
+    i.tool === 'inspect' && i.on && i.hidden === 0 && !i.layer && i.dot && i.label === '累進（累進寸法を表示中）'
     && i.origins === inRuishin.origins && i.active === bottom.id, i);
   check('「属性」に替えたときの案内は、属性のあいだは元の寸法で表示すると伝える',
     i.hint === '図形をタップすると属性を表示します（属性のあいだは元の寸法で表示）', { hint: i.hint });

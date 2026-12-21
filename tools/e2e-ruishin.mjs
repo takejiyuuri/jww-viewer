@@ -487,8 +487,9 @@ const ensureRuishinOn = async () => {
   await page.waitForTimeout(250);
   const again = await layerState();
   check('「計測」に替えても累進寸法を表示したまま（元の寸法値は隠したまま）', on.on && on.hidden === 14 && measure.on && measure.hidden === 14 && measure.layer && !measure.panel, { on, measure });
-  check('累進を表示したまま計測しているあいだだけ「累進」ボタンの角に点が出る（読み上げは「累進寸法を表示中」）',
-    !markRuishin.dot && markMeasure.live && markMeasure.dot && markMeasure.label === '累進（累進寸法を表示中）' && !markInspect.dot && markInspect.label === '累進',
+  // 1.6.0（I-119）：累進表示が入っていれば、計測・累進・属性のどのモードでも点を出す
+  check('累進表示が入っているあいだは、どのモードでも「累進」ボタンの角に点が出る（読み上げは「累進寸法を表示中」）',
+    markRuishin.dot && markMeasure.live && markMeasure.dot && markMeasure.label === '累進（累進寸法を表示中）' && markInspect.dot && markInspect.label === '累進（累進寸法を表示中）',
     { markRuishin, markMeasure, markInspect });
   check('「計測」に替えたときの案内は、累進寸法を表示したままと伝える', measureHint === 'タップで計測点を置きます（累進寸法は表示したまま）', { measureHint });
   check('「属性」のあいだは累進を隠して元の寸法（入・切は覚えておく）', inspect.on && inspect.hidden === 0 && !inspect.layer, inspect);

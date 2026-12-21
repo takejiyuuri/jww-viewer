@@ -217,8 +217,9 @@
 </section>
 
 <nav id="toolbar" aria-label="ツール">
-  <button id="btn-tool-measure" class="tool on" aria-pressed="true"><svg class="ico"><use href="#i-measure"/></svg><span>計測</span></button>
-  <!-- 角の点（live-dot）は、累進寸法を表示したまま「計測」を使っているあいだだけ出す -->
+  <!-- ボタンの見え方（I-119、1.6.0）：選んでいる操作モード＝全体が緑、有効な機能＝右上の小さな緑の点（計測＝直交が入、累進＝累進表示が入）、
+       開いている補助パネル（レイヤ・色・背景）＝緑の枠だけ -->
+  <button id="btn-tool-measure" class="tool on" aria-pressed="true" aria-label="計測"><svg class="ico"><use href="#i-measure"/></svg><span>計測</span><span class="live-dot" aria-hidden="true"></span></button>
   <button id="btn-tool-ruishin" class="tool" aria-pressed="false" aria-label="累進"><svg class="ico"><use href="#i-ruishin"/></svg><span>累進</span><span class="live-dot" aria-hidden="true"></span></button>
   <button id="btn-tool-inspect" class="tool" aria-pressed="false"><svg class="ico"><use href="#i-inspect"/></svg><span>属性</span></button>
   <button id="btn-layers" class="tool"><svg class="ico"><use href="#i-layers"/></svg><span>レイヤ</span></button>

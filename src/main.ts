@@ -3723,14 +3723,22 @@ export class App {
   }
 
   /**
-   * 下の「累進」ボタンの角の小さな点。累進寸法を表示したまま「計測」を使っているあいだだけ出す
-   * （「累進」を選んでいるときはボタン自体が緑、「属性」のあいだは累進を隠しているので出さない）
+   * 下の「累進」ボタンの角の小さな点（I-119、1.6.0）。累進表示が入っていれば、計測・累進・属性のどのモードでも出す
+   * （属性のあいだは元の寸法で見せるが、属性を抜けると累進寸法に戻ることを示す）
    */
   private updateRuishinMark(): void {
-    const live = this.ruishinOn && this.tool === 'measure';
+    const live = this.ruishinOn;
     const b = el('btn-tool-ruishin');
     b.classList.toggle('live', live);
     b.setAttribute('aria-label', live ? '累進（累進寸法を表示中）' : '累進');
+  }
+
+  /** 下の「計測」ボタンの角の小さな点。直交が入っているあいだ（角度のときは直交を掛けないので出さない） */
+  private updateMeasureMark(): void {
+    const live = this.ortho && this.measurePrefs.mode !== 'angle';
+    const b = el('btn-tool-measure');
+    b.classList.toggle('live', live);
+    b.setAttribute('aria-label', live ? '計測（直交：入）' : '計測');
   }
 
   /** 新しく起点を動かした（戻した後なら、進む履歴は捨てる） */
@@ -4318,6 +4326,7 @@ export class App {
     }
     // 角度では水平・垂直の拘束を掛けないので、直交は押せなくする（入り切りの状態は残し、ほかの種類に戻れば効く）
     el<HTMLButtonElement>('btn-ortho').disabled = p.mode === 'angle';
+    this.updateMeasureMark();
   }
 
   private setMeasurePrefs(next: MeasurePrefs): void {
@@ -5445,7 +5454,7 @@ export class App {
     }
     for (const [btn, sheet] of [['btn-layers', 'layer-panel'], ['btn-display', 'display-panel']] as const) {
       el(btn).setAttribute('aria-expanded', String(id === sheet));
-      // 横向きではシートを開いてもボタンが見えているので、開いているシートのボタンを緑にする
+      // 横向きではシートを開いてもボタンが見えているので、開いているシートのボタンを緑の枠にする（操作モードの緑とは分ける）
       el(btn).classList.toggle('open', id === sheet);
     }
     el('btn-open').setAttribute('aria-expanded', String(id === 'files-panel'));
@@ -5680,6 +5689,7 @@ export class App {
       this.ortho = !this.ortho;
       el('btn-ortho').classList.toggle('on', this.ortho);
       el('btn-ortho').setAttribute('aria-pressed', String(this.ortho));
+      this.updateMeasureMark();
       this.hint(this.ortho ? '水平・垂直に測ります' : '自由な向きで測ります');
       this.requestDraw();
     });

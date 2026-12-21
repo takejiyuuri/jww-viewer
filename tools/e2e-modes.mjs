@@ -558,16 +558,18 @@ const overlayAt = (x, y) => page.evaluate(([x, y]) => {
       });
       check(`${tag}：レイヤのシートは右側に縦長に出て、画面の左半分を覆わない`,
         sheet.left >= sheet.cssW / 2 - 90 && sheet.bottom - sheet.top > sheet.cssH * 0.6, sheet);
-      // 開いているシートのボタン（レイヤ）は緑、ほかのシートのボタン（表示）は緑にしない。閉じれば戻る
+      // 開いているシートのボタン（レイヤ）は緑の枠、ほかのシートのボタン（色・背景）は枠を付けない。閉じれば戻る
+      // （1.6.0・I-119：開いている補助パネルは緑の枠だけ。中は塗らず文字は白で、操作モードの緑と分ける）
       const open1 = await o.page.evaluate(() => ({
         layers: document.getElementById('btn-layers').classList.contains('open'),
         display: document.getElementById('btn-display').classList.contains('open'),
         color: getComputedStyle(document.getElementById('btn-layers')).color,
+        border: getComputedStyle(document.getElementById('btn-layers')).borderTopColor,
       }));
       await o.page.click('#btn-layer-close');
       const open2 = await o.page.evaluate(() => document.getElementById('btn-layers').classList.contains('open'));
-      check(`${tag}：レイヤを開いているあいだはレイヤのボタンが緑になり、閉じると戻る`,
-        open1.layers && !open1.display && open1.color === 'rgb(53, 208, 127)' && !open2, { open1, open2 });
+      check(`${tag}：レイヤを開いているあいだはレイヤのボタンが緑の枠になり（文字は白）、閉じると戻る`,
+        open1.layers && !open1.display && open1.border === 'rgb(53, 208, 127)' && open1.color !== 'rgb(53, 208, 127)' && !open2, { open1, open2 });
       // ツールバーの列と上のバーは、ぼかしの帯（モヤ）を出さない
       const haze = await o.page.evaluate(() => ({
         toolbar: getComputedStyle(document.getElementById('toolbar')).backgroundImage,

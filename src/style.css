@@ -738,24 +738,37 @@ body[data-bg="light"] #ruishin-panel {
   background: #2a2d38;
 }
 
-.tool.on,
-.tool.open {
-  /* 半透明にすると白い図面の上で色が抜けて浮くので、不透明な暗い緑にする */
+.tool.on {
+  /* 選んでいる操作モード（計測・累進・属性）。半透明にすると白い図面の上で色が抜けて浮くので、不透明な暗い緑にする */
   background: #11301f;
   border-color: var(--accent);
   color: var(--accent);
 }
 
-/* 「累進」ボタンの角の小さな点。累進寸法を表示したまま「計測」を使っているあいだだけ出す（案内文を置かず、図面を狭めない） */
+/*
+ * 開いている補助パネル（レイヤ・色・背景）は緑の枠だけ（中は塗らず、文字は白）。
+ * パネルを開いても操作モードのボタンは緑のままなので、二つが同じ緑で並ばないようにする（I-119 ③）
+ */
+.tool.open {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/*
+ * ボタンの角の小さな点＝有効になっている機能（案内文を置かず、図面を狭めない）。
+ * 「累進」は累進表示が入っているあいだ（どのモードでも）、「計測」は直交が入っているあいだ（角度のときを除く）
+ */
+#btn-tool-measure,
 #btn-tool-ruishin {
   position: relative;
 }
 
-#btn-tool-ruishin .live-dot {
+.tool .live-dot {
   display: none;
   position: absolute;
-  top: 5px;
-  right: 6px;
+  /* 狭い iPhone でも絵に重ならないよう、角に寄せる */
+  top: 4px;
+  right: 4px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -763,8 +776,14 @@ body[data-bg="light"] #ruishin-panel {
   box-shadow: 0 0 0 2px var(--panel);
 }
 
-#btn-tool-ruishin.live .live-dot {
+.tool.live .live-dot {
   display: block;
+}
+
+/* ボタン全体が緑のときも点が見えるよう、明るい緑にして縁取りを付ける */
+.tool.on.live .live-dot {
+  background: #86efac;
+  box-shadow: 0 0 0 2px #11301f, 0 0 0 3px var(--accent);
 }
 
 /* 「前の範囲」に戻せるあいだの全体のボタン。図面の上の囲いと同じ橙 */
