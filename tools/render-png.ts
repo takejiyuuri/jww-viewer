@@ -10,10 +10,9 @@ const H = 1000;
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const file = args[0];
 const out = args[1] ?? 'preview.png';
-// --light で白背景、--mono で単色、--hide=1,2 で指定した線色を隠す
+// --light で白背景、--hide=1,2 で指定した線色を隠す
 const display: DisplaySettings = {
   background: process.argv.includes('--light') ? 'light' : 'dark',
-  mono: process.argv.includes('--mono'),
 };
 const hidePens = new Set(
   (process.argv.find((a) => a.startsWith('--hide='))?.slice(7) ?? '')

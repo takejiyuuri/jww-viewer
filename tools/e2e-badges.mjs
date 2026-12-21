@@ -186,7 +186,7 @@ const badgesOk = (s) => {
   await page.click('#btn-records-close');
   await page.waitForTimeout(400);
   await step('21 一覧を閉じる');
-  const tools = [['22', 'btn-tool-ruishin', '累進'], ['23', 'btn-tool-inspect', '属性'], ['24', 'btn-layers', 'レイヤ'], ['25', 'btn-display', '表示'], ['26', 'btn-tool-measure', '計測']];
+  const tools = [['22', 'btn-tool-ruishin', '累進'], ['23', 'btn-tool-inspect', '属性'], ['24', 'btn-layers', 'レイヤ'], ['25', 'btn-display', '色・背景'], ['26', 'btn-tool-measure', '計測']];
   for (const [i, t, name] of tools) {
     await page.click(`#${t}`);
     await page.waitForTimeout(500);

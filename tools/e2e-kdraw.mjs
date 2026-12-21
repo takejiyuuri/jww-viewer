@@ -216,12 +216,12 @@ const inPage = async (arg) => {
   look = { ...look, layers: Uint8Array.from({ length: 256 }, (_, i) => (i % 2 ? 1 : 0)) };
   for (const r of [rK, rP, rNow, rRef]) setup(r);
   compare({ ...v0 }, '全体・偶数のレイヤを隠す');
-  // 白い背景・単色・色を隠す
+  // 白い背景・色を隠す
   const groups = new Set(Array.from(on.colorGroup).slice(1, 3));
-  look = { bg: BACKGROUND_RGB.light, palette: buildPalette(on.colors, on.colorGroup, groups, { background: 'light', mono: true }), layers: new Uint8Array(256).fill(1) };
+  look = { bg: BACKGROUND_RGB.light, palette: buildPalette(on.colors, on.colorGroup, groups, { background: 'light' }), layers: new Uint8Array(256).fill(1) };
   for (const r of [rK, rP, rNow, rRef]) setup(r);
-  compare({ ...v0 }, '全体・白背景・単色・色を隠す');
-  if (views[1]) compare({ ...views[1] }, `${views[1].label}・白背景・単色`);
+  compare({ ...v0 }, '全体・白背景・色を隠す');
+  if (views[1]) compare({ ...views[1] }, `${views[1].label}・白背景・色を隠す`);
 
   // 続けて描く時間（参考。swiftshader なので iPhone の速さではない）
   const frames = (r) => {

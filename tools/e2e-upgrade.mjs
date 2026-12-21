@@ -119,6 +119,12 @@ await page.click('#btn-display');
 await page.waitForTimeout(250);
 await page.click('#seg-bg button[data-value="light"]');
 await page.waitForTimeout(250);
+// 1.5.x までの「線の色：単色」（1.6.0 でなくした）。前の版にあれば単色にしておき、更新後に読み捨てるかを見る
+const hadMono = await page.evaluate(() => !!document.querySelector('#seg-mono button[data-value="mono"]'));
+if (hadMono) {
+  await page.click('#seg-mono button[data-value="mono"]');
+  await page.waitForTimeout(250);
+}
 await page.click('#btn-display-close');
 await page.waitForTimeout(250);
 // 計測の種類を「面積」にする
@@ -174,6 +180,27 @@ check('最近開いた図面の一覧がそのまま残る（名前・大きさ�
 { before: before.meta, after: after.meta });
 check('更新後に開くと、前に開いていた図面がそのまま出る', newSeen.title === path.basename(sample) && !newSeen.welcome, newSeen);
 check('背景の明るさが引き継がれる', newSeen.bg === oldSeen.bg, { old: oldSeen.bg, now: newSeen.bg });
+if (hadMono) {
+  // 本番の形では中を覗けないので、画面の写しの図面の所（上の帯とパネルを除く）で色のある画素を数える
+  const chromatic = (png) => page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const y0 = Math.round(img.height * 0.12), y1 = Math.round(img.height * 0.55);
+    const d = g.getImageData(0, y0, img.width, y1 - y0).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 40) n++;
+    return n;
+  }, png.toString('base64'));
+  const oldN = await chromatic(fs.readFileSync(path.join(outDir, 'e2e-upgrade-1-old.png')));
+  const newN = await chromatic(fs.readFileSync(path.join(outDir, 'e2e-upgrade-2-new.png')));
+  const row = await page.evaluate(() => !!document.getElementById('seg-mono'));
+  check('前の版で「単色」にしていても、更新後は色分けで出す（単色の行はない）', oldN < 50 && newN > 500 && !row, { 前の版の色のある画素: oldN, 今の版: newN, row });
+}
 check('計測の種類（面積）が引き継がれる', oldSeen.mode === 'area' && newSeen.mode === 'area', { old: oldSeen.mode, now: newSeen.mode });
 {
   const tool = await page.evaluate(() => document.querySelector('#toolbar .tool.on')?.id ?? null);

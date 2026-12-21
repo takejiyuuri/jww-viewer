@@ -513,10 +513,9 @@ export function loadDisplay(): DisplaySettings {
     const raw = localStorage.getItem(DISPLAY_KEY);
     if (!raw) return { ...DEFAULT_DISPLAY };
     const v = JSON.parse(raw) as Partial<DisplaySettings>;
-    return {
-      background: v.background === 'light' ? 'light' : 'dark',
-      mono: v.mono === true,
-    };
+    // 1.5.x までの「線の色：単色」（mono）は 1.6.0 でなくした。保存されていても読み捨てて通常のカラーで出し、
+    // 次に保存するときは書かない（背景の白黒は今までどおり使う）
+    return { background: v.background === 'light' ? 'light' : 'dark' };
   } catch {
     return { ...DEFAULT_DISPLAY };
   }
@@ -524,7 +523,7 @@ export function loadDisplay(): DisplaySettings {
 
 export function saveDisplay(d: DisplaySettings): void {
   try {
-    localStorage.setItem(DISPLAY_KEY, JSON.stringify(d));
+    localStorage.setItem(DISPLAY_KEY, JSON.stringify({ background: d.background }));
   } catch {
     // 保存できなくても表示には影響しない
   }

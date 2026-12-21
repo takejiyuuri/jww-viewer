@@ -2,7 +2,7 @@
 //   線種の模様の表、円弧を折った線分でも破線が続くこと、補助線種の色グループ、実点の丸、
 //   円ソリッドの種類ごとの塗り（扇形・弓形・外側円弧・円周・円環）、特殊文字の区切り、単色での塗りの色
 import { AUX_STYLE_PEN, DASH_STYLES, KIND, SNAP_FLAG, buildScene } from '../src/render/geometry.ts';
-import { buildPalette, luminance } from '../src/render/theme.ts';
+import { buildPalette } from '../src/render/theme.ts';
 import { plainText, specialRuns } from '../src/render/textlayer.ts';
 import { emptyEntities } from '../src/jww/types.ts';
 import type { JwwCommon, JwwDocument, JwwEntities, JwwHeader, JwwLineType, JwwSolid } from '../src/jww/types.ts';
@@ -188,26 +188,16 @@ function doc(fill: (e: JwwEntities) => void, drawPointRadius = false): JwwDocume
   check('特殊文字のない文字列はそのまま', plainText('寸法 1,200') === '寸法 1,200');
 }
 
-// ---------- 7. 単色での塗りの色 ----------
+// ---------- 7. 塗りの色（1.6.0 で単色表示をなくした。塗りはいつも線と同じ色） ----------
 {
   const colors = Uint8Array.from([255, 255, 0, 40, 40, 200]);
   const groups = Uint16Array.from([0, 1]);
-  const contrast = (a: number[], b: number[]): number => {
-    const la = luminance(a[0], a[1], a[2]) + 0.05, lb = luminance(b[0], b[1], b[2]) + 0.05;
-    return Math.max(la, lb) / Math.min(la, lb);
-  };
   for (const background of ['dark', 'light'] as const) {
-    const p = buildPalette(colors, groups, new Set([1]), { background, mono: true });
+    const p = buildPalette(colors, groups, new Set([1]), { background });
     check('パレットは線の色と塗りの色を並べる', p.length === 2 * 2 * 4);
-    for (let i = 0; i < 2; i++) {
-      const line = [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]];
-      const fill = [p[(2 + i) * 4], p[(2 + i) * 4 + 1], p[(2 + i) * 4 + 2]];
-      check(`単色（${background}）の塗りの上でも線と文字が読める`, contrast(line, fill) >= 4.5, { line, fill, 比: contrast(line, fill).toFixed(2) });
-      check('塗りも隠した色では隠れる', p[(2 + i) * 4 + 3] === p[i * 4 + 3]);
-    }
+    check(`塗りは線と同じ色（${background}）`, p.subarray(0, 8).join() === p.subarray(8, 16).join());
+    check('隠した色は線も塗りも隠れる', p[1 * 4 + 3] === 0 && p[3 * 4 + 3] === 0 && p[3] === 255 && p[2 * 4 + 3] === 255);
   }
-  const color = buildPalette(colors, groups, new Set(), { background: 'dark', mono: false });
-  check('色分けのときの塗りは線と同じ色', color.subarray(0, 8).join() === color.subarray(8, 16).join());
 }
 
 console.log(failures ? `\n${failures} 件の不合格` : '\nすべて合格');

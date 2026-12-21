@@ -101,7 +101,7 @@ const HOWTO_ITEMS = [
   '「寸法線上のみ」：入れると、起点は寸法線の上だけを動き、寸法線がほかの線と交わる所に吸い付きます',
   '戻る・進む：累進のパネル右上の ↶ で起点を 1 つ前に戻し、↷ で戻した操作をやり直します。「この列を戻す」「全列を戻す」で起点を最初の端に戻せます。「この列を反転」「全列を反転」で起点を列の反対の端にできます（全列はそれぞれの列の反対の端へ）。レイヤの ↶ ↷ はレイヤの表示だけを戻し・進めます',
   '「属性」では図形をタップすると、レイヤ・線色・線種・長さが分かります',
-  '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。一覧はつまみを上下にずらして好きな高さにできます。「表示」で背景や線の色を切り替えられます',
+  '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。一覧はつまみを上下にずらして好きな高さにできます。「色・背景」で背景の白黒と、線の色ごとの表示を切り替えられます（「反転」で表示中の色と隠している色を入れ替え、↶ ↷ で色の表示を戻し・進めます）',
 ].map((t) => `<li>${t}</li>`).join('');
 
 /** 図面情報に出す「使い方を見る」（押すと開き、もう一度押すと閉じる。図面や操作はそのまま） */
@@ -181,6 +181,8 @@ interface LayerStep {
 
 /** レイヤの表示の変更を覚えておく数 */
 const LAYER_HISTORY = 50;
+/** 色の表示の戻る・進むで覚える回数（D-206 2-6） */
+const COLOR_HISTORY = 200;
 
 /** 開けるファイルの大きさの上限。実際の図面は数 MB で、画像を同梱した図面でも十分に収まる */
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
@@ -684,7 +686,7 @@ export class App {
   /** 確かめる窓を出した時刻。出した直後に続けて押したタップで、危険なボタンが押されないようにする */
   private confirmShownAt = 0;
 
-  /** 背景の白黒と単色表示。端末ごとの好みとして次回も使う */
+  /** 背景の白黒。端末ごとの好みとして次回も使う */
   display: DisplaySettings = loadDisplay();
   /** 隠している色グループ（scene.groups の添字） */
   hiddenGroups = new Set<number>();
@@ -694,6 +696,9 @@ export class App {
    * レイヤの表示の変更（レイヤ一覧での切り替えと、属性からのレイヤだけ表示・隠す・反転）の履歴。
    * 属性の見出しとレイヤ一覧の見出しの戻る・進むで行き来する
    */
+  /** 色の表示の履歴（隠した色の番号の並び）。レイヤの履歴とは別。図面ごと（開くたびに空にする） */
+  private colorPast: number[][] = [];
+  private colorFuture: number[][] = [];
   private layerPast: LayerStep[] = [];
   private layerFuture: LayerStep[] = [];
   /**
@@ -2132,6 +2137,8 @@ export class App {
     el('inspect-panel').classList.remove('collapsed');
     this.layerPast = [];
     this.layerFuture = [];
+    this.colorPast = [];
+    this.colorFuture = [];
     this.layerSaved = null;
     this.invertOrigin = null;
     this.fitCache.clear();
@@ -4963,7 +4970,7 @@ export class App {
     const c = this.scene?.colors;
     if (!c) return '';
     const [r, g, b] = displayColor(c[color * 3], c[color * 3 + 1], c[color * 3 + 2],
-      { background: this.display.background, mono: false });
+      this.display);
     const paper = BACKGROUND_RGB[this.display.background];
     return `--ink:rgb(${r},${g},${b});--paper:rgb(${paper.join(',')})`;
   }
@@ -5704,29 +5711,31 @@ export class App {
       if (!b) return;
       this.setDisplay({ ...this.display, background: b.dataset.value === 'light' ? 'light' : 'dark' });
     });
-    el('seg-mono').addEventListener('click', (e) => {
-      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
-      if (!b) return;
-      this.setDisplay({ ...this.display, mono: b.dataset.value === 'mono' });
-    });
 
     el('color-list').addEventListener('click', (e) => {
       const row = (e.target as HTMLElement).closest<HTMLElement>('.color-row');
       if (!row) return;
       const g = Number(row.dataset.group);
-      if (this.hiddenGroups.has(g)) this.hiddenGroups.delete(g);
-      else this.hiddenGroups.add(g);
-      this.afterVisibilityChange();
+      this.changeColors(() => {
+        if (this.hiddenGroups.has(g)) this.hiddenGroups.delete(g);
+        else this.hiddenGroups.add(g);
+      });
     });
     el('btn-color-all').addEventListener('click', () => {
-      this.hiddenGroups.clear();
-      this.afterVisibilityChange();
+      this.changeColors(() => this.hiddenGroups.clear());
     });
-    el('btn-color-none').addEventListener('click', () => {
-      if (!this.scene) return;
-      this.scene.groups.forEach((_, i) => this.hiddenGroups.add(i));
-      this.afterVisibilityChange();
+    // 「すべて隠す」の場所に「反転」（D-192）。表示中の色を隠し、隠している色を出す。2 回で必ず元どおり
+    el('btn-color-invert').addEventListener('click', () => {
+      const scene = this.scene;
+      if (!scene) return;
+      if (this.changeColors(() => {
+        const next = new Set<number>();
+        scene.groups.forEach((_, i) => { if (!this.hiddenGroups.has(i)) next.add(i); });
+        this.hiddenGroups = next;
+      })) this.hint('色の表示を反転しました');
     });
+    el('btn-color-undo').addEventListener('click', () => this.stepColors(true));
+    el('btn-color-redo').addEventListener('click', () => this.stepColors(false));
 
     // デスクトップでの動作確認用
     document.addEventListener('dragover', (e) => e.preventDefault());
@@ -5772,6 +5781,34 @@ export class App {
       jw: drawingFingerprint(info),
       ...(info.format === 'dxf' ? { dxfUnit: this.dxfUnit, dxfScale: this.dxfScale } : {}),
     });
+  }
+
+  /**
+   * 色の表示を変える（一覧の行・すべて表示・反転）。変わったら色の履歴に 1 回積む（レイヤの履歴とは別、D-206 2-6）。
+   * 変わったかどうかを返す
+   */
+  private changeColors(change: () => void): boolean {
+    const before = [...this.hiddenGroups].sort((a, b) => a - b);
+    change();
+    const after = [...this.hiddenGroups].sort((a, b) => a - b);
+    if (before.join() === after.join()) return false;
+    this.colorPast.push(before);
+    if (this.colorPast.length > COLOR_HISTORY) this.colorPast.shift();
+    this.colorFuture = [];
+    this.afterVisibilityChange();
+    return true;
+  }
+
+  /** 色の表示を 1 つ戻す（back）か、戻したものをやり直す */
+  private stepColors(back: boolean): void {
+    const from = back ? this.colorPast : this.colorFuture;
+    const to = back ? this.colorFuture : this.colorPast;
+    const step = from.pop();
+    if (!step) return;
+    to.push([...this.hiddenGroups].sort((a, b) => a - b));
+    this.hiddenGroups = new Set(step);
+    this.afterVisibilityChange();
+    this.hint(back ? '色の表示を 1 つ前に戻しました' : '戻した色の表示をやり直しました');
   }
 
   private afterVisibilityChange(): void {
@@ -5969,7 +6006,7 @@ export class App {
       const mask = this.layers.mask();
       this.layerMask = mask;
       const key = `${mask.join('')}|${visible.join('')}`;
-      // 見える色・レイヤが変わると全体の範囲も変わることがある（背景・単色を変えただけなら確かめない）
+      // 見える色・レイヤが変わると全体の範囲も変わることがある（背景を変えただけなら確かめない）
       if (key !== this.visibleKey) {
         this.visibleKey = key;
         this.scheduleFitCheck();
@@ -6003,11 +6040,8 @@ export class App {
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', String(on));
     }
-    for (const b of el('seg-mono').querySelectorAll<HTMLButtonElement>('button')) {
-      const on = (b.dataset.value === 'mono') === this.display.mono;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-pressed', String(on));
-    }
+    el<HTMLButtonElement>('btn-color-undo').disabled = this.colorPast.length === 0;
+    el<HTMLButtonElement>('btn-color-redo').disabled = this.colorFuture.length === 0;
 
     const list = el('color-list');
     const scene = this.scene;
@@ -6016,9 +6050,9 @@ export class App {
       return;
     }
 
-    // 見本はいまの背景の上に、色分けしたときの線色で描く（単色表示中でもどの色か分かるように）
+    // 見本はいまの背景の上に、その背景で描く線色で描く
     const paper = BACKGROUND_RGB[this.display.background];
-    const sample: DisplaySettings = { background: this.display.background, mono: false };
+    const sample: DisplaySettings = this.display;
     const order = scene.groups
       .map((_, i) => i)
       .sort((a, b) => scene.groups[a].penColor - scene.groups[b].penColor);

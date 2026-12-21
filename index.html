@@ -222,7 +222,7 @@
   <button id="btn-tool-ruishin" class="tool" aria-pressed="false" aria-label="累進"><svg class="ico"><use href="#i-ruishin"/></svg><span>累進</span><span class="live-dot" aria-hidden="true"></span></button>
   <button id="btn-tool-inspect" class="tool" aria-pressed="false"><svg class="ico"><use href="#i-inspect"/></svg><span>属性</span></button>
   <button id="btn-layers" class="tool"><svg class="ico"><use href="#i-layers"/></svg><span>レイヤ</span></button>
-  <button id="btn-display" class="tool"><svg class="ico"><use href="#i-display"/></svg><span>表示</span></button>
+  <button id="btn-display" class="tool"><svg class="ico"><use href="#i-display"/></svg><span>色・背景</span></button>
   <!-- 「全体」を押すと「前の範囲」に変わり、押す前の範囲に戻せる -->
   <button id="btn-fit" class="tool" aria-label="全体を表示"><svg class="ico"><use href="#i-fit"/></svg><span>全体</span></button>
 </nav>
@@ -328,8 +328,13 @@
 <div id="display-panel" class="overlay-panel sheet sized hidden">
   <div class="grab" aria-hidden="true"></div>
   <div class="sheet-head">
-    <strong>表示</strong>
-    <button id="btn-display-close" class="chip">閉じる</button>
+    <strong>色・背景</strong>
+    <!-- 戻る・進むは色の表示だけ（レイヤの表示や背景の白黒とは別の履歴） -->
+    <span class="sheet-head-end">
+      <button id="btn-color-undo" class="icon-btn head-btn" aria-label="戻る：色の表示を 1 つ前に戻す" disabled><svg class="ico"><use href="#i-undo"/></svg></button>
+      <button id="btn-color-redo" class="icon-btn head-btn" aria-label="進む：戻した色の表示をやり直す" disabled><svg class="ico"><use href="#i-redo"/></svg></button>
+      <button id="btn-display-close" class="chip">閉じる</button>
+    </span>
   </div>
   <div class="sheet-body">
     <div class="setting-row">
@@ -337,13 +342,6 @@
       <div id="seg-bg" class="segmented" role="group" aria-label="背景">
         <button data-value="dark">黒</button>
         <button data-value="light">白</button>
-      </div>
-    </div>
-    <div class="setting-row">
-      <span class="setting-label">線の色</span>
-      <div id="seg-mono" class="segmented" role="group" aria-label="線の色">
-        <button data-value="color">色分け</button>
-        <button data-value="mono">単色</button>
       </div>
     </div>
 
@@ -354,7 +352,7 @@
       </div>
       <div class="section-actions">
         <button id="btn-color-all" class="chip small">すべて表示</button>
-        <button id="btn-color-none" class="chip small">すべて隠す</button>
+        <button id="btn-color-invert" class="chip small" aria-label="反転：表示中の色を隠し、隠している色を表示する">反転</button>
       </div>
     </div>
     <div id="color-list" class="color-list"></div>
