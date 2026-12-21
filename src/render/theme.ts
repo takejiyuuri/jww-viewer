@@ -70,9 +70,12 @@ export function displayColor(
   return [Math.round(r * lo), Math.round(g * lo), Math.round(b * lo)];
 }
 
+/** 色選択モードの強調で、選んだ色以外を背景色へ寄せる割合（D-206 2-5） */
+export const EMPHASIS_FADE = 0.75;
+
 /**
  * 描画に使うパレット（1 色 4 byte の RGBA）を作る。
- * A は表示する色なら 255、隠す色なら 0。
+ * A は表示する色なら 255、隠す色なら 0。emphasis（色のグループ）を渡すと、それ以外の色を背景へ寄せて薄くする（色選択モード）。
  * 色番号の数だけ線・文字の色を並べ、そのあとに同じ数だけ塗りの色を並べる（塗りは色番号 + 色の数で引く）。
  */
 export function buildPalette(
@@ -80,13 +83,21 @@ export function buildPalette(
   colorGroup: Uint16Array,
   hidden: ReadonlySet<number>,
   s: DisplaySettings,
+  emphasis: number | null = null,
 ): Uint8Array {
   const n = colorGroup.length;
   const out = new Uint8Array(Math.max(1, n * 2) * 4);
+  const bg = BACKGROUND_RGB[s.background];
   for (let i = 0; i < n; i++) {
     const r0 = colors[i * 3], g0 = colors[i * 3 + 1], b0 = colors[i * 3 + 2];
+    // A は見えるかどうかだけで決める（強調で薄くした色も見えている色。吸着・属性・累進の列の判定は変えない）
     const a = hidden.has(colorGroup[i]) ? 0 : 255;
-    const [r, g, b] = displayColor(r0, g0, b0, s);
+    let [r, g, b] = displayColor(r0, g0, b0, s);
+    if (emphasis !== null && colorGroup[i] !== emphasis) {
+      r = Math.round(r + (bg[0] - r) * EMPHASIS_FADE);
+      g = Math.round(g + (bg[1] - g) * EMPHASIS_FADE);
+      b = Math.round(b + (bg[2] - b) * EMPHASIS_FADE);
+    }
     out[i * 4] = r;
     out[i * 4 + 1] = g;
     out[i * 4 + 2] = b;

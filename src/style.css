@@ -1745,7 +1745,8 @@ body.ui-hidden .ui-show {
   border-radius: 8px;
 }
 
-/* レイヤ選択モードで選んだ線のレイヤの行（図面の黄色と同じ色。左端の帯で、色が分かりにくくても見つけられる） */
+/* レイヤ選択モードで選んだ線のレイヤの行・色選択モードで選んだ線の色の行（図面の黄色と同じ色。左端の帯で、色が分かりにくくても見つけられる） */
+.color-row.mark,
 .l-row.mark {
   background: rgba(250, 204, 21, 0.2);
   box-shadow: inset 4px 0 0 #facc15;
@@ -1807,6 +1808,20 @@ body.ui-hidden .ui-show {
   font-size: 12px;
   line-height: 20px;
   white-space: nowrap;
+}
+
+/* 色選択の帯の 2 行目の右端：「この色だけ」「隠す」 */
+.layer-pick .lp-act {
+  flex: none;
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.layer-pick .lp-note + .lp-act {
+  margin-left: auto;
 }
 
 .layer-pick .lp-label {

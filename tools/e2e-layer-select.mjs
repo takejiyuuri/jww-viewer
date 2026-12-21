@@ -185,7 +185,7 @@ const st = (page) => page.evaluate(() => {
   return {
     open: !panel.classList.contains('hidden'), panelH: Math.round(pr.height), panelW: Math.round(pr.width),
     overlap: a.overlap ? `${a.overlap.at + 1}/${a.overlap.list.length}` : null,
-    mode: a.layerMode(), pick: a.layerPick, pickLayer: a.layerPick >= 0 ? e.layer[a.layerPick] : -1,
+    mode: (a.pickMode() === 'layer'), pick: a.layerPick, pickLayer: a.layerPick >= 0 ? e.layer[a.layerPick] : -1,
     pickKind: a.layerPick >= 0 ? e.kind[a.layerPick] : -1,
     marks: rows.length, mark: row ? Number(row.dataset.k) : null, rowVisible,
     groupOpen: row ? !(row.closest('.lg-layers')?.hidden ?? false) : null,
@@ -1025,12 +1025,13 @@ for (const [label, opts, key] of shapes) {
   await p.waitForTimeout(300);
   const d0 = await panelBox(p, 'display-panel');
   const dMin = await resizePanel(p, 'display-panel', -3000);
+  // 1.6.0：「色・背景」を開いているあいだは色選択モードで、見出しの下に色の帯がある（レイヤ一覧と同じく、いちばん小さいと見出しと帯だけ）
   const dHead = await p.evaluate(() => {
     const pr = document.getElementById('display-panel').getBoundingClientRect();
-    const h = document.querySelector('#display-panel .sheet-head').getBoundingClientRect();
-    return { panel: pr.height, headBottom: h.bottom - pr.top };
+    const bar = document.getElementById('color-pick').getBoundingClientRect();
+    return { panel: pr.height, barBottom: bar.bottom - pr.top };
   });
-  check('表示のパネルも見出しを下へずらすと縮み、いちばん小さいと見出しだけになる', dMin < d0.size && Math.abs(dHead.panel - dHead.headBottom) <= 2, { d0: d0.size, dMin, dHead });
+  check('色・背景のパネルも見出しを下へずらすと縮み、いちばん小さいと見出しと色の帯だけになる', dMin < d0.size && dHead.panel - dHead.barBottom >= 0 && dHead.panel - dHead.barBottom <= 8, { d0: d0.size, dMin, dHead });
   await p.screenshot({ path: path.join(outDir, 'ls-18-display-min.png') });
   const hD = await resizePanel(p, 'display-panel', 180);
   check('表示のパネルを上へずらすと広がり、離した所で止まる', hD === dMin + 180, { dMin, hD });

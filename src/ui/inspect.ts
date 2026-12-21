@@ -126,6 +126,8 @@ export function pickCandidates(
   x: number, y: number, radius: number,
   visible: (color: number, layer: number) => boolean,
   textShown?: (text: number) => boolean,
+  /** 重なりを 1 つにまとめる見分け（既定はレイヤ。色選択では色のグループ） */
+  keyOf?: (entity: number) => number,
 ): number[] {
   const layerOf = scene.entities.layer;
   const found: { entity: number; tier: number; key: number }[] = [];
@@ -158,9 +160,9 @@ export function pickCandidates(
   const out: number[] = [];
   for (const f of found) {
     if (f.entity < 0) continue;
-    const layer = layerOf[f.entity];
-    if (seen.has(layer)) continue;
-    seen.add(layer);
+    const key = keyOf ? keyOf(f.entity) : layerOf[f.entity];
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(f.entity);
   }
   return out;

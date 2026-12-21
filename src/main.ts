@@ -761,6 +761,10 @@ export class App {
    * 属性の選択（selected）とは別に持ち、属性の選択は変えない。無ければ -1
    */
   private layerPick = -1;
+  /** 色選択モード（「色・背景」のパネルを開いているあいだ）で選んだ図形。その線の色を強調する（D-206 2-4） */
+  private colorPick = -1;
+  /** いま描画の色の表に入れている強調の色のグループ（無ければ null） */
+  private emphasisApplied: number | null = null;
   private layerPickShape: { index: number; shape: Highlight } | null = null;
   /**
    * レイヤ選択で、最後にタップした所の重なりの候補（同じレイヤは 1 つにまとめたもの）と、いま選んでいる順番。
@@ -2130,6 +2134,7 @@ export class App {
     this.previewEntity = -1;
     this.shapeCache = null;
     this.layerPick = -1;
+    this.colorPick = -1;
     this.layerPickShape = null;
     this.overlap = null;
     this.updateLayerPickBar();
@@ -2618,6 +2623,8 @@ export class App {
 
   private draw(): void {
     if (!this.scene) return;
+    // 色選択モードに入った・出た・ボタンを隠した、などで強調の色が変わったら、描く前に色の表を合わせる
+    this.syncEmphasis();
     const t0 = performance.now();
     this.renderer.draw(this.view, this.dpr);
     this.logFrame(t0);
@@ -2763,7 +2770,7 @@ export class App {
    * レイヤ選択モードのあいだは描かない（選択は残す）。モードで選んだ黄色の線と、緑の線が二つ並ばないように
    */
   private currentHighlight(): Highlight | null {
-    if (!this.scene || this.tool !== 'inspect' || this.layerMode()) return null;
+    if (!this.scene || this.tool !== 'inspect' || this.pickMode()) return null;
     const i = this.holding ? this.previewEntity : this.selected;
     if (i < 0) return null;
     if (this.shapeCache?.index !== i) {
@@ -2786,9 +2793,10 @@ export class App {
    */
   private layerPickHighlight(): Highlight | null {
     // 長押しのあいだは、指の下の線（離すと選ぶ線）を黄色で示す
-    const i = this.holding && this.layerMode() ? this.previewEntity : this.layerPick;
+    const mode = this.pickMode();
+    const i = this.holding && mode ? this.previewEntity : mode === 'color' ? this.colorPick : this.layerPick;
     const scene = this.scene;
-    if (!scene || i < 0 || !this.layerMode() || !this.entityVisible(i)) return null;
+    if (!scene || i < 0 || !mode || !this.entityVisible(i)) return null;
     if (this.layerPickShape?.index !== i) {
       const shape = entityShape(scene, i);
       // 文字の枠は、その文字が見えているときだけ囲む（寸法線なら寸法値の枠。隠れていれば何もない所を囲むことになる）
@@ -2882,7 +2890,7 @@ export class App {
       if (this.uiHidden()) return;
       // レイヤ選択モードのあいだは、タップか長押しで線を選ぶだけにする（点・起点をつまんだり、置いたりしない）。
       // 長押しは計測と同じ間合いで拡大鏡を出し、指の下の線を黄色で示す
-      if (this.layerMode()) {
+      if (this.pickMode()) {
         this.holdTimer = window.setTimeout(() => this.startHold(e.clientX, e.clientY), 260);
         return;
       }
@@ -2976,10 +2984,10 @@ export class App {
     this.pinch = this.pointers.size >= 2 ? this.pinchState() : null;
 
     // レイヤ選択の長押し：離した所の線を選ぶ（点は置かない）。離した所を「同じ所」の起点にするので、続けてタップすると次の重なりへ
-    if (this.holding && this.layerMode()) {
+    if (this.holding && this.pickMode()) {
       this.cancelHold();
       this.overlap = null;
-      this.pickLayerAt(e.clientX, e.clientY);
+      this.pickInMode(e.clientX, e.clientY);
       this.finishStroke();
       this.requestDraw(true);
       return;
@@ -3045,8 +3053,8 @@ export class App {
     const tap = this.pointers.size === 0 && this.maxPointers === 1 && quick && this.moved < 9 && !this.swallowTap;
     // レイヤ選択モードのあいだは、タップした所の線を選んで、そのレイヤを一覧で示すだけにする。
     // 計測の点・累進の列や起点・属性の選択・記録の札は、どれも変えない（図面を動かす・拡大縮小は今までどおり）
-    if (this.layerMode()) {
-      if (tap) this.pickLayerAt(e.clientX, e.clientY);
+    if (this.pickMode()) {
+      if (tap) this.pickInMode(e.clientX, e.clientY);
       this.finishStroke();
       this.requestDraw(true);
       return;
@@ -3234,13 +3242,13 @@ export class App {
 
   private updateHold(cssX: number, cssY: number): void {
     this.cursor = { x: cssX, y: cssY };
-    if (this.layerMode()) {
-      // レイヤ選択：指の下の線（タップしたときと同じ 1 番目の候補）。帯もその線のレイヤにする（一覧は離したときに合わせる）
+    if (this.pickMode()) {
+      // レイヤ選択・色選択：指の下の線（タップしたときと同じ 1 番目の候補）。帯もその線にする（一覧は離したときに合わせる）
       this.preview = null;
-      this.previewEntity = this.layerCandidates(cssX, cssY)[0] ?? -1;
+      this.previewEntity = this.modeCandidates(cssX, cssY)[0] ?? -1;
       if (this.previewEntity !== this.holdBarPick) {
         this.holdBarPick = this.previewEntity;
-        this.updateLayerPickBar(this.previewEntity);
+        this.updatePickBar(this.previewEntity);
       }
     } else if (this.tool === 'inspect') {
       this.preview = null;
@@ -3426,7 +3434,7 @@ export class App {
     // レイヤ選択の長押しをやめたら、帯を選んでいる線に戻す
     if (this.holdBarPick !== null) {
       this.holdBarPick = null;
-      this.updateLayerPickBar();
+      this.updatePickBar();
     }
     this.preview = null;
     this.previewEntity = -1;
@@ -4765,8 +4773,163 @@ export class App {
    * レイヤ選択モードか。下の「レイヤ」でレイヤ一覧を開いているあいだがモード（一覧をどこまで小さくしても続く）。
    * ボタンを隠しているあいだは休む（ボタンを隠すと一覧も閉じる）
    */
-  private layerMode(): boolean {
-    return this.scene !== null && !el('layer-panel').classList.contains('hidden') && !this.uiHidden();
+  /**
+   * 図面の線を選ぶだけのモード。レイヤ一覧を開いているあいだはレイヤ選択、「色・背景」を開いているあいだは色選択
+   * （どちらもパネルをどこまで小さくしても続き、ボタンを隠すと休む）。モードのあいだ、計測点・起点・属性の選択は変えない
+   */
+  private pickMode(): 'layer' | 'color' | null {
+    if (this.scene === null || this.uiHidden()) return null;
+    if (!el('layer-panel').classList.contains('hidden')) return 'layer';
+    if (!el('display-panel').classList.contains('hidden')) return 'color';
+    return null;
+  }
+
+  /** いまのモードで、指の位置で選べる図形の候補（レイヤ選択は同じレイヤを、色選択は同じ色を 1 つにまとめる） */
+  private modeCandidates(cssX: number, cssY: number): number[] {
+    return this.pickMode() === 'color' ? this.colorCandidates(cssX, cssY) : this.layerCandidates(cssX, cssY);
+  }
+
+  /** 色選択で、指の位置で選べる図形の候補（重なりの選び分けの順。同じ色は 1 つ）。見えていない図形は入れない */
+  private colorCandidates(cssX: number, cssY: number): number[] {
+    const scene = this.scene;
+    if (!scene || !this.snapIndex) return [];
+    const w = this.toWorld(cssX, cssY);
+    const r = SNAP_RADIUS * this.worldPerCssPx();
+    return pickCandidates(scene, this.snapIndex, w.x, w.y, r,
+      (color, layer) => this.colorVisible[color] === 1 && this.layerMask[layer] === 1,
+      (ti) => !this.ruishinHiddenTexts.has(ti),
+      (e) => scene.colorGroup[scene.entities.color[e]]);
+  }
+
+  /** モードに合わせて、タップした所の線を選ぶ */
+  private pickInMode(cssX: number, cssY: number): void {
+    if (this.pickMode() === 'color') this.pickColorAt(cssX, cssY);
+    else this.pickLayerAt(cssX, cssY);
+  }
+
+  /** モードに合わせた帯を出し直す（i を渡すと、長押しで指の下にある線） */
+  private updatePickBar(i?: number): void {
+    if (this.pickMode() === 'color') this.updateColorPickBar(i);
+    else this.updateLayerPickBar(i);
+  }
+
+  /**
+   * 色選択モードで、タップした所の線を選ぶ。何もない所なら選択を消す。
+   * 同じ所をもう一度タップしたら、重なった次の色の線にする（レイヤ選択と同じ決まり）
+   */
+  private pickColorAt(cssX: number, cssY: number): void {
+    const o = this.overlap;
+    const v = this.view;
+    if (o && o.list.length > 1 && Math.hypot(cssX - o.x, cssY - o.y) <= 12 && o.cx === v.cx && o.cy === v.cy && o.zoom === v.zoom) {
+      o.at = (o.at + 1) % o.list.length;
+      this.setColorPick(o.list[o.at], true);
+      tapFeedback();
+      return;
+    }
+    const list = this.colorCandidates(cssX, cssY);
+    this.setColorPick(list[0] ?? -1);
+    this.overlap = list.length > 0 ? { x: cssX, y: cssY, cx: v.cx, cy: v.cy, zoom: v.zoom, list, at: 0 } : null;
+    this.updateColorPickBar();
+    if (list.length > 0) tapFeedback();
+  }
+
+  /**
+   * 色選択で選ぶ図形を i にする（-1 で消す）。一覧の行を黄色にし、帯を合わせ、図面ではほかの色を薄くする。
+   * 色の表示も、色の戻る・進むの履歴も変えない
+   */
+  private setColorPick(i: number, keepOverlap = false): void {
+    const scene = this.scene;
+    this.colorPick = scene && i >= 0 && i < scene.entities.count ? i : -1;
+    this.layerPickShape = null;
+    if (!keepOverlap) this.overlap = null;
+    if (!el('display-panel').classList.contains('hidden')) {
+      this.buildDisplayPanel();
+      this.revealColorRow();
+    }
+    this.updateColorPickBar();
+    this.requestDraw(true);
+  }
+
+  /** 色選択で選んだ図形の色のグループ（無ければ -1） */
+  private colorPickGroup(): number {
+    const scene = this.scene;
+    const i = this.colorPick;
+    if (!scene || i < 0 || i >= scene.entities.count) return -1;
+    return scene.colorGroup[scene.entities.color[i]];
+  }
+
+  /**
+   * 図面で強調する色のグループ。色選択モードのあいだに選んだ色が見えているときだけ（隠すと強調は消え、一覧の行の黄色だけ残る）
+   */
+  private emphasisGroup(): number | null {
+    if (this.pickMode() !== 'color') return null;
+    const g = this.colorPickGroup();
+    if (g < 0 || this.hiddenGroups.has(g)) return null;
+    return g;
+  }
+
+  /** 強調の色が描画の色の表と違っていたら、表だけを差し替える（線のデータ・見える色・列は変えない） */
+  private syncEmphasis(): void {
+    const want = this.emphasisGroup();
+    if (want === this.emphasisApplied) return;
+    const scene = this.scene;
+    if (!scene) return;
+    const palette = buildPalette(scene.colors, scene.colorGroup, this.hiddenGroups, this.display, want);
+    this.emphasisApplied = want;
+    this.renderer.setPalette(palette);
+    this.textLayer.setPalette(palette);
+    this.textLayer.render(this.view);
+  }
+
+  /** 選んだ色の行を一覧の中で見える所へ送る（見えていれば動かさない） */
+  private revealColorRow(): void {
+    const row = el('color-list').querySelector<HTMLElement>('.color-row.mark');
+    if (!row || !row.offsetParent) return;
+    const body = row.closest<HTMLElement>('.sheet-body');
+    if (!body) return;
+    const r = row.getBoundingClientRect();
+    const b = body.getBoundingClientRect();
+    const top = b.top + body.clientTop;
+    const bottom = top + body.clientHeight;
+    if (body.clientHeight > 0 && r.top >= top && r.bottom <= bottom) return;
+    body.scrollTop += r.top + r.height / 2 - (top + body.clientHeight / 2);
+  }
+
+  /**
+   * 「色・背景」の見出しの下の帯に、選んだ線の色（同じ色の図形の数）と「この色だけ」「隠す」を出す。
+   * モードのあいだはいつも出す（選ぶ前は案内）。帯は 2 行分の決まった高さ（レイヤの帯と同じ）
+   */
+  private updateColorPickBar(i = this.colorPick): void {
+    const bar = el('color-pick');
+    const scene = this.scene;
+    if (!scene) {
+      bar.hidden = true;
+      bar.textContent = '';
+      return;
+    }
+    bar.hidden = false;
+    if (i < 0 || i >= scene.entities.count) {
+      bar.innerHTML = '<div class="lp-main lp-empty">線をタップすると、その色を示します</div>'
+        + '<div class="lp-sub"><span class="lp-note">長押しで拡大鏡を出して選べます</span></div>';
+      return;
+    }
+    const g = scene.colorGroup[scene.entities.color[i]];
+    const group = scene.groups[g];
+    const hidden = this.hiddenGroups.has(g);
+    const notes: string[] = [];
+    if (hidden) notes.push('この色は隠しています');
+    const o = this.overlap;
+    const many = !this.holding && o !== null && o.list.length > 1 && o.list[o.at] === i;
+    if (many) notes.push(`もう一度タップで次の色（${o.at + 1}/${o.list.length}）`);
+    const count = group ? group.count.toLocaleString() : '0';
+    const main = `<b class="lp-layer">${escapeHtml(group?.label ?? '')}</b>`
+      + `<span class="lp-group">（同じ色 ${count} 個${hidden ? '' : 'を強調'}）</span>`;
+    // 長押しの途中（指の下の線を見せているだけ）は、ボタンを出さない
+    const acts = this.holding ? ''
+      : '<button type="button" class="chip small lp-act" data-act="only">この色だけ</button>'
+        + `<button type="button" class="chip small lp-act" data-act="hide"${hidden ? ' disabled' : ''}>隠す</button>`;
+    bar.innerHTML = `<div class="lp-main"><span class="lp-label">選んだ線：</span>${main}</div>`
+      + `<div class="lp-sub"><span class="lp-note">${escapeHtml(notes.join('・'))}</span>${acts}</div>`;
   }
 
   /** レイヤ選択で、指の位置で選べる図形の候補（重なりの選び分けの順。同じレイヤは 1 つ）。見えていない図形は入れない */
@@ -5137,7 +5300,7 @@ export class App {
     const topLimit = bar && bar.height > 0 ? bar.bottom + 8 : this.safeTop + 8;
     const room = r.bottom - topLimit;
     const natural = panel.offsetHeight;
-    // いちばん低くても、レイヤは見出しと帯（選んだレイヤ名）、表示は見出しを出す
+    // いちばん低くても、見出しと帯（レイヤは選んだレイヤ名、色・背景は選んだ線の色）を出す
     const pick = panel.querySelector<HTMLElement>('.layer-pick');
     const head = panel.querySelector<HTMLElement>('.sheet-head');
     const min = pick && !pick.hidden ? pick.offsetTop + pick.offsetHeight + 8 : (head ? head.offsetTop + head.offsetHeight : 48);
@@ -5265,8 +5428,15 @@ export class App {
   /** 下から出るシートは同時に一つだけ。null ならすべて閉じる */
   private openSheet(id: Sheet | null): void {
     const layerWasOpen = !el('layer-panel').classList.contains('hidden');
+    const colorWasOpen = !el('display-panel').classList.contains('hidden');
     for (const s of SHEETS) el(s).classList.toggle('hidden', s !== id);
     const layerOpen = id === 'layer-panel';
+    const colorOpen = id === 'display-panel';
+    if (colorOpen !== colorWasOpen) {
+      // 「色・背景」を開くと色選択モードに入る（選ぶ前は何も強調しない）。閉じると強調を消して直前の操作に戻る
+      this.cancelHold();
+      this.setColorPick(-1);
+    }
     if (layerOpen !== layerWasOpen) {
       // レイヤ一覧を開くとレイヤ選択モードに入る。途中の長押しは捨て、属性で選んでいた図形があれば最初からそれを選んでおく
       // （属性の選択はそのまま）。閉じると選んだ線の強調を消して、直前の操作（計測・累進・属性）に戻る
@@ -5734,6 +5904,22 @@ export class App {
         this.hiddenGroups = next;
       })) this.hint('色の表示を反転しました');
     });
+    el('color-pick').addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('.lp-act');
+      const scene = this.scene;
+      const g = this.colorPickGroup();
+      if (!b || !scene || g < 0) return;
+      if (b.dataset.act === 'only') {
+        // 選んだ色だけを見せ、ほかの色を隠す（レイヤは変えない）
+        if (this.changeColors(() => {
+          const next = new Set<number>();
+          scene.groups.forEach((_, i) => { if (i !== g) next.add(i); });
+          this.hiddenGroups = next;
+        })) this.hint(`${scene.groups[g].label} だけを表示しています`);
+      } else if (b.dataset.act === 'hide') {
+        if (this.changeColors(() => this.hiddenGroups.add(g))) this.hint(`${scene.groups[g].label} を隠しました`);
+      }
+    });
     el('btn-color-undo').addEventListener('click', () => this.stepColors(true));
     el('btn-color-redo').addEventListener('click', () => this.stepColors(false));
 
@@ -5815,6 +6001,7 @@ export class App {
     this.saveViewState();
     this.applyDisplay();
     this.buildDisplayPanel();
+    this.updateColorPickBar();
   }
 
   /** レイヤの表示を変えたあと */
@@ -5993,7 +6180,9 @@ export class App {
 
     const scene = this.scene;
     if (scene) {
-      const palette = buildPalette(scene.colors, scene.colorGroup, this.hiddenGroups, s);
+      const emphasis = this.emphasisGroup();
+      const palette = buildPalette(scene.colors, scene.colorGroup, this.hiddenGroups, s, emphasis);
+      this.emphasisApplied = emphasis;
       this.renderer.setPalette(palette);
       this.textLayer.setPalette(palette);
       // 隠した色・レイヤの図形には吸着させない
@@ -6053,6 +6242,7 @@ export class App {
     // 見本はいまの背景の上に、その背景で描く線色で描く
     const paper = BACKGROUND_RGB[this.display.background];
     const sample: DisplaySettings = this.display;
+    const picked = this.colorPickGroup();
     const order = scene.groups
       .map((_, i) => i)
       .sort((a, b) => scene.groups[a].penColor - scene.groups[b].penColor);
@@ -6061,7 +6251,8 @@ export class App {
       const g = scene.groups[i];
       const [r, gg, b] = displayColor(g.rgb[0], g.rgb[1], g.rgb[2], sample);
       const shown = !this.hiddenGroups.has(i);
-      return `<button class="color-row${shown ? '' : ' off'}" data-group="${i}" aria-pressed="${shown}">` +
+      const mark = i === picked ? ' mark' : '';
+      return `<button class="color-row${shown ? '' : ' off'}${mark}" data-group="${i}" aria-pressed="${shown}">` +
         `<span class="swatch" style="--paper: rgb(${paper.join(',')}); --ink: rgb(${r},${gg},${b})"></span>` +
         `<span class="color-name">${escapeHtml(g.label)}</span>` +
         `<span class="color-count">${g.count.toLocaleString()}</span>` +

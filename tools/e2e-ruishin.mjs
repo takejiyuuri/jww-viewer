@@ -130,7 +130,7 @@ const layerState = () => page.evaluate(() => {
 });
 {
   const order = await page.evaluate(() => [...document.querySelectorAll('#toolbar button')].map((b) => b.textContent.trim()));
-  check('下のツールバーは 計測・累進・属性・レイヤ・表示・全体 の順', order.join() === '計測,累進,属性,レイヤ,表示,全体', { order });
+  check('下のツールバーは 計測・累進・属性・レイヤ・色・背景・全体 の順（1.6.0 で「表示」を「色・背景」に）', order.join() === '計測,累進,属性,レイヤ,色・背景,全体', { order });
   const s0 = await layerState();
   check('図面を開いた直後は「計測」で、元の寸法のまま（累進の丸・矢印を描かない）',
     s0.tool === 'measure' && !s0.on && s0.hidden === 0 && !s0.layer && !s0.panel, s0);

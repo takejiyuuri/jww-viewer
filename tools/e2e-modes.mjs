@@ -500,7 +500,7 @@ const overlayAt = (x, y) => page.evaluate(([x, y]) => {
       vertical: bar.h > bar.w,
       side: bar.l + bar.w / 2 > a.cssW / 2 ? 'right' : 'left',
       stacked: tools.every((t, i) => i === 0 || (Math.abs(t.l - tools[0].l) < 1 && t.t >= tools[i - 1].b)),
-      // ツールは 計測・累進・属性・レイヤ・表示・全体 の 6 つ（版 1.2 で「累進」を足した）
+      // ツールは 計測・累進・属性・レイヤ・色・背景・全体 の 6 つ（版 1.2 で「累進」を足した。1.6.0 で「表示」を「色・背景」に）
       inside: tools.length === 6 && tools.every((t) => t.l >= 0 && t.r <= a.cssW && t.t >= 0 && t.b <= a.cssH),
       hits,
       area: a.visibleArea(),
