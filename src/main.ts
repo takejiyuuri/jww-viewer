@@ -40,7 +40,8 @@ import { DETECT_BYTES, NATIVE_FORMATS, WEB_FORMATS, detectFormat, unsupportedRea
 import { drawingsInZip, isZipHead, type ZipEntry } from './jww/zip.ts';
 import { DXF_SCALES, DXF_UNITS } from './dxf/units.ts';
 import { extractChains } from './ruishin/extract.ts';
-import { SAME_POINT, along, defaultOrigin, onChain, type Chain, type Origin } from './ruishin/ordinate.ts';
+import { SAME_POINT, along, defaultOrigin, onChain, type Chain, type DimSpan, type Origin } from './ruishin/ordinate.ts';
+import { bestChain, chainSigs, memoryOf, pruneMemories, resolveOrigins, type OriginMemory, type SpanSig } from './ruishin/memory.ts';
 import { MIN_OPERABLE_TEXT, textHeightCss, type OrdinateLayer } from './ruishin/draw.ts';
 
 /** 吸着先を探す半径（CSS ピクセル） */
@@ -398,9 +399,10 @@ interface NoKCarry {
   focusNo: number | null;
   measureScale: number;
   manualScale: boolean;
-  /** 列の位置（chainKeyOf）ごとの起点。いま動かしている列の起点も入れたもの */
-  origins: Map<string, Origin>;
-  activeKey: string | null;
+  /** 起点の覚え（I-123：寸法 1 本ずつの見分けで持つので、読み直した図面の列にも当てられる） */
+  originMems: OriginMemory[];
+  /** 選んでいた列（覚えと同じ形。起点は使わない） */
+  active: OriginMemory | null;
   ruishinOn: boolean;
 }
 
@@ -443,7 +445,7 @@ interface Kept {
   origins: Map<number, Origin>;
   originPast: OriginStep[];
   originFuture: OriginStep[];
-  keptOrigins: Map<string, Origin>;
+  originMems: OriginMemory[];
   ruishinOn: boolean;
   activeChain: number;
 }
@@ -719,16 +721,21 @@ export class App {
   private origins = new Map<number, Origin>();
   /**
    * 起点を動かした履歴（計測の「戻す」と同じく、1 つずつ前に戻せる）。
-   * ひとつの操作で動いた列ごとに、動かす前の起点を覚える。列は寸法線で見分ける（レイヤの切り替えで列を作り直しても引き継ぐ）
+   * 1 回の操作で足した起点の覚え（ruishin/memory.ts）を持つ。戻すとその覚えを外し、進むと足し直す。
+   * 列が隠れていても覚えは外れる・足されるので、表示に戻したときに正しい起点になる（I-121）
    */
   private originPast: OriginStep[] = [];
   /** 戻した起点の操作（「進む」でやり直す）。新しく起点を動かしたら捨てる */
   private originFuture: OriginStep[] = [];
   /**
-   * 動かした起点を寸法線の位置（chainKeyOf）で覚えておく。レイヤを隠して列がいったん無くなっても、
-   * 表示に戻したときに同じ起点に戻せるように（図面を開くたびに空にする）
+   * 起点の覚え（I-123）。起点を動かす・戻すたびに 1 つ足し、列を作り直すたびに今の列へ当て直す
+   * （寸法線だけでなく寸法 1 本ずつで見分けるので、同じ寸法線の別の列の起点を取り違えない。図面を開くたびに空にする）
    */
-  private keptOrigins = new Map<string, Origin>();
+  private originMems: OriginMemory[] = [];
+  /** 覚えの順番（大きいほど新しい。アプリを使っているあいだ増え続ける） */
+  private originSeq = 0;
+  /** 列の id ごとの、寸法 1 本ずつの見分け（列を作り直したら空にする） */
+  private chainSigCache = new Map<number, SpanSig[]>();
   /** 累進のパネルを最後に書いたときの「選べるか・動かせるか」 */
   private panelOpKey = '';
   /** 累進寸法で表示する（元の寸法値を隠して累進の値を描く）。切ると元の寸法のまま */
@@ -1669,13 +1676,13 @@ export class App {
   private giveUpRestore(r: Released, failed: string, lead?: string): void {
     // 計測の記録・累進の起点などは消さずに控えておく（同じ図面を開き直したら戻す）。画面からは外す
     const n = this.records.length;
-    const worth = n > 0 || this.points.length > 0 || this.origins.size > 0 || this.keptOrigins.size > 0 || this.ruishinOn;
+    const worth = n > 0 || this.points.length > 0 || this.origins.size > 0 || this.originMems.length > 0 || this.ruishinOn;
     this.kept = !worth ? null : {
       key: r.key, name: r.name, entities: r.entities, lineFloats: r.lineFloats, scales: r.scales,
       view: { ...this.view }, points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
       measureScale: this.measureScale, manualScale: this.manualScale,
       chains: this.chains, chainKey: this.chainKey, origins: this.origins, originPast: this.originPast, originFuture: this.originFuture,
-      keptOrigins: this.keptOrigins, ruishinOn: this.ruishinOn, activeChain: this.activeChain,
+      originMems: this.originMems, ruishinOn: this.ruishinOn, activeChain: this.activeChain,
     };
     this.released = null;
     this.shownKey = null;
@@ -1691,7 +1698,8 @@ export class App {
     this.origins = new Map();
     this.originPast = [];
     this.originFuture = [];
-    this.keptOrigins = new Map();
+    this.originMems = [];
+    this.chainSigCache = new Map();
     this.chainKey = null;
     this.updateRecordsUi();
     el('title').textContent = '';
@@ -1717,7 +1725,8 @@ export class App {
     this.origins = k.origins;
     this.originPast = k.originPast;
     this.originFuture = k.originFuture;
-    this.keptOrigins = k.keptOrigins;
+    this.originMems = k.originMems;
+    this.chainSigCache = new Map();
     this.setRuishinOn(k.ruishinOn);
     this.activeChain = k.activeChain;
     this.applyRuishinTexts();
@@ -1732,20 +1741,16 @@ export class App {
 
   /** I-108（D-165）：K の予定なしで読み直す前に、計測・累進の状態を控える（何もなければ null） */
   private carryForNoK(scene: Scene, info: LoadedInfo, key: string | null): NoKCarry | null {
-    const origins = new Map(this.keptOrigins);
-    for (const c of this.chains) {
-      const o = this.origins.get(c.id);
-      // 動かしていない起点（列の最初の端）は控えない（読み直した図面でも列を作るときに同じ所に置かれる）
-      const d = defaultOrigin(c);
-      if (o && (o.x !== d.x || o.y !== d.y)) origins.set(chainKeyOf(c), o);
-    }
+    // 起点の覚えはそのまま持ち越す（寸法 1 本ずつの位置・レイヤ・線色・寸法値で見分けるので、読み直した図面の列にも当てられる）
+    const originMems = this.originMems.slice();
     const active = this.activeChain >= 0 ? this.chainById(this.activeChain) : undefined;
-    const worth = this.records.length > 0 || this.points.length > 0 || origins.size > 0 || this.ruishinOn;
+    const worth = this.records.length > 0 || this.points.length > 0 || originMems.some((m) => m.origin) || this.ruishinOn;
     if (!worth) return null;
     return {
       key, name: info.name, entities: scene.entities.count, scales: scene.scales.slice(), view: { ...this.view },
       points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
-      measureScale: this.measureScale, manualScale: this.manualScale, origins, activeKey: active ? chainKeyOf(active) : null,
+      measureScale: this.measureScale, manualScale: this.manualScale, originMems,
+      active: active ? memoryOf(active, this.sigsOf(active), null, 0) : null,
       ruishinOn: this.ruishinOn,
     };
   }
@@ -1793,24 +1798,19 @@ export class App {
     this.focusNo = focus && !focus.outside ? focus.no : null;
     const [pointsShown] = this.carriedPointsShown(index, [k.points]);
     this.points = pointsShown ? k.points : [];
-    const keys = [...k.origins.keys()];
-    const originShown = this.carriedPointsShown(index, keys.map((key) => {
-      const o = k.origins.get(key)!;
-      return [{ x: o.x, y: o.y, glayer: 0, kind: 'endpoint' as const, scale: null }];
-    }));
-    // 起点は吸着した点（任意点は起点にならない）。表示していない図形の上の起点は外し、列の最初の端に戻す
-    const origins = new Map<string, Origin>();
-    let originsOut = 0;
-    keys.forEach((key, i) => {
-      if (originShown[i]) origins.set(key, k.origins.get(key)!);
-      else originsOut++;
-    });
-    this.keptOrigins = origins;
+    const moved = k.originMems.filter((m) => m.origin);
+    const originShown = this.carriedPointsShown(index, moved.map((m) => [{ x: m.origin!.x, y: m.origin!.y, glayer: 0, kind: 'endpoint' as const, scale: null }]));
+    // 起点は吸着した点（任意点は起点にならない）。表示していない図形の上の起点の覚えは外す（その列は前の覚えか最初の端になる）
+    const out = new Set(moved.filter((_, i) => !originShown[i]));
+    const originsOut = out.size;
+    this.originMems = k.originMems.filter((m) => !out.has(m));
     this.origins = new Map();
     this.originPast = [];
     this.originFuture = [];
+    this.chains = [];
+    this.activeChain = -1;
     this.rebuildChains(scene);
-    this.activeChain = k.activeKey ? this.chains.find((c) => chainKeyOf(c) === k.activeKey)?.id ?? -1 : -1;
+    this.activeChain = k.active ? bestChain(k.active, this.chains, (c) => this.sigsOf(c))?.id ?? -1 : -1;
     this.setRuishinOn(k.ruishinOn);
     this.applyRuishinTexts();
     this.updateRuishinPanel();
@@ -3438,7 +3438,8 @@ export class App {
     // 戻す・進むの履歴は図面ごと。別の図面の起点を取り違えないよう、開くたびに空にする
     this.originPast = [];
     this.originFuture = [];
-    this.keptOrigins = new Map();
+    this.originMems = [];
+    this.chainSigCache = new Map();
     this.chainKey = null;
     // 図面を開いた直後は元の寸法のまま（「累進」の「累進表示」を入れたときだけ累進に直す）
     this.setRuishinOn(false);
@@ -3448,17 +3449,12 @@ export class App {
 
   /**
    * 見えている寸法から列を作り直す。隠したレイヤ・色の寸法は使わない。
-   * レイヤや色の表示を切り替えたときも呼ぶ。同じ寸法線の上の列は、動かした起点と選んでいる列をそのまま引き継ぐ
+   * レイヤや色の表示を切り替えたときも呼ぶ。起点は覚え（ruishin/memory.ts）から当て直し、
+   * 選んでいる列は同じ寸法を含む列に引き継ぐ（I-123：同じ寸法線の別の列の起点・選択を取り違えない）
    */
   private rebuildChains(scene: Scene): void {
-    const keyOf = chainKeyOf;
-    const oldOrigins = this.keptOrigins;
-    for (const c of this.chains) {
-      const o = this.origins.get(c.id);
-      if (o) oldOrigins.set(keyOf(c), o);
-    }
     const old = this.activeChain >= 0 ? this.chainById(this.activeChain) : undefined;
-    const activeKey = old ? keyOf(old) : null;
+    const activeMem = old ? memoryOf(old, this.sigsOf(old), null, 0) : null;
     try {
       this.chains = extractChains(scene, {
         entity: (i) => this.entityVisible(i),
@@ -3472,8 +3468,9 @@ export class App {
       console.error(err);
       this.chains = [];
     }
-    this.origins = new Map(this.chains.map((c) => [c.id, oldOrigins.get(keyOf(c)) ?? defaultOrigin(c)]));
-    this.activeChain = activeKey ? this.chains.find((c) => keyOf(c) === activeKey)?.id ?? -1 : -1;
+    this.chainSigCache = new Map();
+    this.origins = this.resolvedOrigins();
+    this.activeChain = activeMem ? bestChain(activeMem, this.chains, (c) => this.sigsOf(c))?.id ?? -1 : -1;
     this.originDrag = -1;
     this.applyRuishinTexts();
     this.updateRuishinPanel();
@@ -3588,8 +3585,7 @@ export class App {
     if (!c) return;
     const before = this.origins.get(id);
     if (before && before.x === hit.x && before.y === hit.y) return;
-    if (before) this.pushOriginPast([{ key: chainKeyOf(c), before, after: { x: hit.x, y: hit.y } }]);
-    this.origins.set(id, { x: hit.x, y: hit.y });
+    this.pushOriginPast([memoryOf(c, this.sigsOf(c), hit, ++this.originSeq)]);
     if (navigator.vibrate) navigator.vibrate(4);
   }
 
@@ -3660,8 +3656,8 @@ export class App {
       for (const c of targets) {
         const before = this.origins.get(c.id);
         const next = defaultOrigin(c);
-        if (before && (before.x !== next.x || before.y !== next.y)) changed.push({ key: chainKeyOf(c), before, after: next });
-        this.origins.set(c.id, next);
+        // 最初の端に戻す覚え（起点 null）。全列のときも 1 回の操作として履歴に入れる
+        if (before && (before.x !== next.x || before.y !== next.y)) changed.push(memoryOf(c, this.sigsOf(c), null, ++this.originSeq));
       }
       if (changed.length) this.pushOriginPast(changed);
       this.updateRuishinPanel();
@@ -3698,33 +3694,71 @@ export class App {
 
   /** 新しく起点を動かした（戻した後なら、進む履歴は捨てる） */
   private pushOriginPast(step: OriginStep): void {
+    this.originMems.push(...step);
     this.originPast.push(step);
     // 覚えておくのは直近の 200 回まで
     if (this.originPast.length > 200) this.originPast.shift();
     this.originFuture = [];
+    this.pruneOriginMems();
+    this.origins = this.resolvedOrigins();
     this.updateRuishinPanel();
   }
 
-  /** 履歴の 1 回ぶんの起点を、その列（同じ寸法線の列）にだけ当てる。当てた列の id（1 列だけのとき）を返す */
-  private applyOriginStep(step: OriginStep, which: 'before' | 'after'): number {
-    let last = -1;
-    for (const e of step) {
-      const c = this.chains.find((o) => chainKeyOf(o) === e.key);
-      if (!c) continue;
-      this.origins.set(c.id, e[which]);
-      last = c.id;
+  /** 列の寸法 1 本ずつの見分け（両端・レイヤ・線色・寸法値の文字。同じ位置に別のレイヤの寸法が重なっていても取り違えない） */
+  private sigsOf(c: Chain): SpanSig[] {
+    let sigs = this.chainSigCache.get(c.id);
+    if (!sigs) {
+      const scene = this.scene;
+      const tag = (s: DimSpan): string => {
+        if (!scene) return '';
+        const e = scene.entities;
+        const t = s.text >= 0 ? scene.texts[s.text] : undefined;
+        return `${e.layer[s.entity]}|${e.color[s.entity]}|${s.value ?? ''}|${t ? `${t.layer}|${t.color}|${t.text}` : '-'}`;
+      };
+      sigs = chainSigs(c, tag);
+      this.chainSigCache.set(c.id, sigs);
     }
-    return step.length === 1 ? last : -1;
+    return sigs;
+  }
+
+  /** 今の列ごとの起点（覚えを当て直したもの） */
+  private resolvedOrigins(): Map<number, Origin> {
+    return resolveOrigins(this.chains, this.originMems, (c) => this.sigsOf(c));
+  }
+
+  /** 履歴から外れた覚えのうち、結果の変わらないものを捨てる */
+  private pruneOriginMems(): void {
+    const inHistory = new Set<OriginMemory>();
+    for (const step of this.originPast) for (const m of step) inHistory.add(m);
+    for (const step of this.originFuture) for (const m of step) inHistory.add(m);
+    this.originMems = pruneMemories(this.originMems, inHistory);
+  }
+
+  /**
+   * 戻す・進むで覚えを外した・足したあと、起点を当て直す。当て直して起点が変わった列の数と、
+   * 1 列だけ変わったときはその列の id を返す（隠れている列だけが変わったときは 0 列）
+   */
+  private reapplyOrigins(): { changed: number; id: number } {
+    const before = this.origins;
+    this.origins = this.resolvedOrigins();
+    let changed = 0, id = -1;
+    for (const c of this.chains) {
+      const p = before.get(c.id), q = this.origins.get(c.id);
+      if (!p || !q || p.x !== q.x || p.y !== q.y) { changed++; id = c.id; }
+    }
+    return { changed, id: changed === 1 ? id : -1 };
   }
 
   /** 戻した起点の操作をやり直す（最後に動かした列を選び直して見せる） */
   private redoOrigin(): void {
     const step = this.originFuture.pop();
     if (!step) return;
-    const id = this.applyOriginStep(step, 'after');
+    this.originMems.push(...step);
     this.originPast.push(step);
-    if (id >= 0) this.activeChain = id;
-    this.hint(step.length > 1 ? '起点の操作をまとめてやり直しました' : '起点の操作をやり直しました');
+    const r = this.reapplyOrigins();
+    if (r.id >= 0) this.activeChain = r.id;
+    this.hint(r.changed === 0 ? '隠れている列の起点の操作をやり直しました（表示すると反映されます）'
+      : step.length > 1 ? '起点の操作をまとめてやり直しました' : '起点の操作をやり直しました');
     tapFeedback();
     this.updateRuishinPanel();
     this.requestDraw(true);
@@ -3734,10 +3768,13 @@ export class App {
   private undoOrigin(): void {
     const step = this.originPast.pop();
     if (!step) return;
-    const last = this.applyOriginStep(step, 'before');
+    const drop = new Set(step);
+    this.originMems = this.originMems.filter((m) => !drop.has(m));
     this.originFuture.push(step);
-    if (last >= 0) this.activeChain = last;
-    this.hint(step.length > 1 ? '起点をまとめて戻しました' : '起点を 1 つ前に戻しました');
+    const r = this.reapplyOrigins();
+    if (r.id >= 0) this.activeChain = r.id;
+    this.hint(r.changed === 0 ? '隠れている列の起点を戻しました（表示すると反映されます）'
+      : step.length > 1 ? '起点をまとめて戻しました' : '起点を 1 つ前に戻しました');
     tapFeedback();
     this.updateRuishinPanel();
     this.requestDraw(true);
@@ -6230,9 +6267,8 @@ function drawingFingerprint(info: LoadedInfo): string {
 }
 
 
-/** 列を寸法線（向き・位置・レイヤグループ）で見分ける鍵。列を作り直しても同じ寸法線なら同じ鍵になる */
-/** 起点の戻す・進むの 1 回ぶん。列は寸法線の位置（chainKeyOf）で覚え、列を作り直しても同じ列に当てる */
-type OriginStep = Array<{ key: string; before: Origin; after: Origin }>;
+/** 起点の戻す・進むの 1 回ぶん。その操作で足した起点の覚え（全列を戻すときは列の数だけ） */
+type OriginStep = OriginMemory[];
 
 /** 累進の案内（列を選べる倍率のとき・まだ小さすぎるとき） */
 const RUISHIN_PICK_HINT = '列をタップして選び、起点の丸をドラッグして動かします';
@@ -6243,10 +6279,6 @@ const RUISHIN_OFF_HINT = '「累進表示」を押すと、寸法を累進寸法
 const RUISHIN_MEASURE_HINT = 'タップで計測点を置きます（累進寸法は表示したまま）';
 const RUISHIN_INSPECT_HINT = '図形をタップすると属性を表示します（属性のあいだは元の寸法で表示）';
 const RUISHIN_OFF_NOTE = '元の寸法で表示しています。「累進表示」をオンにすると累進寸法になります。';
-
-function chainKeyOf(c: Chain): string {
-  return `${c.ux.toFixed(4)},${c.uy.toFixed(4)},${c.offset.toFixed(3)},${c.group}`;
-}
 
 function formatScale(scale: number): string {
   if (!Number.isFinite(scale) || scale <= 0) return '1';

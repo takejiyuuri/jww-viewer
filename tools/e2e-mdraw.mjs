@@ -184,8 +184,9 @@ for (const f of bigs) {
       app.records = [rec(1, [a, b]), rec(2, [a, late]), rec(3, [{ x: a.x + 1, y: a.y + 1, glayer: 0, kind: 'free', scale: null }, { x: a.x + 2, y: a.y + 3, glayer: 0, kind: 'free', scale: null }])];
       app.nextRecordNo = 4;
       app.points = [late];
-      // 累進の起点の控え（列の位置ごと）：前のほうの図形の上と、後ろのほうの図形の上
-      app.keptOrigins = new Map([['e2e-early', { x: a.x, y: a.y }], ['e2e-late', { x: late.x, y: late.y }]]);
+      // 累進の起点の覚え（1.5.3：見分けの文字に名前を入れる）：前のほうの図形の上と、後ろのほうの図形の上
+      const mem = (name, o, seq) => ({ ux: 1, uy: 0, offset: -seq * 100, group: 0, spans: [{ a: 0, b: 1, tag: name }], origin: { x: o.x, y: o.y }, seq });
+      app.originMems = [mem('e2e-early', a, 1), mem('e2e-late', late, 2)];
       app.updateRecordsUi();
       window.__late = late;
       // I-108（D-195）：読み直す前の記録の中身（点の座標・レイヤグループ・種類・値・縮尺）。読み直しても 1 つも変わらない（別の図形・別の場所へつなぎ直さない）こと
@@ -235,7 +236,7 @@ for (const f of bigs) {
       return {
         n: app.records.length, outside: app.records.map((r) => !!r.outside), points: app.points.length,
         badges: app.recordBadges().map((b) => b.no), after2, before, after1,
-        early: app.keptOrigins.has('e2e-early'), late: app.keptOrigins.has('e2e-late'), lateShown,
+        early: app.originMems.some((m) => m.spans[0].tag === 'e2e-early'), late: app.originMems.some((m) => m.spans[0].tag === 'e2e-late'), lateShown,
         same: window.__recKey() === window.__recBefore,
         // 重なる場合：後ろのほうの図形の点に、表示している図形の吸着点が同じ座標にある（そこに吸い付く）
         snapLate: (() => { const g = app.snapIndex.query(L.x, L.y, 1e-6 * Math.max(1, Math.abs(L.x), Math.abs(L.y)) + 1e-9); return g.kind !== 'free' && g.x === L.x && g.y === L.y; })(),
@@ -450,7 +451,8 @@ if (seqArg.length) {
     app.records = [rec(1, [a, b]), rec(2, [a, over]), rec(3, [a, lone])];
     app.nextRecordNo = 4;
     app.points = [over];
-    app.keptOrigins = new Map([['e2e-over', { x: over.x, y: over.y }], ['e2e-lone', { x: lone.x, y: lone.y }]]);
+    const mem = (name, o, seq) => ({ ux: 1, uy: 0, offset: -seq * 100, group: 0, spans: [{ a: 0, b: 1, tag: name }], origin: { x: o.x, y: o.y }, seq });
+    app.originMems = [mem('e2e-over', over, 1), mem('e2e-lone', lone, 2)];
     const key = () => JSON.stringify(app.records.map((r) => ({ no: r.no, v: r.value, s: r.scale, t: r.scaleText, p: r.points.map((q) => [q.x, q.y, q.glayer, q.kind]) })));
     const before = key();
     const carry = app.carryForNoK(app.scene, app.info, null);
@@ -458,7 +460,7 @@ if (seqArg.length) {
     const g2 = app.snapIndex.query(over.x, over.y, 1e-6 * Math.max(1, Math.abs(over.x), Math.abs(over.y)));
     return {
       found: !!(a && b && lone), same: key() === before, outside: app.records.map((r) => !!r.outside), badges: app.recordBadges().map((x) => x.no),
-      points: app.points.length, over: app.keptOrigins.has('e2e-over'), lone: app.keptOrigins.has('e2e-lone'),
+      points: app.points.length, over: app.originMems.some((m) => m.spans[0].tag === 'e2e-over'), lone: app.originMems.some((m) => m.spans[0].tag === 'e2e-lone'),
       snapOver: g2.kind !== 'free' && g2.x === over.x && g2.y === over.y, notes,
     };
   });

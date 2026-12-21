@@ -44,7 +44,7 @@ class Out {
 
 const VERSION = 700;
 
-function header(o, scale = 1, layerNames = {}, groupNames = []) {
+function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []) {
   o.ascii('JwwData.');
   o.u32(VERSION);
   o.str('');   // メモ
@@ -53,7 +53,7 @@ function header(o, scale = 1, layerNames = {}, groupNames = []) {
   for (let g = 0; g < 16; g++) {
     o.u32(g === 0 ? 3 : 2); // 状態（書込・編集可）
     o.u32(0);               // 書込レイヤ
-    o.f64(scale);           // 縮尺
+    o.f64(groupScales[g] ?? scale); // 縮尺
     o.u32(0);               // プロテクト
     for (let l = 0; l < 16; l++) { o.u32(g === 0 && l === 0 ? 3 : 2); o.u32(0); }
   }
@@ -79,16 +79,16 @@ function header(o, scale = 1, layerNames = {}, groupNames = []) {
  * .jww のバイト列を作る。
  * doc: { entities: Entity[], defs?: { no, name?, entities: Entity[] }[], images?: { name, bytes }[] }
  * Entity: { line: [x1, y1, x2, y2], color? } | { text: string, at?: [x, y], angle?, size?, color? } | { ref: defNo, at?: [x, y] }
- *   | { dim: [x1, y1, x2, y2], value: string, size?, textLayer? }（寸法図形。値は寸法線の上の中ほどに書く）
+ *   | { dim: [x1, y1, x2, y2], value: string, size?, textLayer?, color? }（寸法図形。値は寸法線の上の中ほどに書く。color は線・値とも）
  *   | { point: [x, y] } | { solid: [x1, y1, x2, y2, x3, y3, x4, y4] }（4 点を順に回る塗り）
  *   | { arc: [cx, cy, 半径, 始めの角, 開き角, 円なら true] }（角はラジアン）
  *   どの図形も layer: [グループ, レイヤ]（既定 [0, 0]）を付けられる。寸法の値だけ別のレイヤにするなら textLayer
- * doc.scale はすべてのレイヤグループの縮尺の分母（既定 1）。
+ * doc.scale はすべてのレイヤグループの縮尺の分母（既定 1）。doc.groupScales[g] があればそのグループだけその縮尺。
  * doc.layerNames は { グループ × 16 + レイヤ: 名前 }、doc.groupNames はグループ名の配列（どちらも ASCII のみ）
  */
 export function makeJww(doc) {
   const o = new Out();
-  header(o, doc.scale ?? 1, doc.layerNames ?? {}, doc.groupNames ?? []);
+  header(o, doc.scale ?? 1, doc.layerNames ?? {}, doc.groupNames ?? [], doc.groupScales ?? []);
   // CArchive のクラス番号。新しいクラスはそのときの番号で登録し、クラスと直後のオブジェクトで 2 つ進む
   const classes = new Map();
   let mapCount = 1;
@@ -149,18 +149,19 @@ export function makeJww(doc) {
       const tx = mx - Math.cos(a) * w / 2 - Math.sin(a) * 0.6;
       const ty = my - Math.sin(a) * w / 2 + Math.cos(a) * 0.6;
       const TL = e.textLayer ?? L;
+      const C = e.color ?? 1;
       tag('CDataSunpou');
-      common(1, 1, L);
-      common(1, 1, L); for (const v of e.dim) o.f64(v);       // 寸法線
-      common(0, 1, TL); textBody(e.value, tx, ty, (a * 180) / Math.PI, size); // 寸法値
+      common(1, C, L);
+      common(1, C, L); for (const v of e.dim) o.f64(v);       // 寸法線
+      common(0, C, TL); textBody(e.value, tx, ty, (a * 180) / Math.PI, size); // 寸法値
       // Ver.4.20 以降：SXF の種類・補助線 2 本・矢印 2 点・基準点 2 点
       o.u16(0);
       const ext = e.ext ?? 4;
       const nx = -Math.sin(a) * ext, ny = Math.cos(a) * ext;
-      common(1, 1, L); o.f64(x1 - nx); o.f64(y1 - ny); o.f64(x1 + nx * 0.3); o.f64(y1 + ny * 0.3);
-      common(1, 1, L); o.f64(x2 - nx); o.f64(y2 - ny); o.f64(x2 + nx * 0.3); o.f64(y2 + ny * 0.3);
+      common(1, C, L); o.f64(x1 - nx); o.f64(y1 - ny); o.f64(x1 + nx * 0.3); o.f64(y1 + ny * 0.3);
+      common(1, C, L); o.f64(x2 - nx); o.f64(y2 - ny); o.f64(x2 + nx * 0.3); o.f64(y2 + ny * 0.3);
       for (const [px, py] of [[x1, y1], [x2, y2], [x1 - nx, y1 - ny], [x2 - nx, y2 - ny]]) {
-        common(1, 1, L); o.f64(px); o.f64(py); o.u32(1);
+        common(1, C, L); o.f64(px); o.f64(py); o.u32(1);
       }
     } else if (e.text !== undefined) {
       const [x, y] = e.at ?? [0, 0];

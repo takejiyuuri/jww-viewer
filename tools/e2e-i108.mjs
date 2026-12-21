@@ -95,7 +95,9 @@ try {
     ];
     app.nextRecordNo = 7;
     app.points = [P(-5000, -5000, late, 'center')];
-    app.keptOrigins = new Map([['e2e-over', { x: 0, y: 0 }], ['e2e-lone', { x: -5000, y: -5000 }], ['e2e-dend', { x: -1000, y: 0 }]]);
+    // 起点の覚え（1.5.3 で寸法線の位置ごとの起点から変えた。見分けの文字に名前を入れて、残ったものを数える）
+    const mem = (name, origin, seq) => ({ ux: 1, uy: 0, offset: -seq * 100, group: 0, spans: [{ a: 0, b: 1, tag: name }], origin, seq });
+    app.originMems = [mem('e2e-over', { x: 0, y: 0 }, 1), mem('e2e-lone', { x: -5000, y: -5000 }, 2), mem('e2e-dend', { x: -1000, y: 0 }, 3)];
     app.updateRecordsUi();
     window.__recKey = () => JSON.stringify(app.records.map((r) => ({ no: r.no, v: r.value, s: r.scale, t: r.scaleText, p: r.points.map((q) => [q.x, q.y, q.glayer, q.kind]) })));
     window.__recBefore = window.__recKey();
@@ -164,7 +166,7 @@ try {
       n: app.records.length, outside: app.records.map((r) => !!r.outside), badges: app.recordBadges().map((b) => b.no),
       same: window.__recKey() === window.__recBefore, key: window.__recKey(),
       focus, viewSame: JSON.stringify(before) === JSON.stringify(after),
-      points: app.points.length, origins: [...app.keptOrigins.keys()].sort(),
+      points: app.points.length, origins: app.originMems.map((m) => m.spans[0].tag).sort(),
       snap00: snapAt(0, 0), snap10: snapAt(1000, 0), snap300: snapAt(300, 0), snapD: snapAt(-1000, 0), snapF: snapAt(-5000, -5000),
       list: [...document.querySelectorAll('#records-list li, #records li')].map((li) => li.textContent).slice(0, 8),
     };
