@@ -313,6 +313,8 @@
   </div>
   <!-- 一覧を開いているあいだに図面の線をタップすると、その線のレイヤをここに出す（main.ts が書き込む。2 行分の決まった高さ） -->
   <div id="layer-pick" class="layer-pick" role="status" hidden></div>
+  <!-- 選んだ線の図形の情報（属性と同じ行、1.6.0）。たためる。線を選んでいないときは出さない -->
+  <div id="layer-ent" class="ent-info" hidden></div>
   <div class="sheet-body">
     <div class="sheet-toolbar">
       <div id="layer-summary" class="sub"></div>
@@ -339,6 +341,7 @@
   </div>
   <!-- パネルを開いているあいだは色選択モード。図面の線をタップすると、その線の色をここに出す（main.ts が書き込む。2 行分の決まった高さ） -->
   <div id="color-pick" class="layer-pick" role="status" hidden></div>
+  <div id="color-ent" class="ent-info" hidden></div>
   <div class="sheet-body">
     <div class="setting-row">
       <span class="setting-label">背景</span>

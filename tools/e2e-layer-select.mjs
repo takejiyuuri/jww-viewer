@@ -190,7 +190,8 @@ const st = (page) => page.evaluate(() => {
     marks: rows.length, mark: row ? Number(row.dataset.k) : null, rowVisible,
     groupOpen: row ? !(row.closest('.lg-layers')?.hidden ?? false) : null,
     scrollTop: Math.round(body.scrollTop),
-    bar: bar.hidden || getComputedStyle(bar).display === 'none' ? null : bar.textContent,
+    // 帯の文字（1.6.0 で足した「このレイヤだけ」「隠す」のボタンの文字は除く）
+    bar: bar.hidden || getComputedStyle(bar).display === 'none' ? null : (() => { const c = bar.cloneNode(true); c.querySelectorAll('.lp-act').forEach((x) => x.remove()); return c.textContent; })(),
     yellow: !!a.layerPickHighlight(), green: !!a.currentHighlight(),
     tool: a.tool, selected: a.selected,
     points: JSON.stringify(a.points.map((p) => [+p.x.toFixed(6), +p.y.toFixed(6)])),
@@ -918,7 +919,19 @@ for (const [label, opts, key] of shapes) {
   await openFile(p, 'layer-select.jww', jwwBytes);
   await p.click('#btn-layers');
   await p.waitForTimeout(300);
-  const c = await tapAt(p, 15, 0);
+  // 1.6.0：帯の下の「図形の情報」を開いていると、狭い画面では一覧がその下へ送られる（一覧を送れば行が見える）。
+  // まず開いたままで、情報がパネルの中にあり帯が崩れないことを見て、帯と行の並びはたたんで確かめる
+  const c0 = await tapAt(p, 15, 0);
+  const ent = await p.evaluate(() => {
+    const pr = document.getElementById('layer-panel').getBoundingClientRect();
+    const e = document.getElementById('layer-ent');
+    const q = e.getBoundingClientRect();
+    return { shown: !e.hidden, top: q.top >= pr.top && q.top < pr.bottom, inside: q.left >= pr.left - 0.5 && q.right <= pr.right + 0.5, rows: e.querySelectorAll('.inspect-body .k').length };
+  });
+  check(`${label}：線を選ぶと帯の下に図形の情報が出て、パネルの中に収まる`, c0.x > 0 && ent.shown && ent.top && ent.inside && ent.rows >= 3, ent);
+  await p.click('#layer-ent .ent-toggle');
+  await p.waitForTimeout(200);
+  const c = c0;
   const s = await st(p);
   const box = await p.evaluate(() => {
     const panel = document.getElementById('layer-panel').getBoundingClientRect();

@@ -1829,6 +1829,56 @@ body.ui-hidden .ui-show {
   white-space: nowrap;
 }
 
+/*
+ * 選択モードの「図形の情報」（帯のすぐ下、1.6.0）。属性と同じ行を出す。見出しの「たたむ／開く」で 1 行にできる。
+ * パネルの大きさは変えず、一覧の方が縮む（パネルを小さくしたときは情報も一部隠れる。広げれば見える）
+ */
+.ent-info {
+  margin: 2px 16px 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 13px;
+}
+
+.ent-info[hidden] {
+  display: none;
+}
+
+.sheet.sized .ent-info {
+  flex: none;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ent-info .ent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--dim);
+}
+
+.ent-info .ent-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ent-info .ent-toggle {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.ent-info .inspect-body {
+  margin-top: 4px;
+}
+
 /* 色選択の帯の 2 行目の右端：「この色だけ」「隠す」 */
 .layer-pick .lp-act {
   flex: none;
@@ -1841,6 +1891,18 @@ body.ui-hidden .ui-show {
 
 .layer-pick .lp-note + .lp-act {
   margin-left: auto;
+}
+
+/* いちばん狭い iPhone：「重なり ▸」「このレイヤだけ」「隠す」の 3 つが帯に収まるよう、ボタンの内側とすき間を詰める */
+@media (max-width: 374px) {
+  .layer-pick .lp-sub {
+    gap: 4px;
+  }
+
+  .layer-pick .lp-act,
+  .layer-pick .lp-next {
+    padding: 0 6px;
+  }
 }
 
 .layer-pick .lp-label {

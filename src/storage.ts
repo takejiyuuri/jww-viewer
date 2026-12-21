@@ -529,6 +529,26 @@ export function saveDisplay(d: DisplaySettings): void {
   }
 }
 
+// ---------- 選択モードの「図形の情報」を開いておくか（1.6.0、端末ごとの好み） ----------
+const ENT_INFO_KEY = 'jww-viewer:ent-info';
+
+/** 図形の情報をたたんでいるか（最初は開く）。読めなければ開く */
+export function loadEntInfoFolded(): boolean {
+  try {
+    return localStorage.getItem(ENT_INFO_KEY) === 'folded';
+  } catch {
+    return false;
+  }
+}
+
+export function saveEntInfoFolded(folded: boolean): void {
+  try {
+    localStorage.setItem(ENT_INFO_KEY, folded ? 'folded' : 'open');
+  } catch {
+    // 保存できなくても表示には影響しない
+  }
+}
+
 /** 計測の好み（色・種類・体積の高さ）。端末ごとに次回も使う */
 export interface MeasurePrefs {
   color: string;

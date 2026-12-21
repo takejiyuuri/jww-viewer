@@ -14,6 +14,7 @@ import {
   saveDisplay, saveMeasurePrefs, saveOpened, saveViewState, type MeasurePrefs, type RecentFile, type RemovedRecent,
   commitPending, discardPending, isStored, stagePending,
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
+  loadEntInfoFolded, saveEntInfoFolded,
 } from './storage.ts';
 import { cpuMode, modeCode, stage5, type CpuMode, type Stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
@@ -101,7 +102,7 @@ const HOWTO_ITEMS = [
   '「寸法線上のみ」：入れると、起点は寸法線の上だけを動き、寸法線がほかの線と交わる所に吸い付きます',
   '戻る・進む：累進のパネル右上の ↶ で起点を 1 つ前に戻し、↷ で戻した操作をやり直します。「この列を戻す」「全列を戻す」で起点を最初の端に戻せます。「この列を反転」「全列を反転」で起点を列の反対の端にできます（全列はそれぞれの列の反対の端へ）。レイヤの ↶ ↷ はレイヤの表示だけを戻し・進めます',
   '「属性」では図形をタップすると、レイヤ・線色・線種・長さが分かります',
-  '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。一覧はつまみを上下にずらして好きな高さにできます。「色・背景」で背景の白黒と、線の色ごとの表示を切り替えられます（「反転」で表示中の色と隠している色を入れ替え、↶ ↷ で色の表示を戻し・進めます）',
+  '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。帯の「このレイヤだけ」「隠す」と、帯の下の「図形の情報」（属性と同じ内容、たためます）も使えます。「色・背景」を開いているあいだも同じように線をタップして、その色を選べます（「この色だけ」「隠す」）。一覧はつまみを上下にずらして好きな高さにできます。「色・背景」で背景の白黒と、線の色ごとの表示を切り替えられます（「反転」で表示中の色と隠している色を入れ替え、↶ ↷ で色の表示を戻し・進めます）',
 ].map((t) => `<li>${t}</li>`).join('');
 
 /** 図面情報に出す「使い方を見る」（押すと開き、もう一度押すと閉じる。図面や操作はそのまま） */
@@ -763,6 +764,8 @@ export class App {
   private layerPick = -1;
   /** 色選択モード（「色・背景」のパネルを開いているあいだ）で選んだ図形。その線の色を強調する（D-206 2-4） */
   private colorPick = -1;
+  /** 選択モードの「図形の情報」をたたんでいるか（端末ごとに覚える、最初は開く） */
+  private entFolded = loadEntInfoFolded();
   /** いま描画の色の表に入れている強調の色のグループ（無ければ null） */
   private emphasisApplied: number | null = null;
   private layerPickShape: { index: number; shape: Highlight } | null = null;
@@ -4911,6 +4914,7 @@ export class App {
   private updateColorPickBar(i = this.colorPick): void {
     const bar = el('color-pick');
     const scene = this.scene;
+    this.updateEntInfo('color-ent', scene ? i : -1);
     if (!scene) {
       bar.hidden = true;
       bar.textContent = '';
@@ -5029,12 +5033,14 @@ export class App {
     if (!scene || !info) {
       bar.hidden = true;
       bar.textContent = '';
+      this.updateEntInfo('layer-ent', -1);
       return;
     }
     bar.hidden = false;
     if (i < 0 || i >= scene.entities.count) {
       bar.innerHTML = '<div class="lp-main lp-empty">線をタップすると、レイヤを示します</div>'
         + '<div class="lp-sub"><span class="lp-note">長押しで拡大鏡を出して選べます</span></div>';
+      this.updateEntInfo('layer-ent', -1);
       return;
     }
     const k = scene.entities.layer[i];
@@ -5065,8 +5071,34 @@ export class App {
       : '';
     // 2 行目は 1 行に収め、入りきらなければ「…」で省く（帯の高さを変えない）。「重なり ▸」は 2 行目の右端
     // （1 行目はレイヤ名を優先する）
+    // 「このレイヤだけ」「隠す」（1.6.0、属性の第 1 段階）。長押しの途中は出さない
+    const acts = this.holding ? ''
+      : '<button type="button" class="chip small lp-act" data-act="only">このレイヤだけ</button>'
+        + '<button type="button" class="chip small lp-act" data-act="hide">隠す</button>';
     bar.innerHTML = `<div class="lp-main"><span class="lp-label">選んだ線：</span>${main}</div>`
-      + `<div class="lp-sub"><span class="lp-note">${escapeHtml(notes.join('・'))}</span>${next}</div>`;
+      + `<div class="lp-sub"><span class="lp-note">${escapeHtml(notes.join('・'))}</span>${next}${acts}</div>`;
+    this.updateEntInfo('layer-ent', i);
+  }
+
+  /**
+   * 選択モードの帯の下に、選んだ線の「図形の情報」を出す（属性と同じ行。describeEntity をそのまま使う、1.6.0）。
+   * i が無ければ出さない。たたんでいれば見出しの 1 行だけ
+   */
+  private updateEntInfo(id: 'layer-ent' | 'color-ent', i: number): void {
+    const box = el(id);
+    const scene = this.scene;
+    const info = this.info;
+    if (!scene || !info || i < 0 || i >= scene.entities.count) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    const d = describeEntity(scene, info, i, (c) => this.swatchColor(c));
+    const folded = this.entFolded;
+    box.hidden = false;
+    box.innerHTML = `<div class="ent-head"><span class="ent-title">図形の情報（${escapeHtml(d.kind)}）</span>`
+      + `<button type="button" class="chip small ent-toggle" aria-expanded="${!folded}">${folded ? '開く ▼' : 'たたむ ▲'}</button></div>`
+      + (folded ? '' : `<div class="inspect-body">${d.rows.map((r) => `<span class="k">${escapeHtml(r.label)}</span><span class="v">${r.html}</span>`).join('')}</div>`);
   }
 
   entityVisible(i: number): boolean {
@@ -5796,6 +5828,22 @@ export class App {
     // 帯の「重なり ▸」で、重なった次の線にする（帯は選ぶたびに作り直すので、帯で受ける）
     el('layer-pick').addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('.lp-next')) this.cycleOverlap();
+      const act = (e.target as HTMLElement).closest<HTMLButtonElement>('.lp-act')?.dataset.act;
+      const scene = this.scene;
+      const i = this.layerPick;
+      if (!act || !scene || i < 0) return;
+      // レイヤ一覧からの操作と同じ扱い（そのときの表示がそのまま図面ごとの記録になる。戻る・進むはレイヤの履歴）
+      const k = scene.entities.layer[i];
+      if (act === 'only') {
+        if (!this.changeLayers(false, () => this.layers.only(k))) this.hint(`レイヤ ${this.layerLabel(k)} だけが表示されています`);
+        else this.hint(`レイヤ ${this.layerLabel(k)} だけを表示しています`);
+      } else if (act === 'hide') {
+        this.changeLayers(false, () => {
+          this.layers.forget(k >> 4);
+          this.layers.layer[k] = false;
+        });
+        this.hint(`レイヤ ${this.layerLabel(k)} を隠しました`);
+      }
     });
 
     el('btn-info').addEventListener('click', () => {
@@ -5930,6 +5978,18 @@ export class App {
         if (this.changeColors(() => this.hiddenGroups.add(g))) this.hint(`${scene.groups[g].label} を隠しました`);
       }
     });
+    for (const id of ['layer-ent', 'color-ent'] as const) {
+      el(id).addEventListener('click', (e) => {
+        if (!(e.target as HTMLElement).closest('.ent-toggle')) return;
+        this.entFolded = !this.entFolded;
+        saveEntInfoFolded(this.entFolded);
+        this.updateEntInfo('layer-ent', this.pickMode() === 'layer' ? this.layerPick : -1);
+        this.updateEntInfo('color-ent', this.pickMode() === 'color' ? this.colorPick : -1);
+        // 一覧の見える所が変わるので、選んだ行が見えていなければ送る
+        if (this.pickMode() === 'layer') this.revealLayerRow(false);
+        else if (this.pickMode() === 'color') this.revealColorRow();
+      });
+    }
     el('btn-color-undo').addEventListener('click', () => this.stepColors(true));
     el('btn-color-redo').addEventListener('click', () => this.stepColors(false));
 

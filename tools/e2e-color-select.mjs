@@ -6,6 +6,8 @@
 //   4. 「この色だけ」「隠す」「反転」と色の ↶ ↷。隠すと強調が消え、行の黄色だけ残る。レイヤは変わらない
 //   5. 隠したレイヤ・隠した色の線は選べない（隠したレイヤを勝手に出さない）
 //   6. モード中のタップ・長押しで計測点・起点・属性の選択が変わらない
+//   8. 属性の第 1 段階（D-213 ⑦）：レイヤ選択・色選択の帯の下に「図形の情報」（属性と同じ行）。たたむ・開くを覚える。
+//      レイヤの帯の「このレイヤだけ」「隠す」。累進表示中に寸法線を選ぶと、図形の情報に元の寸法値が出る
 // 引数：出力先のフォルダ（画面の写し）。node tools/e2e-color-select.mjs [出力先]
 import { chromium, devices } from 'playwright';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -242,6 +244,118 @@ await page.waitForTimeout(250);
   await page.waitForTimeout(300);
 }
 
+// ---------- 8. 図形の情報・このレイヤだけ・隠す ----------
+{
+  const ent = (id) => page.evaluate((id) => {
+    const b = document.getElementById(id);
+    return {
+      hidden: b.hidden, title: b.querySelector('.ent-title')?.textContent ?? null, toggle: b.querySelector('.ent-toggle')?.textContent ?? null,
+      rows: [...b.querySelectorAll('.inspect-body .k')].map((k) => `${k.textContent}=${k.nextElementSibling?.textContent}`),
+    };
+  }, id);
+  /** 属性で同じ図形を選んだときの行（比べる相手） */
+  const inspectRows = (i) => page.evaluate((i) => {
+    const a = window.__jww;
+    const keep = a.selected;
+    a.selected = i;
+    a.updateInspect();
+    const rows = [...document.querySelectorAll('#inspect-body .k')].map((k) => `${k.textContent}=${k.nextElementSibling?.textContent}`);
+    const kind = document.getElementById('inspect-kind').textContent;
+    a.selected = keep;
+    a.updateInspect();
+    return { rows, kind };
+  }, i);
+  // レイヤ選択：選ぶ前は出さない → 選ぶと属性と同じ行
+  await page.click('#btn-layers');
+  await page.waitForTimeout(400);
+  const e0 = await ent('layer-ent');
+  check('8a レイヤ選択で線を選ぶ前は、図形の情報を出さない', e0.hidden, e0);
+  await tapAt(40, 20);
+  const pick = await page.evaluate(() => window.__jww.layerPick);
+  const e1 = await ent('layer-ent');
+  const want = await inspectRows(pick);
+  check('8b 線を選ぶと、帯の下に「図形の情報（種類）」と属性と同じ行', !e1.hidden && e1.title === `図形の情報（${want.kind}）` && JSON.stringify(e1.rows) === JSON.stringify(want.rows) && e1.rows.length >= 3,
+    { e1, want });
+  const acts = await page.evaluate(() => [...document.querySelectorAll('#layer-pick .lp-act')].map((b) => b.textContent));
+  check('8c レイヤの帯に「このレイヤだけ」「隠す」', acts.join() === 'このレイヤだけ,隠す', { acts });
+  // たたむ → 覚える（色選択でも、開き直しても）
+  await page.click('#layer-ent .ent-toggle');
+  await page.waitForTimeout(150);
+  const e2 = await ent('layer-ent');
+  check('8d 「たたむ」で見出しの 1 行だけ（「開く ▼」）', !e2.hidden && e2.rows.length === 0 && e2.toggle === '開く ▼', e2);
+  const stored = await page.evaluate(() => localStorage.getItem('jww-viewer:ent-info'));
+  check('8e たたんだことを端末に覚える', stored === 'folded', { stored });
+  await page.click('#layer-ent .ent-toggle');
+  await page.waitForTimeout(150);
+  check('8f 「開く」で行が戻る', (await ent('layer-ent')).rows.length === want.rows.length);
+  // このレイヤだけ → レイヤの ↶ で戻る
+  const layersBefore = await page.evaluate(() => JSON.stringify(window.__jww.layers.snapshot()));
+  const hiddenColorsBefore = (await st()).hidden.join();
+  await page.click('#layer-pick .lp-act[data-act="only"]');
+  await page.waitForTimeout(250);
+  const only = await page.evaluate(() => {
+    const a = window.__jww;
+    const k = a.scene.entities.layer[a.layerPick];
+    const mask = a.layers.mask();
+    return { k, shownOnlyK: [...mask].every((v, j) => (j === k ? v === 1 : v === 0 || a.scene.layerCounts[j] === 0)), undo: !document.getElementById('btn-layer-list-undo').disabled };
+  });
+  check('8g 「このレイヤだけ」：選んだ線のレイヤだけ見え、レイヤの ↶ が押せる。色の表示は変わらない', only.shownOnlyK && only.undo && (await st()).hidden.join() === hiddenColorsBefore, only);
+  await page.click('#btn-layer-list-undo');
+  await page.waitForTimeout(250);
+  check('8h レイヤの ↶ で元の表示', (await page.evaluate(() => JSON.stringify(window.__jww.layers.snapshot()))) === layersBefore);
+  await page.click('#layer-pick .lp-act[data-act="hide"]');
+  await page.waitForTimeout(250);
+  const hid = await page.evaluate(() => { const a = window.__jww; return { visible: a.entityVisible(a.layerPick), yellow: !!a.layerPickHighlight(), mark: !!document.querySelector('#layer-list .l-row.mark') }; });
+  check('8i 「隠す」：選んだ線のレイヤが隠れ、図面の黄色は消え、一覧の行の黄色は残る', !hid.visible && !hid.yellow && hid.mark, hid);
+  await page.click('#btn-layer-list-undo');
+  await page.waitForTimeout(250);
+  await page.click('#btn-layer-close');
+  await page.waitForTimeout(300);
+  // 色選択でも同じ図形の情報（たたむ・開くはレイヤと同じものを覚える）
+  await page.click('#btn-display');
+  await page.waitForTimeout(400);
+  await tapAt(40, 20);
+  const pickC = await page.evaluate(() => window.__jww.colorPick);
+  const e3 = await ent('color-ent');
+  const wantC = await inspectRows(pickC);
+  check('8j 色選択でも、帯の下に属性と同じ「図形の情報」', !e3.hidden && JSON.stringify(e3.rows) === JSON.stringify(wantC.rows), { e3, wantC });
+  await page.click('#btn-display-close');
+  await page.waitForTimeout(300);
+  // 累進表示中：寸法線を選ぶと、図形の情報に元の寸法値（累進の値ではない）
+  await page.click('#btn-tool-ruishin');
+  await page.waitForTimeout(250);
+  if (!(await page.evaluate(() => window.__jww.ruishinOn))) await page.click('#btn-ruishin-on');
+  await page.waitForTimeout(250);
+  await page.click('#btn-tool-measure');
+  await page.waitForTimeout(250);
+  await page.click('#btn-layers');
+  await page.waitForTimeout(400);
+  await tapAt(0, 50);
+  const e4 = await ent('layer-ent');
+  const ru = await page.evaluate(() => ({ on: window.__jww.ruishinOn, shown: window.__jww.ruishinShown() }));
+  check('8k 累進表示のまま寸法線を選ぶと、図形の情報に元の寸法値（40）が出る', ru.on && ru.shown && e4.rows.some((r) => r.startsWith('寸法値=') && r.includes('40') && !r.includes('80')), { e4, ru });
+  await page.click('#btn-layer-close');
+  await page.waitForTimeout(300);
+  // 開き直しても覚えている（たたんでおいて、ページを開き直す）
+  await page.click('#btn-layers');
+  await page.waitForTimeout(300);
+  await tapAt(40, 20);
+  await page.click('#layer-ent .ent-toggle');
+  await page.waitForTimeout(150);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForFunction(() => window.__jww?.scene?.entities?.count > 0, null, { timeout: 60000 });
+  await page.waitForTimeout(800);
+  await page.click('#btn-layers');
+  await page.waitForTimeout(400);
+  await tapAt(40, 20);
+  const e5 = await ent('layer-ent');
+  check('8l アプリを開き直しても、たたんだまま', !e5.hidden && e5.rows.length === 0 && e5.toggle === '開く ▼', e5);
+  await page.click('#layer-ent .ent-toggle');
+  await page.waitForTimeout(150);
+  await page.click('#btn-layer-close');
+  await page.waitForTimeout(300);
+}
+
 // ---------- 7. 狭い画面で帯が収まる ----------
 for (const [w, h] of [[320, 568], [852, 393]]) {
   await page.setViewportSize({ width: w, height: h });
@@ -265,6 +379,25 @@ for (const [w, h] of [[320, 568], [852, 393]]) {
   check(`7 幅${w}：帯の高さは決まった 58px、「この色だけ」「隠す」が帯に収まる`, r.h === 58 && r.acts.length === 2 && r.acts.every((a) => a.ok), r);
   await page.screenshot({ path: path.join(outDir, `color-select-7-${w}.png`) });
   await page.click('#btn-display-close');
+  await page.waitForTimeout(300);
+  // レイヤの帯：重なった所（「重なり ▸」も出る）で「このレイヤだけ」「隠す」が収まる
+  await page.click('#btn-layers');
+  await page.waitForTimeout(400);
+  await tapAt(0, 0);
+  const rl = await page.evaluate(() => {
+    const bar = document.getElementById('layer-pick');
+    const q = bar.getBoundingClientRect();
+    return [...bar.querySelectorAll('.lp-next, .lp-act')].map((b) => {
+      const x = b.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(b);
+      const t = range.getBoundingClientRect();
+      return { text: b.textContent, ok: x.left >= q.left && x.right <= q.right + 0.5 && x.bottom <= q.bottom + 0.5 && t.left >= x.left - 0.5 && t.right <= x.right + 0.5 };
+    });
+  });
+  check(`7 幅${w}：レイヤの帯（重なり ▸・このレイヤだけ・隠す）が帯に収まる`, rl.length === 3 && rl.every((b) => b.ok), { rl });
+  await page.screenshot({ path: path.join(outDir, `color-select-7-layer-${w}.png`) });
+  await page.click('#btn-layer-close');
   await page.waitForTimeout(300);
 }
 
