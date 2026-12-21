@@ -203,11 +203,16 @@
     </span>
   </div>
   <div id="ruishin-body" class="inspect-body ruishin-body"></div>
-  <div id="ruishin-actions" class="panel-actions ruishin-actions">
-    <!-- 入・切のスイッチ（小さなスイッチの絵で状態を見せる）。「戻す」は押すたびに働く実行のボタン -->
-    <button id="btn-ruishin-on" class="pill toggle" aria-pressed="false" aria-label="累進表示：寸法を累進寸法に直して表示する"><span class="tgl" aria-hidden="true"></span><span class="label">累進表示</span></button>
-    <button id="btn-ruishin-along" class="pill toggle" aria-pressed="false" aria-label="寸法線上のみ：起点を寸法線の上だけで動かす"><span class="tgl" aria-hidden="true"></span><span class="label">寸法線上のみ</span></button>
-    <button id="btn-ruishin-reset" class="pill">全列を戻す</button>
+  <div id="ruishin-actions" class="ruishin-actions">
+    <!-- 上の段＝入・切のスイッチ（小さなスイッチの絵で状態を見せる）。下の段＝押すたびに働く実行のボタン（反転は戻すの右隣） -->
+    <div class="panel-actions ruishin-row">
+      <button id="btn-ruishin-on" class="pill toggle" aria-pressed="false" aria-label="累進表示：寸法を累進寸法に直して表示する"><span class="tgl" aria-hidden="true"></span><span class="label">累進表示</span></button>
+      <button id="btn-ruishin-along" class="pill toggle" aria-pressed="false" aria-label="寸法線上のみ：起点を寸法線の上だけで動かす"><span class="tgl" aria-hidden="true"></span><span class="label">寸法線上のみ</span></button>
+    </div>
+    <div class="panel-actions ruishin-row">
+      <button id="btn-ruishin-reset" class="pill">全列を戻す</button>
+      <button id="btn-ruishin-flip" class="pill">全列を反転</button>
+    </div>
   </div>
 </section>
 

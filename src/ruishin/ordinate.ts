@@ -158,6 +158,24 @@ export function defaultOrigin(c: Chain): Origin {
   return { x, y };
 }
 
+/**
+ * 起点反転の行き先（D-189 B 案・D-206 1-3）。起点を列の向きに投影した位置が、列の真ん中より
+ * 最初の端の側（寸法線の外で手前も含む）なら最後の端へ、最後の端の側（先も含む）なら最初の端へ。
+ * ちょうど真ん中（SAME_POINT 以内）は最後の端へ。置く所は寸法線の上の端の点。
+ * 戻り値 end は 'lo'（最初の端）か 'hi'（最後の端）。端の無い列は null
+ */
+export function flippedOrigin(c: Chain, origin: Origin): { end: 'lo' | 'hi'; origin: Origin } | null {
+  const n = c.stops.length;
+  if (n === 0) return null;
+  const lo = c.stops[0];
+  const hi = c.stops[n - 1];
+  const t = along(c, origin.x, origin.y);
+  const mid = (lo + hi) / 2;
+  const end = t > mid + SAME_POINT ? 'lo' : 'hi';
+  const [x, y] = onChain(c, end === 'lo' ? lo : hi);
+  return { end, origin: { x, y } };
+}
+
 /** 実寸（mm）を寸法値の書き方で文字にする。負の値は、signed でなければ符号を付けない */
 export function formatValue(mm: number, f: ValueFormat, signed = false): string {
   let v = f.unit === 'm' ? mm / 1000 : mm;

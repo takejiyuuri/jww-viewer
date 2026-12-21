@@ -347,7 +347,7 @@ const bottom = (await page.evaluate(() => {
     r.hidden.n < r.before && !r.hidden.leak && r.back === r.before, r);
 }
 
-// ---------- 8. 3 つのボタンが iPhone の横幅に収まる（文字を小さくしすぎず、押しやすい高さ） ----------
+// ---------- 8. 4 つのボタン（2 段）が iPhone の横幅に収まる（文字を小さくしすぎず、押しやすい高さ） ----------
 for (const [name, w, h] of [['iPhone 14 Pro', 393, 659], ['iPhone SE', 375, 553]]) {
   await page.setViewportSize({ width: w, height: h });
   await page.waitForTimeout(300);
@@ -366,9 +366,10 @@ for (const [name, w, h] of [['iPhone 14 Pro', 393, 659], ['iPhone SE', 375, 553]
           h: Math.round(q.height), w: Math.round(q.width), font: parseFloat(getComputedStyle(b).fontSize) };
       });
     });
-    check(`${name}：3 つのボタン（${r.map((b) => b.text).join('・')}）が横幅に収まり、文字 12px 以上・高さ 40px 以上`,
-      r.length === 3 && r.every((b) => b.fits && b.inside && b.font >= 12 && b.h >= 40)
-      && r.map((b) => b.text).join() === `累進表示,寸法線上のみ,${sel ? 'この列を戻す' : '全列を戻す'}`, { r });
+    // 1.6.0：2 段（上＝累進表示・寸法線上のみ、下＝戻す・反転）
+    check(`${name}：4 つのボタン（${r.map((b) => b.text).join('・')}）が横幅に収まり、文字 12px 以上・高さ 40px 以上`,
+      r.length === 4 && r.every((b) => b.fits && b.inside && b.font >= 12 && b.h >= 40)
+      && r.map((b) => b.text).join() === `累進表示,寸法線上のみ,${sel ? 'この列を戻す,この列を反転' : '全列を戻す,全列を反転'}`, { r });
   }
   await page.screenshot({ path: path.join(outDir, `ruishin-8-buttons-${w}.png`) });
 }
@@ -886,7 +887,7 @@ const extensionAt = (id) => page.evaluate(async (id) => {
     return { tools: ['btn-tool-measure', 'btn-tool-ruishin', 'btn-tool-inspect', 'btn-layers', 'btn-display', 'btn-fit'].every(vis),
       undo: vis('btn-ruishin-undo'), redo: vis('btn-ruishin-redo'), pills };
   });
-  check('横向き：ツールバー 6 つ・戻る／進む・3 つのボタンが画面に収まる', r.tools && r.undo && r.redo && r.pills.every(Boolean), r);
+  check('横向き：ツールバー 6 つ・戻る／進む・4 つのボタンが画面に収まる', r.tools && r.undo && r.redo && r.pills.every(Boolean), r);
   await page.screenshot({ path: path.join(outDir, 'ruishin-15-landscape.png') });
   await page.setViewportSize({ width: 393, height: 659 });
 }

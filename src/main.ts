@@ -40,7 +40,7 @@ import { DETECT_BYTES, NATIVE_FORMATS, WEB_FORMATS, detectFormat, unsupportedRea
 import { drawingsInZip, isZipHead, type ZipEntry } from './jww/zip.ts';
 import { DXF_SCALES, DXF_UNITS } from './dxf/units.ts';
 import { extractChains } from './ruishin/extract.ts';
-import { SAME_POINT, along, defaultOrigin, onChain, type Chain, type DimSpan, type Origin } from './ruishin/ordinate.ts';
+import { SAME_POINT, along, defaultOrigin, flippedOrigin, onChain, type Chain, type DimSpan, type Origin } from './ruishin/ordinate.ts';
 import { bestChain, chainSigs, memoryOf, pruneMemories, resolveOrigins, type OriginMemory, type SpanSig } from './ruishin/memory.ts';
 import { MIN_OPERABLE_TEXT, textHeightCss, type OrdinateLayer } from './ruishin/draw.ts';
 
@@ -99,7 +99,7 @@ const HOWTO_ITEMS = [
   '「累進」：パネルの「累進表示」を入れると、図面の寸法を起点からの累進寸法に直して表示します。「計測」に替えても累進寸法のまま測れます（「累進」ボタンの角に点が出ます）。「属性」のあいだと、「累進表示」を切ったときは元の寸法に戻ります',
   '起点の移動：寸法の列をタップして選び、起点の丸を指で動かします。交点や線の上に吸い付きます。寸法線の外へ動かすと、寸法線が起点まで伸びて見えます（図面は変わりません）',
   '「寸法線上のみ」：入れると、起点は寸法線の上だけを動き、寸法線がほかの線と交わる所に吸い付きます',
-  '戻る・進む：累進のパネル右上の ↶ で起点を 1 つ前に戻し、↷ で戻した操作をやり直します。「この列を戻す」「全列を戻す」で起点を最初の端に戻せます。レイヤの ↶ ↷ はレイヤの表示だけを戻し・進めます',
+  '戻る・進む：累進のパネル右上の ↶ で起点を 1 つ前に戻し、↷ で戻した操作をやり直します。「この列を戻す」「全列を戻す」で起点を最初の端に戻せます。「この列を反転」「全列を反転」で起点を列の反対の端にできます（全列はそれぞれの列の反対の端へ）。レイヤの ↶ ↷ はレイヤの表示だけを戻し・進めます',
   '「属性」では図形をタップすると、レイヤ・線色・線種・長さが分かります',
   '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。一覧はつまみを上下にずらして好きな高さにできます。「表示」で背景や線の色を切り替えられます',
 ].map((t) => `<li>${t}</li>`).join('');
@@ -3668,6 +3668,29 @@ export class App {
       this.hint(this.activeChain >= 0 ? 'この列の起点を最初の端に戻しました' : 'すべての列の起点を最初の端に戻しました');
       this.requestDraw();
     });
+    el('btn-ruishin-flip').addEventListener('click', () => this.flipOrigins());
+  }
+
+  /**
+   * 「この列を反転」「全列を反転」（D-189 B 案・D-206 1-3〜1-5）。対象は「戻す」と同じ（選んだ列、または見えている全列）。
+   * 列ごとにそれぞれの反対の端へ置き、全列でも履歴は 1 回。最初の端へ行くときは「戻す」と同じ覚え（起点 null）にする。
+   * 戻ると、反転する前の起点（手で寸法線から離れた点に置いていたならその点）がそのまま戻る
+   */
+  private flipOrigins(): void {
+    if (!this.ruishinOn) return;
+    const single = this.activeChain >= 0;
+    const changed: OriginStep = [];
+    for (const c of this.resetTargets()) {
+      const before = this.origins.get(c.id) ?? defaultOrigin(c);
+      const f = flippedOrigin(c, before);
+      if (!f || Math.hypot(f.origin.x - before.x, f.origin.y - before.y) <= SAME_POINT) continue;
+      changed.push(memoryOf(c, this.sigsOf(c), f.end === 'lo' ? null : f.origin, ++this.originSeq));
+    }
+    if (changed.length) this.pushOriginPast(changed);
+    this.updateRuishinPanel();
+    if (!changed.length) return;
+    this.hint(single ? 'この列の起点を反対の端にしました' : `すべての列の起点を反対の端にしました（${changed.length}列）`);
+    this.requestDraw();
   }
 
   /** 「累進表示」の入・切。切ると元の寸法に戻し、起点の丸・矢印・寸法線の延長も描かない */
@@ -3814,6 +3837,10 @@ export class App {
     reset.textContent = c ? 'この列を戻す' : '全列を戻す';
     reset.setAttribute('aria-label', c ? 'この列の起点を最初の端に戻す' : 'すべての列の起点を最初の端に戻す');
     el<HTMLButtonElement>('btn-ruishin-reset').disabled = !this.ruishinOn || !this.canResetOrigins();
+    const flip = el<HTMLButtonElement>('btn-ruishin-flip');
+    flip.textContent = c ? 'この列を反転' : '全列を反転';
+    flip.setAttribute('aria-label', c ? 'この列の起点を反対の端にする' : 'すべての列の起点をそれぞれ反対の端にする');
+    flip.disabled = !this.ruishinOn || this.resetTargets().length === 0;
     tag.classList.toggle('hidden', !(c && c.mismatch));
     tag.textContent = '寸法値を優先';
     el('ruishin-broken').classList.toggle('hidden', !(c && c.broken));

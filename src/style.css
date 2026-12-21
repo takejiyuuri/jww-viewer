@@ -2271,18 +2271,27 @@ body[data-bg="light"] #inspect-actions {
 .ruishin-body .note.warn {
   color: #fbbf24;
 }
+/* 累進のボタンは 2 段（上＝スイッチ 2 つ、下＝戻す・反転）。段と段のあいだは横のすき間と同じにする */
+.ruishin-actions .ruishin-row + .ruishin-row {
+  margin-top: 6px;
+}
+
 .ruishin-actions .pill {
   font-size: 12.5px;
   padding: 8px 2px;
   white-space: nowrap;
-  /* 指で押しやすい高さを取る（3 つのボタンは横に等分して並べる） */
+  /* 指で押しやすい高さを取る（各段の 2 つのボタンは横に等分して並べる） */
   min-height: 44px;
 }
 
 /* 狭い画面では、文字の長さに合わせて幅を分ける（「寸法線上のみ」にスイッチの絵が入るように） */
 @media (max-width: 374px), (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
-  .ruishin-actions {
+  .ruishin-actions .ruishin-row {
     gap: 5px;
+  }
+
+  .ruishin-actions .ruishin-row + .ruishin-row {
+    margin-top: 5px;
   }
 
   .ruishin-actions .pill {
