@@ -90,13 +90,17 @@ export class Reader {
   }
 
   /**
-   * JWW の文字列。長さ 1 バイト、0xFF なら続く WORD が実長。
+   * JWW の文字列。長さ 1 バイト、0xFF なら続く WORD が実長、それも 0xFFFF なら続く DWORD が実長（MFC の CString の書き方）。
    * 文字コードは Shift-JIS。
    */
   str(): string {
     const b = this.u8();
     if (b === 0) return '';
-    const len = b === 0xff ? this.u16() : b;
+    let len = b;
+    if (len === 0xff) {
+      len = this.u16();
+      if (len === 0xffff) len = this.u32();
+    }
     const s = this.raw(len);
     // Shift-JIS にない文字は、Jw_cad が "\U+01B0" のような形で書き込んでいる
     return s.includes('\\U+') ? s.replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s;
