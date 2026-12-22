@@ -400,7 +400,10 @@ for (const s of SCREENS) {
 
   // 開いている途中で落ちた図面は、次に起動したとき自動では開かない。別の図面を開き直せば元に戻る
   {
+    // small.jww はもう開いている（図面名では、開き直しが始まったかを見分けられない）ので、読み込みが始まって終わるのを待つ
+    const seq = await page.evaluate(() => window.__jww.loadSeq);
     await page.setInputFiles('#file', small);
+    await page.waitForFunction((n) => window.__jww.loadSeq > n && !window.__jww.active && !window.__jww.earlyReading, seq, { timeout: 60000 });
     await titled('small.jww');
     await page.waitForFunction(() => localStorage.getItem('jww-viewer:opening') === null, null, { timeout: 10000 });
     await page.waitForFunction(async () => (await (await import('/src/storage.ts')).loadLast())?.name === 'small.jww', null, { timeout: 10000 });
