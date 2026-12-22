@@ -7,7 +7,8 @@
 //   時間切れで読み込みが残らない、後片付けを確かめられなければ成功と出さない、画素を読めないときは「未検証」、150MB 以上（前の図面も）は開き直さない
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
-import { startServer, projectRoot as root } from './serve.mjs';
+import { startServer } from './serve.mjs';
+import { samplesDir } from './samples.mjs';
 
 /** ふだんの形が本命か（VITE_STAGE5_BASE=off のときだけ従来の形） */
 const USUAL_ON = process.env.VITE_STAGE5_BASE !== 'off';
@@ -15,8 +16,8 @@ const USUAL_ON = process.env.VITE_STAGE5_BASE !== 'off';
 const NB = USUAL_ON ? 0 : 1;
 
 const srv = await startServer({ port: 5331, host: false, quiet: true });
-const fileA = path.join(root, 'samples', 'a-ruishin.jww');
-const fileB = path.join(root, 'samples', 'b-synth.jww');
+const fileA = path.join(samplesDir, 'a-ruishin.jww');
+const fileB = path.join(samplesDir, 'b-synth.jww');
 
 const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const context = await browser.newContext({ ...devices['iPhone 14 Pro'], hasTouch: true });

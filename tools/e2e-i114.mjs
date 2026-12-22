@@ -122,7 +122,7 @@ const inPage = async (arg) => {
     rOff.swOverride = { kCull: cull, motionImage: false, fineCurve: false };
     rOn.swOverride = { kCull: cull, motionImage: false, fineCurve: true };
     for (const r of [rOff, rOn]) { r.setBackground(bg); r.setPalette(palette); r.setLayerVisibility(new Uint8Array(256).fill(1)); r.setScene(scene); if (cull) r.setCullIndex(index, scene); }
-    const m = { mode, method: rOn.lineMethod.method, same: 0, sameViews: 0, diffViews: [], hi: { cases: 0, onCurve: 0, chordGone: 0, offChord: 0, offCurveDark: 0, inset: 0, fails: [] }, planMs: [], pieces: 0, left: 0 };
+    const m = { mode, method: rOn.lineMethod.method, same: 0, sameViews: 0, diffViews: [], hi: { cases: 0, onCurve: 0, chordGone: 0, offChord: 0, offCurveDark: 0, crowded: 0, inset: 0, fails: [] }, planMs: [], pieces: 0, left: 0 };
     if (mode !== 'lines' && m.method !== 'k') { m.skip = 'K を使えない図面'; out.modes.push(m); rOff.clearScene(); rOn.clearScene(); continue; }
     // 表（B-1）は描くこまと別に作るので、出来上がるまで進めてから比べる
     const settle = (r, v) => {
@@ -157,11 +157,14 @@ const inPage = async (arg) => {
       if (!offChord) continue; // 隠している色・レイヤなど（切りでも描かれていない）
       m.hi.cases++;
       m.hi.offChord++;
-      if (!offCurve) m.hi.offCurveDark++;
+      // 弦の真ん中のすぐ近く（5 デバイスピクセル以内）を別の図形が通っている所では、「弦が消えた」かどうかを画素で見分けられない
+      const crowded = index.linesNear(c.cx, c.cy, 5 / c.zoom).some((l) => index.curveOf.of(l.index) !== c.k);
+      if (crowded) m.hi.crowded++;
+      if (!offCurve && !crowded) m.hi.offCurveDark++;
       const onCurve = litAt(B, sx, sy), onChord = litAt(B, chx, chy);
       if (onCurve) m.hi.onCurve++;
       // 切りで曲線の上の点に何も無い所（ほかの線が重なっていない所）では、入りで弦の真ん中が消えていること
-      if (!offCurve && !onChord) m.hi.chordGone++;
+      if (!offCurve && !onChord && !crowded) m.hi.chordGone++;
       // 拡大鏡：同じ点を中心に 2 倍で
       const s = 200, ix = 20, iy = 20;
       rOn.draw(v, DPR);
@@ -169,7 +172,7 @@ const inPage = async (arg) => {
       read(B);
       const insetOk = litAt(B, ix + s / 2, iy + s / 2);
       if (insetOk) m.hi.inset++;
-      if (!onCurve || (!offCurve && onChord) || !insetOk) m.hi.fails.push({ sagMm: +c.sag.toFixed(5), zoomCss: Math.round(c.zoom / DPR), onCurve, onChord, offCurve, insetOk });
+      if (!onCurve || (!offCurve && !crowded && onChord) || !insetOk) m.hi.fails.push({ sagMm: +c.sag.toFixed(5), zoomCss: Math.round(c.zoom / DPR), onCurve, onChord, offCurve, insetOk });
     }
     rOff.clearScene(); rOn.clearScene();
     out.modes.push(m);
@@ -204,7 +207,7 @@ for (const f of files) {
     check(`${label} ${m.mode}：ふだんの倍率で入り・切りの絵が同じ（${m.same}/${m.sameViews} 画面）`, m.same === m.sameViews, m.diffViews);
     const h = m.hi;
     check(`${label} ${m.mode}：とても大きく拡大して、曲線の上の点が描かれる（${h.onCurve}/${h.cases}、切りでは ${h.cases - h.offCurveDark}/${h.cases}）`, h.cases > 0 && h.onCurve === h.cases, h.fails.slice(0, 5));
-    check(`${label} ${m.mode}：弦の真ん中は描かない（${h.chordGone}/${h.offCurveDark}、切りでは ${h.offChord}/${h.cases} が弦で描かれていた）`, h.chordGone === h.offCurveDark, h.fails.slice(0, 5));
+    check(`${label} ${m.mode}：弦の真ん中は描かない（${h.chordGone}/${h.offCurveDark}、別の図形が重なる所 ${h.crowded} を除く、切りでは ${h.offChord}/${h.cases} が弦で描かれていた）`, h.chordGone === h.offCurveDark && h.crowded * 4 <= h.cases, h.fails.slice(0, 5));
     check(`${label} ${m.mode}：拡大鏡でも曲線の上の点が描かれる（${h.inset}/${h.cases}）`, h.inset === h.cases, h.fails.slice(0, 5));
     const ms = m.planMs.slice().sort((a, b) => a - b);
     console.log(`    細かく描き直す線分を作る時間 平均 ${(ms.reduce((a, b) => a + b, 0) / (ms.length || 1)).toFixed(2)}ms・最大 ${(ms.at(-1) ?? 0).toFixed(2)}ms、線分 最大 ${m.pieces} 本、上限で弦のまま ${m.left} 件`);
