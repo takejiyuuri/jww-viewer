@@ -141,7 +141,8 @@ await page.waitForTimeout(400);
       const x = (sc.linePos[i * 4] + sc.linePos[i * 4 + 2]) / 2;
       const y = (sc.linePos[i * 4 + 1] + sc.linePos[i * 4 + 3]) / 2;
       const near = a.snapIndex.nearestLine(x, y, r);
-      if (near.index >= 0 && !a.layerMask[sc.lineLayer[near.index]]) wrong++;
+      // 吸着の番号は「円の線分も並べたとき」の番号なので、円の線分を持たない図面では lineLayer の番号とずれる。窓口（segs）で引く
+      if (near.index >= 0 && !a.layerMask[a.snapIndex.segs.layer(near.index)]) wrong++;
       const pick = a.pickAt(...(() => {
         const k = a.dpr;
         return [((x - a.view.cx) * a.view.zoom) / k + a.cssW / 2, a.cssH / 2 - ((y - a.view.cy) * a.view.zoom) / k];
