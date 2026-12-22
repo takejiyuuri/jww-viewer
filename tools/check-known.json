@@ -70,7 +70,8 @@
     "verify-serve": 0,
     "verify-snap": 1,
     "verify-sxf": 0,
-    "verify-table": 11
+    "verify-table": 11,
+    "verify-truth-forms": 48
   },
   "items": [
     {
