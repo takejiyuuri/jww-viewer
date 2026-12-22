@@ -8,10 +8,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { startServer, projectRoot as root } from './serve.mjs';
+import { samplesDir } from './samples.mjs';
 
 const srv = await startServer({ port: 5327, host: false, quiet: true });
-const fileA = path.join(root, 'samples', 'a-ruishin.jww');
-const fileB = path.join(root, 'samples', 'b-synth.jww');
+const fileA = path.join(samplesDir, 'a-ruishin.jww');
+const fileB = path.join(samplesDir, 'b-synth.jww');
 const bytesA = fs.readFileSync(fileA);
 const bytesB = fs.readFileSync(fileB);
 /** 形式は JWW に見えるが、途中で切れていて解析できない図面 */
@@ -642,7 +643,7 @@ await setDev(null);
   await page.click('#btn-info-close');
 
   // 円の描き方の比べ（K2）：円のある図面で。調べたあと別の描画面は閉じ、図面の表示と普段の描画はそのまま
-  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await page.setInputFiles('#file', path.join(samplesDir, 'b-synth.jww'));
   await opened('b-synth.jww');
   // 確かめ用の画面と同じに、比べる検査には従来の形の写し（円の線分を持つ形）を渡す（表示中の図面が本命の形のとき。D-142）
   const baseInfo = await page.evaluate(async () => {
@@ -907,7 +908,7 @@ await setDev(null);
   check('K2 検査のあとも、普段の描画はそのまま（描画面は別・線の描き方の差し替えなし・図面の線種の配列も書き換えない）',
     !after.lost && after.hook === null && after.scene && after.style === k2Before.style && after.dist === k2Before.dist, { after, k2Before });
   // 破線のある図面（a-ruishin：破線 11 本）。普段の描画が線種を詰めて持っていても、広げた線種で比べる
-  await page.setInputFiles('#file', path.join(root, 'samples', 'a-ruishin.jww'));
+  await page.setInputFiles('#file', path.join(samplesDir, 'a-ruishin.jww'));
   await opened('a-ruishin.jww');
   const packed = await page.evaluate(() => window.__jww.scene.lineStyle.length);
   await page.click('#btn-info');
@@ -950,7 +951,7 @@ await setDev(null);
   await page.click('#btn-info-close');
   check('K2 普段の描画が線種を詰めていても、広げた線種で比べる（破線 11 本が入る）', /線分 90（破線 11）/.test(kd.text), { packed, line: kd.text.split('\n').find((l) => /破線 /.test(l)) });
   // 検査の途中で強制終了したとき（ここでは読み込み直しで代わりにする）：次の起動で「検査中に終わった」と分かり、普段の読み込み中の印は付かない
-  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await page.setInputFiles('#file', path.join(samplesDir, 'b-synth.jww'));
   await opened('b-synth.jww');
   await page.click('#btn-info');
   await page.click('#btn-check-k2');
@@ -964,7 +965,7 @@ await setDev(null);
   });
   check('K2 検査の途中で終わると、次の起動で「検査中に終わった」と記録し、普段の読み込み中の印（a=1）は付けない', crash.k2 && crash.launchA === 0, { crash });
   // 吸着の比べの途中で終わったときも、次の起動で「検査中に終わった」と分かる
-  await page.setInputFiles('#file', path.join(root, 'samples', 'b-synth.jww'));
+  await page.setInputFiles('#file', path.join(samplesDir, 'b-synth.jww'));
   await opened('b-synth.jww');
   await page.click('#btn-info');
   await page.click('#btn-check-snap');
