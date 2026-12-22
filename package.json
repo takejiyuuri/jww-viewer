@@ -9,6 +9,8 @@
     "preview": "vite preview --host",
     "inspect": "node tools/inspect.ts",
     "check": "tsc --noEmit",
+    "check:calc": "node tools/check-all.mjs calc",
+    "check:screen": "node tools/check-all.mjs screen",
     "verify": "node tools/verify-measure.ts",
     "e2e": "node tools/e2e.mjs",
     "cert": "node tools/make-cert.mjs",

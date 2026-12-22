@@ -1,0 +1,40 @@
+name: 自動の見張り
+
+# 検査だけを流す。公開（deploy.yml）とは別で、main では動かさず、書き込みや公開の権限も渡さない
+on:
+  push:
+    branches: ['feature/ye-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同じ枝に続けて push したら、前の分は止める
+concurrency:
+  group: check-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  calc:
+    # PR は下書きのものだけ。feature/ye-* の PR は push のほうで流れるので、二重に流さない
+    if: github.event_name == 'push' || (github.event.pull_request.draft && !startsWith(github.head_ref, 'feature/ye-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: 型チェック
+        run: npm run check
+
+      - name: 計算の検査（合成の図面はその場で作る）
+        run: npm run check:calc
+
+      - name: 本番ビルド
+        run: npm run build

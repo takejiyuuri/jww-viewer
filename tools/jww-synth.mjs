@@ -26,11 +26,12 @@ class Out {
   zeros(n) { this.room(n); this.buf.fill(0, this.len, this.len + n); this.len += n; }
   ascii(s) { for (let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i) & 0xff); }
 
-  /** JWW の文字列（ASCII のみ）。長さ 1 バイト、255 以上は 0xFF と WORD */
+  /** JWW の文字列（ASCII の文字列か、Shift_JIS のバイト列）。長さ 1 バイト、255 以上は 0xFF と WORD */
   str(s) {
     if (s.length < 0xff) this.u8(s.length);
     else { this.u8(0xff); this.u16(s.length); }
-    this.ascii(s);
+    if (typeof s === 'string') this.ascii(s);
+    else for (const b of s) this.u8(b);
   }
 
   /** CObList の要素数 */
@@ -44,7 +45,7 @@ class Out {
 
 const VERSION = 700;
 
-function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []) {
+function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = [], penColors = [], layerStates = {}) {
   o.ascii('JwwData.');
   o.u32(VERSION);
   o.str('');   // メモ
@@ -55,7 +56,7 @@ function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []
     o.u32(0);               // 書込レイヤ
     o.f64(groupScales[g] ?? scale); // 縮尺
     o.u32(0);               // プロテクト
-    for (let l = 0; l < 16; l++) { o.u32(g === 0 && l === 0 ? 3 : 2); o.u32(0); }
+    for (let l = 0; l < 16; l++) { o.u32(layerStates[g * 16 + l] ?? (g === 0 && l === 0 ? 3 : 2)); o.u32(0); }
   }
   o.zeros(14 * 4 + 5 * 4 + 4 + 4 + 8 * 2 + 8 + 4 + 4 + 8 + 8 * 2 + 8 * 2);
   for (let i = 0; i < 256; i++) o.str(layerNames[i] ?? ''); // レイヤ名（グループ × 16 + レイヤ の順）
@@ -65,7 +66,7 @@ function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []
   o.zeros(8 * 3);
   o.zeros(8 * (8 * 3) + 4 * 8 + 8 * 3 + 4 + 8 * 3 + 4);
   o.zeros(10 * 8 + 8);
-  for (let i = 0; i <= 9; i++) { o.u32(0xffffff); o.u32(1); } // 線色 0〜9 は白
+  for (let i = 0; i <= 9; i++) { o.u32(penColors[i] ?? 0xffffff); o.u32(1); } // 線色 0〜9（指定がなければ白）
   o.zeros(10 * (4 + 4 + 8) + 8 * 16 + 5 * 20 + 4 * 16);
   o.zeros(4 * 11 + 4 + 4 + 4 * 3 + 8 * 5 + 8 * 4 + 4 + 4);
   for (let n = 0; n <= 256; n++) { o.u32(0xffffff); o.u32(1); }
@@ -84,11 +85,13 @@ function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []
  *   | { arc: [cx, cy, 半径, 始めの角, 開き角, 円なら true] }（角はラジアン）
  *   どの図形も layer: [グループ, レイヤ]（既定 [0, 0]）を付けられる。寸法の値だけ別のレイヤにするなら textLayer
  * doc.scale はすべてのレイヤグループの縮尺の分母（既定 1）。doc.groupScales[g] があればそのグループだけその縮尺。
- * doc.layerNames は { グループ × 16 + レイヤ: 名前 }、doc.groupNames はグループ名の配列（どちらも ASCII のみ）
+ * doc.layerNames は { グループ × 16 + レイヤ: 名前 }、doc.groupNames はグループ名の配列（文字の中身と同じく、日本語は Shift_JIS のバイト列で渡す）
+ * doc.layerStates は { グループ × 16 + レイヤ: 状態 }（0 非表示・1 表示のみ・2 編集可・3 書込。省いたものは編集可、0-0 は書込）
+ * doc.penColors は線色 0〜9 の画面の色（0x00BBGGRR）。省いたものは白
  */
 export function makeJww(doc) {
   const o = new Out();
-  header(o, doc.scale ?? 1, doc.layerNames ?? {}, doc.groupNames ?? [], doc.groupScales ?? []);
+  header(o, doc.scale ?? 1, doc.layerNames ?? {}, doc.groupNames ?? [], doc.groupScales ?? [], doc.penColors ?? [], doc.layerStates ?? {});
   // CArchive のクラス番号。新しいクラスはそのときの番号で登録し、クラスと直後のオブジェクトで 2 つ進む
   const classes = new Map();
   let mapCount = 1;
