@@ -178,7 +178,8 @@ const lengthOf = (s: Scene, entity: number): number => {
 }
 
 {
-  // 寸法図形は、両端の印（実点か矢印）の場所を持っている。今は描いていない（docs/jww-forms.md の「出ないのに知らせない」）。変わったら気づけるように残す
+  // 寸法図形は、両端の印（実点か矢印）の欄を持っている。今は描いていない（実際の図面 3 枚の寸法 550 個では、端の場所が入っていない使われない欄だった。
+  // 端の●は別の図形として入っている）。変わったら気づけるように残す
   const { scene, info } = await load({ entities: [{ dim: [0, 0, 50, 0], value: '50' }] });
   check('寸法図形の両端の印は描いていない（今の動き）', scene.dotPos.length === 0 && info.warnings.length === 0 && !scene.missing ? [] : [{ dots: scene.dotPos.length, 知らせ: info.warnings }], 1);
 }
