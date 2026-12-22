@@ -1307,7 +1307,7 @@ export class App {
     };
     // G改：前の図面のデータを先に手放す（開けなかったら、端末の写しから出し直す）
     if (s5.release) {
-      const go = await this.releaseFor(size, s5, name, !check && !noK);
+      const go = await this.releaseFor(size, s5, name, !check && (!noK || partial));
       if (!go && this.active === me) {
         // 「やめる」を選んだ：前の図面・計測の途中・記録には何もしていないので、そのまま使い続ける
         this.active = null;
