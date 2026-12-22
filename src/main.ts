@@ -1,7 +1,7 @@
 import { NoWebGL2Error, Renderer, type View } from './render/renderer.ts';
 import { TextLayer } from './render/textlayer.ts';
 import { Overlay, type Highlight, type MagnifierBox, type OverlayState, type RecordBadge } from './render/overlay.ts';
-import type { JwwCut } from './jww/types.ts';
+import type { JwwCut, JwwTrust } from './jww/types.ts';
 import type { Scene } from './render/geometry.ts';
 import type { LoadRequest, LoadResponse, LoadedInfo } from './jww/worker.ts';
 import { SnapIndex, snapTable, type Axis, type CircleSnapOptions, type SnapCircle, type SnapResult } from './measure/snap.ts';
@@ -159,6 +159,8 @@ interface MeasureRecord {
    * 値と内訳は一覧とコピーに残すが、図面の上には出さず（札・形を描かない）、押しても図面を動かさない（誤った位置・図形へつなぎ直さない）
    */
   outside?: boolean;
+  /** 作業4：「読めた所だけ」で開いた図面（図面の一部だけ）での計測。一覧とコピーに書く */
+  partial?: boolean;
 }
 
 /** 覚えておける記録の数 */
@@ -313,6 +315,11 @@ const MISSING_CAUSES: Record<MissingCause, string> = {
 
 /** 計測で、一部未表示の図面だと知らせる文 */
 const MISSING_MEASURE_NOTE = '⚠ この図面は一部未表示です。表示していない図形には吸着しないので、その位置は測れません';
+/** 作業4：「読めた所だけ」の図面で、最初に測り始めたときの文 */
+const PARTIAL_MEASURE_NOTE = '⚠ 図面の一部だけを表示しています。測れるのは、縮尺と位置を確かめられた図形だけです。大事な寸法は、元の図面で確かめてください';
+/** 作業4：「読めた所だけ」の図面で、測れない所を指したときの文 */
+const PARTIAL_FREE_NOTE = '図面の一部だけを表示しているあいだは、確かめられた図形の端・交点・線の上だけ測れます。何もない所や、こわれた所に近い図形は測れません';
+const PARTIAL_SCALE_NOTE = 'この図形の縮尺を確かめられないので、測れません（図面がこわれているため）';
 /** 選んだ列が一部欠けているときの文 */
 const RUISHIN_BROKEN_NOTE = '⚠ この列は、表示していない寸法とつながっています（⚠ の所の先）。累計は列の全体ではありません';
 /** 累進寸法で、一部未表示の図面だと知らせる文 */
@@ -328,8 +335,17 @@ function cutText(c: JwwCut): string {
   return `読めた所：${shapes}${parts}`;
 }
 
+/** こわれた図形のある図面の案内に出す内訳（作業4） */
+function brokenText(m: MissingReport): string {
+  const parts = (Object.keys(MISSING_KIND_NAMES) as MissingKind[])
+    .map((k) => [MISSING_KIND_NAMES[k], (m.none[k] ?? 0) + (m.part[k] ?? 0)] as const)
+    .filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n.toLocaleString()} 個`);
+  if (m.uncounted) parts.push('ほかにも、種類の分からない欠けがあります');
+  return `表示できない・一部が欠ける図形：${parts.join('、')}`;
+}
+
 /** 一部未表示の内訳（数えた数だけを出し、推測した数は出さない） */
-function missingDetail(m: MissingReport): string {
+function missingDetail(m: MissingReport, trust?: JwwTrust, badGroups = ''): string {
   // 作業4：図面のデータの側の理由（こわれた図形・途中まで）があるか、量の上限にも当たっているか
   const damaged = m.causes.some(isDamageCause);
   const limited = m.causes.some((c) => !isDamageCause(c));
@@ -352,6 +368,14 @@ function missingDetail(m: MissingReport): string {
     rows.push(`<li><span>入れ子が深すぎて出していない部品の配置（部品の中の配置も 1 つずつ数えています）</span><span class="n">${m.deep.toLocaleString()} 個</span></li>`);
   }
   const notes: string[] = [];
+  if (trust) {
+    if (trust.doubtful > 0) {
+      notes.push(`読めた図形 ${trust.total.toLocaleString()} 個のうち ${trust.doubtful.toLocaleString()} 個は、こわれた所の近くにあって位置を確かめられないため、表示だけして、吸着・計測・累進寸法には使いません。`);
+    }
+    const bad = badGroups ? `縮尺を確かめられないレイヤグループ（${badGroups}）の図形も、計測・累進寸法には使いません。` : '';
+    if (bad) notes.push(bad);
+    notes.push('値が別の値に変わっていても、見分けられないことがあります。施工に使う数値は、必ず元の図面で確かめてください。');
+  }
   if (m.uncounted) notes.push('ほかにも、種類と数を数えられなかった欠けがあります。');
   const causes = m.causes.map((c) => `<li><span>${MISSING_CAUSES[c]}</span></li>`).join('');
   const dimNumbers = (m.part.dim ?? 0) > 0
@@ -443,6 +467,8 @@ interface Released {
   lineFloats: number;
   /** K の予定なしで読んだ図面（段階 A-3。出し直すときも同じ読み方にする） */
   noK: boolean;
+  /** 作業4：「読めた所だけ」で開いた図面（出し直すときも同じ読み方にする。端末に写しがあれば、はじめに選んだとおり聞かずに開く） */
+  partial?: boolean;
 }
 
 /**
@@ -1300,9 +1326,10 @@ export class App {
     if (!res.ok) {
       this.active = null;
       el('loading').classList.add('hidden');
-      this.loadFailed(res.error, token, unmark);
+      // 案内を出すときは、細かい位置などは出さない（案内に、読めた所と理由を書く）
+      this.loadFailed(res.cut ? 'ファイルが途中で切れているか、こわれています' : res.error, token, unmark);
       // 作業4（試作）：途中までなら読める図面では、押したときだけ開く案内を出す
-      if (res.cut && res.buffer) this.offerPartial(res.buffer, name, res.cut);
+      if ((res.cut || res.broken) && res.buffer) this.offerPartial(res.buffer, name, res.cut, res.broken);
       settle();
       return;
     }
@@ -1435,25 +1462,27 @@ export class App {
   }
 
   /**
-   * 作業4（試作）：途中で切れた・こわれた図面で、読めた所だけを見るかを聞く。押したときだけ開き、
+   * 作業4（試作）：途中で切れた・こわれた図面で（cut は途中で切れた所、broken はこわれた図形の内訳）、読めた所だけを見るかを聞く。押したときだけ開き、
    * 端末には保存しない（前回の図面・最近開いた図面に入れない。元のファイルを直して開き直してもらうため）
    */
-  private offerPartial(buffer: ArrayBuffer, name: string, cut: JwwCut): void {
+  private offerPartial(buffer: ArrayBuffer, name: string, cut?: JwwCut, broken?: MissingReport): void {
     this.closePartialOffer();
     const box = document.createElement('div');
     box.id = 'partial-offer';
     box.className = 'overlay-panel partial-offer';
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-label', '読めた所だけ見る');
-    box.innerHTML = `<p><strong>${escapeHtml(name)}</strong> は、ファイルが途中で切れているか、こわれています。</p>`
-      + `<p class="sub">${escapeHtml(cutText(cut))}</p>`
+    box.innerHTML = `<p><strong>${escapeHtml(name)}</strong> は、${cut ? 'ファイルが途中で切れているか、こわれています' : '図形のデータの一部がこわれています'}。</p>`
+      + `<p class="sub">${escapeHtml(cut ? cutText(cut) : brokenText(broken!))}</p>`
+      + '<p class="sub">「読めた所だけ見る」では、図面の一部だけが出ます。測れるのは、縮尺と位置を確かめられた図形だけです。</p>'
       + '<p class="sub">元のファイルをもう一度受け取り直すと、全部開けることがあります。</p>'
       + '<div class="partial-offer-buttons"><button type="button" class="chip" id="partial-close">閉じる</button>'
       + '<button type="button" class="chip" id="partial-open">読めた所だけ見る</button></div>';
     document.body.append(box);
     el('partial-close').addEventListener('click', () => this.closePartialOffer());
     // K の予定は使わない（K が使えないときの読み直しは、端末に取った図面が要るため）
-    el('partial-open').addEventListener('click', () => void this.load(buffer, name, false, undefined, undefined, true, true));
+    // 前の図面で測った記録があれば、消えてよいかをもう一度聞く（案内を出しているあいだも前の図面で測れるため）
+    el('partial-open').addEventListener('click', () => this.whenDiscardOk(() => void this.load(buffer, name, false, undefined, undefined, true, true)));
   }
 
   private closePartialOffer(): void {
@@ -1492,7 +1521,7 @@ export class App {
     stage('release', mb(this.shownSize));
     this.released = {
       key, name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
-      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4, noK: this.shownNoK,
+      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4, noK: this.shownNoK, partial: !!scene.trust,
     };
     const index = this.snapIndex;
     this.scene = null;
@@ -1581,7 +1610,7 @@ export class App {
     let res: LoadResponse | null = null;
     if (buffer) {
       const format = detectFormat(new Uint8Array(buffer, 0, Math.min(DETECT_BYTES, buffer.byteLength)), r.name);
-      res = await this.parse(buffer, r.name, format, false, stage5(), r.noK);
+      res = await this.parse(buffer, r.name, format, false, stage5(), r.noK, r.partial);
       if (res === null || gone()) return;
     }
     this.active = null;
@@ -2123,7 +2152,7 @@ export class App {
     el('readout-missing').classList.toggle('hidden', !missing);
     // 作業4：「読めた所だけ」の図面では、図面の一部だけであることをずっと出す
     if (missing || this.partialMark) {
-      this.partialMark = !!this.scene?.missing?.cut;
+      this.partialMark = !!this.scene?.trust;
       const mark = this.partialMark ? '⚠ 図面の一部だけです' : '⚠ 一部未表示';
       el('btn-missing').textContent = mark;
       el('readout-missing').textContent = mark;
@@ -2136,7 +2165,9 @@ export class App {
     const m = this.scene?.missing;
     if (!m) return;
     this.setUiHidden(false);
-    el('missing-body').innerHTML = missingDetail(m);
+    const trust = this.scene?.trust;
+    const bad = trust ? this.info?.groups.filter((g) => g.used && !trust.groups[g.no]).map((g) => hex1(g.no)).join('・') : '';
+    el('missing-body').innerHTML = missingDetail(m, trust, bad);
     this.openSheet('missing-panel');
   }
 
@@ -2314,7 +2345,7 @@ export class App {
     }
     if (scene.missing) {
       // 上限に当たって実際に図形が欠けたときは、長めに知らせる（上のバーの「⚠ 一部未表示」は出し続ける）
-      const lead = scene.missing.cut
+      const lead = scene.trust
         ? '⚠ 読めた所だけを表示しています。図面の一部だけです。図面名の下の「⚠ 図面の一部だけです」を押すと内訳を確かめられます'
         : '⚠ 一部の図形を表示していません。図面名の下の「⚠ 一部未表示」を押すと内訳を確かめられます';
       this.hint([lead, ...notes].join('\n'), 8000);
@@ -4039,7 +4070,7 @@ export class App {
 
   /** 既にある計測点を動かす */
   private movePoint(index: number, hit: SnapResult): void {
-    if (index < 0 || index >= this.points.length) return;
+    if (index < 0 || index >= this.points.length || this.refused(hit)) return;
     this.points[index] = this.toMeasurePoint(hit);
     if (index === 0) this.syncAutoScale();
     this.updateReadout();
@@ -4066,7 +4097,22 @@ export class App {
     return { x: hit.x, y: hit.y, glayer: hit.glayer, kind: hit.kind, scale };
   }
 
+  /**
+   * 作業4（D-218）：「読めた所だけ」の図面で、縮尺と位置を確かめられない所を測ろうとしたら、断って理由を知らせる。
+   * 位置を確かめられない図形には、はじめから吸着しない（builder.ts の muted）ので、ここでは何もない所と同じになる
+   */
+  private refused(hit: SnapResult): boolean {
+    const trust = this.scene?.trust;
+    if (!trust) return false;
+    // 縮尺の違う 2 本の交点は、どちらのグループの縮尺で測るか決まらないので、使っているグループをどれも確かめられたときだけ
+    const scaleOk = hit.ambiguousGroup ? this.info!.groups.every((g) => !g.used || trust.groups[g.no]) : !!trust.groups[hit.glayer];
+    if (hit.kind !== 'free' && scaleOk) return false;
+    this.hint(hit.kind === 'free' ? PARTIAL_FREE_NOTE : PARTIAL_SCALE_NOTE, 6000);
+    return true;
+  }
+
   private addPoint(hit: SnapResult): void {
+    if (this.refused(hit)) return;
     const p = this.toMeasurePoint(hit);
     // 面積・体積は最後の点から最初の点へ自動でつなぐので、最初の点に戻ってきた点は足さない
     const first = this.points[0];
@@ -4090,7 +4136,7 @@ export class App {
     // 一部未表示の図面では、最初に測り始めたときに一度だけ注意を出す
     if (this.scene?.missing && !this.missingNoted.measure) {
       this.missingNoted.measure = true;
-      this.hint(MISSING_MEASURE_NOTE, 6000);
+      this.hint(this.scene.trust ? PARTIAL_MEASURE_NOTE : MISSING_MEASURE_NOTE, 6000);
     }
     if (navigator.vibrate) navigator.vibrate(4);
   }
@@ -4513,6 +4559,7 @@ export class App {
       color: p.color,
       height: p.height,
       time: Date.now(),
+      ...(this.scene?.trust ? { partial: true } : {}),
     });
     this.points = [];
     this.syncAutoScale();
@@ -4559,7 +4606,7 @@ export class App {
     const rows = this.records.map((r) => {
       const no = circled(r.no);
       const d = new Date(r.time);
-      const meta = [r.outside ? OUTSIDE_NOTE : '', r.detail, r.mode === 'angle' ? '' : r.scaleText, `${d.getHours()}:${pad(d.getMinutes())}`].filter((t) => t !== '');
+      const meta = [r.partial ? `⚠ ${PARTIAL_NOTE}` : '', r.outside ? OUTSIDE_NOTE : '', r.detail, r.mode === 'angle' ? '' : r.scaleText, `${d.getHours()}:${pad(d.getMinutes())}`].filter((t) => t !== '');
       return `<div class="recent-row record-row${r.no === this.focusNo ? ' current' : ''}">`
         + `<button class="recent-open" data-focus="${r.no}">`
         + `<span class="recent-name"><span class="record-no">${no}</span>${MODE_NAME[r.mode]} ${escapeHtml(r.value)}</span>`
@@ -4604,7 +4651,7 @@ export class App {
   private copyRecords(): void {
     const n = this.records.length;
     if (n === 0) return;
-    const text = [`${this.info?.name ?? ''} 計測の記録`, ...this.records.map(recordLine)].join('\n');
+    const text = [`${this.info?.name ?? ''} 計測の記録${this.records.some((r) => r.partial) ? `（⚠ ${PARTIAL_NOTE}。元の図面で確かめてください）` : ''}`, ...this.records.map(recordLine)].join('\n');
     this.copyText(text, `${n} 件の記録をコピーしました`);
   }
 
@@ -6608,6 +6655,11 @@ export class App {
     );
     for (const g of info.groups) {
       if (!g.used) continue;
+      // 作業4：「読めた所だけ」の図面で縮尺を確かめられないグループは、計測に使う縮尺として選べない
+      if (this.scene?.trust && !this.scene.trust.groups[g.no]) {
+        rows.push(`<div class="group-row"><span>グループ ${hex1(g.no)}${g.name ? ` ${escapeHtml(g.name)}` : ''}</span><span>⚠ 縮尺を確かめられません</span></div>`);
+        continue;
+      }
       const active = this.manualScale && Math.abs(g.scale - this.measureScale) < 1e-9 ? ' active' : '';
       rows.push(
         `<div class="group-row pick${active}" data-scale="${g.scale}">` +
@@ -6691,11 +6743,13 @@ function circled(n: number): string {
 function recordLine(r: MeasureRecord): string {
   const scale = r.mode === 'angle' ? '' : r.scaleText;
   const detail = r.detail ? `（${r.detail}）` : scale ? ' ' : '';
-  return `${circled(r.no)} ${MODE_NAME[r.mode]} ${r.value}${detail}${scale}${r.outside ? `（${OUTSIDE_NOTE}）` : ''}`;
+  return `${circled(r.no)} ${MODE_NAME[r.mode]} ${r.value}${detail}${scale}${r.outside ? `（${OUTSIDE_NOTE}）` : ''}${r.partial ? `（${PARTIAL_NOTE}）` : ''}`;
 }
 
 /** I-108（D-165）：表示できなくなった図形の計測の印（記録の一覧とコピー） */
 const OUTSIDE_NOTE = '表示していない図形の計測';
+/** 作業4：「読めた所だけ」の図面での計測の印（記録の一覧とコピー） */
+const PARTIAL_NOTE = '図面の一部だけを表示して計測';
 
 /** クリップボードの仕組みが使えないときに、選んだ文を写す古いやり方。写せたら true */
 function copyByCommand(text: string): boolean {

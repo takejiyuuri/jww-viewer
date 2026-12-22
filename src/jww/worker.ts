@@ -2,7 +2,7 @@ import type { Scene } from '../render/geometry.ts';
 import type { LoadedInfo } from '../formats/info.ts';
 import type { JwwCut } from './types.ts';
 import { loadDrawing, readableCut } from '../formats/load.ts';
-import { buildLimits, damageReport, entityTable, lineTable } from '../render/builder.ts';
+import { buildLimits, damageReport, entityTable, isDamageCause, lineTable, type MissingReport } from '../render/builder.ts';
 import { kFarCheck, nowOverBudget } from '../render/budget.ts';
 import type { DetectedFormat } from '../formats/detect.ts';
 
@@ -33,8 +33,11 @@ export interface LoadRequest {
 
 export type LoadResponse =
   | { ok: true; scene: Scene; info: LoadedInfo; buffer?: ArrayBuffer }
-  /** cut・buffer は、途中までなら読めるとき（damage のときだけ調べる）の、読めた所と元のファイルの中身 */
-  | { ok: false; error: string; cut?: JwwCut; buffer?: ArrayBuffer };
+  /**
+   * damage のときだけ：cut は途中までなら読めるときの読めた所、broken はこわれていて出せない図形のある図面の内訳。
+   * どちらかがあれば buffer に元のファイルの中身を返す（画面の側が「読めた所だけ見る」を出す）
+   */
+  | { ok: false; error: string; cut?: JwwCut; broken?: MissingReport; buffer?: ArrayBuffer };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
   const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows, damage, partial } = ev.data;
@@ -51,6 +54,13 @@ self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
       buildLimits.kPlan = false;
       ({ scene, info } = await loadDrawing(buffer, name, format ?? undefined, partial));
       scene.kPlanDropped = 'far';
+    }
+
+    // 作業4（D-218）：こわれて出せない図形のある図面は、勝手には開かない。利用者が「読めた所だけ見る」を選んだとき（partial）だけ開く
+    if (damageReport.on && !partial && scene.missing?.causes.some(isDamageCause)) {
+      const res: LoadResponse = { ok: false, error: '図面のデータの一部がこわれています', broken: scene.missing, buffer };
+      (self as unknown as Worker).postMessage(res, [buffer]);
+      return;
     }
 
     // 型付き配列は複製せずに受け渡す（数十万要素あるので複製すると重い）

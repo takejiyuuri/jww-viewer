@@ -1,10 +1,11 @@
 import { Reader } from './reader.ts';
 import { parseHeader } from './header.ts';
 import type {
-  EntityList, JwwArc, JwwBlockDef, JwwBlockRef, JwwCommon, JwwCut, JwwDim, JwwDocument,
-  JwwEntities, JwwEntitySource, JwwIndexedDocument, JwwLine, JwwPoint, JwwSolid, JwwText,
+  JwwArc, JwwBlockDef, JwwBlockRef, JwwCommon, JwwCut, JwwDim, JwwDocument,
+  JwwEntities, JwwIndexedDocument, JwwLine, JwwPoint, JwwSolid, JwwText,
 } from './types.ts';
 import { Buf } from '../render/builder.ts';
+import { markDoubt, type Located } from './doubt.ts';
 import { emptyEntities } from './types.ts';
 
 /**
@@ -223,6 +224,13 @@ function readEntity(r: Reader, ctx: Ctx, out: TopSink, className: string): void 
   }
 }
 
+/** 読むときに見つけた、こわれた所（作業4）。at はその位置、defs は部品の定義 1 つずつの [番号, 始まり, 終わり] */
+interface DamageMarks {
+  empties: number;
+  at: number[];
+  defs: [number, number, number][];
+}
+
 /**
  * ファイル全体を読む。いちばん外側の図形は top に渡し、部品の定義は中身ごと配列で返す。
  * partial なら、図形の並びの途中で読めなくなっても例外にせず、そこまでに読めた図形を返す（cut に読めた所を入れる。作業4）。
@@ -230,7 +238,7 @@ function readEntity(r: Reader, ctx: Ctx, out: TopSink, className: string): void 
  */
 function parseBody(
   buffer: ArrayBuffer, top: TopSink, partial = false,
-): { r: Reader; ctx: Ctx; doc: Omit<JwwDocument, 'entities'>; cut?: JwwCut } {
+): { r: Reader; ctx: Ctx; doc: Omit<JwwDocument, 'entities'>; cut?: JwwCut; damage: DamageMarks } {
   const r = new Reader(buffer);
   const header = parseHeader(r);
   const ctx: Ctx = {
@@ -247,12 +255,18 @@ function parseBody(
   let count = 0;
   let defCount = -1;
   let cut: JwwCut | undefined;
+  const damage: DamageMarks = { empties: 0, at: [], defs: [] };
+  /** 中身の無い図形があった。位置は、近くのものをまとめて覚える */
+  const empty = (): void => {
+    damage.empties++;
+    if (!(r.pos - damage.at[damage.at.length - 1] < 1024)) damage.at.push(r.pos);
+  };
   try {
     // 図形データリスト
     count = r.count();
     for (; read < count; read++) {
       const cls = readClassTag(r, ctx);
-      if (cls === NULL_CLASS) continue;
+      if (cls === NULL_CLASS) { empty(); continue; }
       readEntity(r, ctx, top, cls);
     }
 
@@ -261,7 +275,8 @@ function parseBody(
       defCount = r.count();
       for (let i = 0; i < defCount; i++) {
         const cls = readClassTag(r, ctx);
-        if (cls === NULL_CLASS) continue;
+        if (cls === NULL_CLASS) { empty(); continue; }
+        const start = r.pos;
         if (cls !== 'CDataList') {
           throw new Error(`ブロック定義リストに "${cls}" が現れました @${r.pos}`);
         }
@@ -271,21 +286,23 @@ function parseBody(
         const n = r.count();
         for (let k = 0; k < n; k++) {
           const c2 = readClassTag(r, ctx);
-          if (c2 === NULL_CLASS) continue;
+          if (c2 === NULL_CLASS) { empty(); continue; }
           readEntity(r, ctx, sink, c2);
         }
         blockDefs.set(head.no, { ...head, entities: inner });
+        damage.defs.push([head.no, start, r.pos]);
       }
     }
   } catch (e) {
     if (!partial) throw e;
     cut = { at: r.pos, bytes: r.length, read, count, defs: blockDefs.size, defCount };
+    damage.at.push(r.pos);
   }
 
   if (!cut) readTrailer(r, ctx);
   if (ctx.images > 0) ctx.warnings.push(`画像（${ctx.images} 個）は表示していません`);
 
-  return { r, ctx, doc: { header, blockDefs, warnings: ctx.warnings }, cut };
+  return { r, ctx, doc: { header, blockDefs, warnings: ctx.warnings }, cut, damage };
 }
 
 export function parseJww(buffer: ArrayBuffer): JwwDocument {
@@ -295,7 +312,8 @@ export function parseJww(buffer: ArrayBuffer): JwwDocument {
 }
 
 /** ファイルの中の場所の一覧から、使うときに 1 つずつ読み直す図形の並び */
-class OffsetList<T> implements EntityList<T> {
+class OffsetList<T> implements Located<T> {
+  doubtful?: (i: number) => boolean;
   private readonly offsets: Uint32Array;
   private readonly r: Reader;
   private readonly read: (r: Reader) => T;
@@ -308,6 +326,10 @@ class OffsetList<T> implements EntityList<T> {
 
   get length(): number {
     return this.offsets.length;
+  }
+
+  start(i: number): number {
+    return this.offsets[i];
   }
 
   at(index: number): T | undefined {
@@ -328,7 +350,7 @@ export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexe
     lines: new Buf(u32), arcs: new Buf(u32), points: new Buf(u32), texts: new Buf(u32),
     solids: new Buf(u32), dims: new Buf(u32), blocks: new Buf(u32),
   };
-  const { ctx, doc, cut } = parseBody(buffer, {
+  const { ctx, doc, cut, damage } = parseBody(buffer, {
     line: (_, p) => at.lines.push(p),
     arc: (_, p) => at.arcs.push(p),
     point: (_, p) => at.points.push(p),
@@ -339,7 +361,7 @@ export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexe
   }, partial);
   // 読み直しは別の読み手で（位置を動かすので）
   const r = new Reader(buffer);
-  const entities: JwwEntitySource = {
+  const entities = {
     lines: new OffsetList(at.lines.trim(), r, (x) => readLine(x, ctx)),
     arcs: new OffsetList(at.arcs.trim(), r, (x) => readArc(x, ctx)),
     points: new OffsetList(at.points.trim(), r, (x) => readPoint(x, ctx)),
@@ -348,7 +370,11 @@ export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexe
     dims: new OffsetList(at.dims.trim(), r, (x) => readDim(x, ctx)),
     blocks: new OffsetList(at.blocks.trim(), r, (x) => readBlockRef(x, ctx)),
   };
-  return cut ? { ...doc, entities, cut } : { ...doc, entities };
+  const out: JwwIndexedDocument = { ...doc, entities };
+  if (cut) out.cut = cut;
+  if (damage.empties > 0) out.empties = damage.empties;
+  if (partial) out.trust = markDoubt(doc.header, entities, doc.blockDefs, damage.defs, damage.at);
+  return out;
 }
 
 /**

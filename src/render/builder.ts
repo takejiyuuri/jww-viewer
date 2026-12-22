@@ -1,5 +1,5 @@
 // 形式によらない Scene の組み立て（線分・三角形・文字・図形ごとの属性の配列を積み、最後に Scene にまとめる）
-import type { JwwCut } from '../jww/types.ts';
+import type { JwwCut, JwwTrust } from '../jww/types.ts';
 import { fitScene } from './fit.ts';
 import {
   CPU_LINE_BUDGET, GPU_LINE_BUDGET, K_MAX_SEGMENTS, MAX_ENTITIES_HARD, MIN_TEX_ROWS, anchorsOf, cpuLineBytes, kAllocBytes, kMaxRows,
@@ -110,6 +110,8 @@ export interface Scene {
    * 欠けた寸法が無ければ無い（欠けた寸法 1 つあたり 20 バイト）
    */
   lostDims?: Float32Array;
+  /** 作業4：「読めた所だけ」で開いた図面で、計測に使ってよい所（ふつうに開いた図面には無い） */
+  trust?: JwwTrust;
 
   // ---- 段階5-6 第2段階：円・円弧の線分を持たない形（無ければ、線分は全部 linePos などに持つ今の形） ----
   /**
@@ -788,6 +790,11 @@ export class Builder {
   private causes: MissingCause[] = [];
   /** ファイルの途中までしか読めなかった（作業4。buildScene が入れる） */
   cutoff: JwwCut | null = null;
+  /**
+   * 作業4：0 より大きいあいだに書き出す図形は、描くが吸着させない（座標を確かめられない図形）。
+   * 吸着点と曲線の式を積まず、線分の吸着の印を消す。部品の入れ子で重ねて呼べるよう、数で持つ
+   */
+  muted = 0;
   private none: Partial<Record<MissingKind, number>> = {};
   private part: Partial<Record<MissingKind, number>> = {};
   private deep = 0;
@@ -1042,7 +1049,7 @@ export class Builder {
     this.linePos.push4(x1, y1, x2, y2);
     this.lineColor.push1(color);
     this.lineLayer.push1(layer);
-    this.lineSnap.push1(snap === true ? SNAP_LINE : snap === false ? 0 : snap);
+    this.lineSnap.push1(this.muted > 0 ? 0 : snap === true ? SNAP_LINE : snap === false ? 0 : snap);
     this.lineEntity.push1(this.cur);
     // 線種は begin で受け取った図形のもの。長さは同じ図形の中で続けて数える
     this.lineStyle.push1(this.curStyle);
@@ -1069,7 +1076,7 @@ export class Builder {
   }
 
   addPoint(x: number, y: number, layer: number, color: number): void {
-    if (!finite4(x, y, 0, 0)) return;
+    if (!finite4(x, y, 0, 0) || this.muted > 0) return;
     this.snapPoint.push(x, y);
     this.snapPointLayer.push(layer);
     this.snapPointColor.push(color);
@@ -1099,6 +1106,7 @@ export class Builder {
     cx: number, cy: number, ux: number, uy: number, vx: number, vy: number, start: number, sweep: number,
     from = this.curLineStart,
   ): void {
+    if (this.muted > 0) return;
     const v = [cx, cy, ux, uy, vx, vy, start, sweep];
     if (!v.every(Number.isFinite)) return;
     // M の K の予定で、予算に当たって線分が 1 本も出なかった式は残さない（描かず吸着もしない式で、曲線の表を予算の外へ増やさない）
@@ -1384,6 +1392,11 @@ export class Builder {
     this.lostDimEnts.push(this.cur);
     const a = p ?? q;
     if (a) this.lostDims.push(a[0], a[1], NaN, NaN, this.entGroup.get(this.cur));
+  }
+
+  /** 座標を確かめられない寸法（作業4）。累進寸法には使わないので、つながる列に「一部欠け」と出せるよう位置を覚える */
+  doubtDim(x1: number, y1: number, x2: number, y2: number): void {
+    if (finite4(x1, y1, x2, y2)) this.lostDims.push(x1, y1, x2, y2, this.entGroup.get(this.cur));
   }
 
   /**

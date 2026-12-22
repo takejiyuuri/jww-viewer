@@ -10,6 +10,7 @@ import type { LoadedInfo } from '../src/formats/info.ts';
 import { DAMAGED_WARNING, KIND, damageReport, lineTable, type MissingReport, type Scene } from '../src/render/builder.ts';
 import { SnapIndex, snapTable } from '../src/measure/snap.ts';
 import { extractChains } from '../src/ruishin/extract.ts';
+import { segsOf } from '../src/render/segs.ts';
 import { expandEntities } from '../src/render/entities.ts';
 import { sceneDigest } from './scene-digest.ts';
 import { makeJww, nestedBomb } from './jww-synth.mjs';
@@ -43,9 +44,15 @@ const sum = (m: MissingReport | undefined): string => {
 const digest = (l: Loaded): string => sceneDigest(l.scene, []);
 /** 吸着だけに使う点と曲線の式を除いた、描くものと図形の表（数でない値はどの形でも NaN として比べる） */
 const drawnOf = (l: Loaded): string => {
-  const snapOnly = ['snapPoint', 'snapPointLayer', 'snapPointColor', 'snapPointEntity', 'curves', 'curveLines', 'missing', 'lostDims', 'entities'];
-  const rows = [...Object.entries(l.scene), ...Object.entries(expandEntities(l.scene)).map(([k, v]) => [`図形.${k}`, v] as const)]
-    .filter(([k]) => !snapOnly.includes(k) && !k.startsWith('curve') && !k.startsWith('seg'));
+  const snapOnly = ['snapPoint', 'snapPointLayer', 'snapPointColor', 'snapPointEntity', 'curves', 'curveLines', 'lineSnap', 'missing', 'lostDims', 'trust', 'entities'];
+  // 線分は窓口を通して 1 本ずつ比べる（円の線分を持つか、元の式から作るかの持ち方の違いは問わない）
+  const g = segsOf(l.scene);
+  const pos = new Float32Array(g.count * 4), color = new Uint16Array(g.count), layer = new Uint8Array(g.count);
+  const style = new Uint8Array(g.count), dist = new Float32Array(g.count);
+  g.fill(0, g.count, { pos, color, layer, style, dist });
+  const lines = { 線: pos, 線の色: color, 線のレイヤ: layer, 線の線種: style, 線の長さの位置: dist };
+  const rows = [...Object.entries(l.scene), ...Object.entries(lines), ...Object.entries(expandEntities(l.scene)).map(([k, v]) => [`図形.${k}`, v] as const)]
+    .filter(([k]) => !snapOnly.includes(k) && !k.startsWith('line') && !k.startsWith('curve') && !k.startsWith('seg'));
   return rows.map(([k, v]) => `${k}=${ArrayBuffer.isView(v) ? Array.from(v as unknown as ArrayLike<number>).join() : k === 'texts' ? JSON.stringify(l.scene.texts.map((t) => ({ ...t, lost: undefined }))) : JSON.stringify(v)}`).join('\n');
 };
 /** 何も描かれていない図形の吸着点の数 */
@@ -160,7 +167,7 @@ function randomDoc(seed: number): { version: number; entities: object[]; defs: o
 }
 {
   const N = 300;
-  const noisy: unknown[] = [], differ: number[] = [];
+  const noisy: unknown[] = [], differ: number[] = [], doubt: unknown[] = [];
   let shapes = 0;
   for (let seed = 1; seed <= N; seed++) {
     const bytes = makeJww(randomDoc(seed));
@@ -169,10 +176,17 @@ function randomDoc(seed: number): { version: number; entities: object[]; defs: o
     shapes += on.scene.entities.count;
     if (on.scene.missing || on.info.warnings.length) noisy.push([seed, sum(on.scene.missing), on.info.warnings]);
     if (digest(off) !== digest(on)) differ.push(seed);
+    // こわれていない図面を「読めた所だけ」で開いても、確かめられない図形・縮尺は 1 つも無く、ほかは同じ
+    const part = await open(bytes, true, true);
+    const t = part.scene.trust;
+    if (!t || t.doubtful > 0 || t.groups.some((g) => !g)) doubt.push([seed, t?.doubtful, t && Array.from(t.groups).join('')]);
+    delete part.scene.trust;
+    if (digest(part) !== digest(on)) doubt.push([seed, '違う']);
     if (readableCut(buffer(bytes))) noisy.push([seed, '途中まで、とみなした']);
   }
   check(`正常な図面 ${N} 枚（図形 ${shapes.toLocaleString()} 個、2.30〜7.00）で、誤った知らせが 0 件`, noisy.length === 0, noisy.slice(0, 5));
   check('正常な図面で、入でも切でも描くものは同じ', differ.length === 0, differ);
+  check(`正常な図面 ${N} 枚で、「確かめられない」とされる図形も縮尺も 0`, doubt.length === 0, doubt.slice(0, 8));
 }
 
 // ---- 4. こわれた寸法とつながる累進の列
@@ -232,7 +246,8 @@ function randomDoc(seed: number): { version: number; entities: object[]; defs: o
     const have = makeJww({ entities: entities.slice(0, cut.read), defs: parts.slice(0, cut.defs) });
     const want = await open(have, true);
     console.log(`   ${(ratio * 100).toFixed(1)}%｜${now}｜${cut.read.toLocaleString()} / ${cut.count.toLocaleString()}｜${cut.defCount < 0 ? '0（一覧まで届かない）' : `${cut.defs} / ${cut.defCount}`}｜${got.scene.entities.count.toLocaleString()} / ${whole.scene.entities.count.toLocaleString()}`);
-    if (digest(got) !== digest(want)) bad.push([ratio, '図形が違う']);
+    // 吸着だけは、切れた所の近くの図形を外す（確かめられる図形の吸着は 6 で見る）
+    if (drawnOf(got) !== drawnOf(want)) bad.push([ratio, '図形が違う']);
     if (!got.scene.missing?.cut || got.scene.missing.causes[0] !== 'cutoff' || !got.info.warnings.includes(DAMAGED_WARNING)) bad.push([ratio, sum(got.scene.missing)]);
     // 計測の準備まで通る
     new SnapIndex(got.scene);
@@ -241,6 +256,7 @@ function randomDoc(seed: number): { version: number; entities: object[]; defs: o
   check('切れていない図面は「読めた所だけ」にならない', !readableCut(buffer(full)) && !whole.scene.missing && kinds.lines > 0);
   // 「読めた所だけ」で開いても、切れていなければふつうに開いたのと同じ
   const p = await open(full, true, true);
+  delete p.scene.trust;
   check('切れていない図面を「読めた所だけ」で開いても、ふつうに開いたのと同じ', digest(p) === digest(whole) && !p.scene.missing);
 }
 

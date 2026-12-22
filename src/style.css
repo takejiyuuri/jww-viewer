@@ -2916,7 +2916,7 @@ body.ui-hidden .missing-full:not(.hidden) {
   border-radius: 16px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
   line-height: 1.6;
-  z-index: 60;
+  z-index: 39;
 }
 .partial-offer p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .partial-offer-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }

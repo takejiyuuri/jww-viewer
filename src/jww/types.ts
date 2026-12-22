@@ -98,6 +98,8 @@ export interface JwwBlockDef {
   time: number;
   name: string;
   entities: JwwEntities;
+  /** 作業4：こわれた所の近くにあり、中身を確かめられない（「読めた所だけ」のときだけ付く） */
+  doubtful?: boolean;
 }
 
 export interface JwwEntities {
@@ -114,6 +116,8 @@ export interface JwwEntities {
 export interface EntityList<T> {
   readonly length: number;
   at(index: number): T | undefined;
+  /** 作業4：その図形の座標を確かめられないか（「読めた所だけ」のときだけある） */
+  doubtful?: (index: number) => boolean;
 }
 
 /** 種類ごとの図形の並び。配列で持つ JwwEntities のほか、2 回読み（parseJwwIndexed）の場所の一覧もこの形 */
@@ -198,6 +202,15 @@ export interface JwwCut {
   defCount: number;
 }
 
+/** 「読めた所だけ」で開いた図面で、計測に使ってよい所（作業4、D-218）。見分け方は doubt.ts */
+export interface JwwTrust {
+  /** グループごとに、縮尺を確かめられたか（1 なら確かめられた） */
+  groups: Uint8Array;
+  /** 座標を確かめられない図形の数と、読めた図形の数（いちばん外側だけ） */
+  doubtful: number;
+  total: number;
+}
+
 export interface JwwDocument {
   header: JwwHeader;
   entities: JwwEntities;
@@ -217,4 +230,8 @@ export interface JwwIndexedDocument {
   warnings: string[];
   /** 途中までしか読めなかった（parseJwwIndexed に partial を渡したときだけ付く） */
   cut?: JwwCut;
+  /** 中身の無い図形（ふつうの図面には無い。ファイルの一部が 0 で埋まるとこう読める）の数 */
+  empties?: number;
+  /** 計測に使ってよい所（parseJwwIndexed に partial を渡したときだけ付く） */
+  trust?: JwwTrust;
 }

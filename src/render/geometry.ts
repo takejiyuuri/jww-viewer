@@ -275,6 +275,7 @@ function emitDim(b: Builder, d: JwwDim, t: Xform, inherit: number | null, block:
   const lineEnt = b.begin(KIND.dim, d.line.penColor, d.line.penStyle, lineLayer, lineColor, block, -1, group);
   const len = lineSegment(b, d.line, t, true, lineColor, lineLayer);
   if (damageReport.on) noteBrokenDim(b, d, t);
+  if (b.muted > 0) b.doubtDim(...apply(t, d.line.x1, d.line.y1), ...apply(t, d.line.x2, d.line.y2));
   b.end(len);
   const members = [lineEnt];
   if (d.extras) {
@@ -318,9 +319,13 @@ function each<T>(b: Builder, top: boolean, kind: MissingKind, list: EntityList<T
       emit(x);
       continue;
     }
+    // 作業4：座標を確かめられない図形は、描くが吸着させない
+    const doubt = list.doubtful?.(i) ?? false;
+    if (doubt) b.muted++;
     b.itemStart();
     emit(x);
     b.itemEnd(kind);
+    if (doubt) b.muted--;
   }
 }
 
@@ -392,12 +397,15 @@ function emitEntities(
     open.add(ref.defNo);
     // 部品の中身は、いちばん外側で配置したレイヤに従って表示・非表示が決まる。
     // 部品の名前は、その図形をじかに含んでいる部品のものを使う。
+    const doubt = (def.doubtful ?? false) || (e.blocks.doubtful?.(i) ?? false);
+    if (doubt) b.muted++;
     if (top) b.itemStart();
     emitEntities(
       b, defs, def.entities, compose(local, t), depth + 1, open,
       inherit ?? layerOf(ref, null), b.blockOf(ref.defNo, () => blockName(def, ref.defNo)),
     );
     if (top) b.itemEnd('block');
+    if (doubt) b.muted--;
     open.delete(ref.defNo);
   }
 }
@@ -453,6 +461,8 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
     countBroken: damageReport.on,
   });
   if ('cut' in doc && doc.cut) b.cutoff = doc.cut;
+  // 作業4：中身の無い図形は、種類も数も分からない欠けとして知らせる
+  if (damageReport.on && 'empties' in doc && doc.empties) b.lose('broken');
   emitEntities(b, doc.blockDefs, doc.entities, IDENTITY, 0, new Set(), null, -1);
   if (release) {
     doc.entities = emptyEntities();
@@ -463,7 +473,9 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
 
   const scales = new Float64Array(16);
   for (let i = 0; i < 16; i++) scales[i] = h.groups[i]?.scale || 1;
-  return finishScene(b, { paper: paperRect(h.paperSize), dashes: dashTable(h), scales });
+  const scene = finishScene(b, { paper: paperRect(h.paperSize), dashes: dashTable(h), scales });
+  if ('trust' in doc && doc.trust) scene.trust = doc.trust;
+  return scene;
 }
 
 /**
