@@ -7,6 +7,7 @@ import type {
 import { Buf } from '../render/builder.ts';
 import { markDoubt, type Located } from './doubt.ts';
 import { emptyEntities } from './types.ts';
+import { Box, boxSink, farShift, shiftOf } from './far.ts';
 
 /**
  * CArchive のオブジェクトマップ。
@@ -350,7 +351,7 @@ export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexe
     lines: new Buf(u32), arcs: new Buf(u32), points: new Buf(u32), texts: new Buf(u32),
     solids: new Buf(u32), dims: new Buf(u32), blocks: new Buf(u32),
   };
-  const { ctx, doc, cut, damage } = parseBody(buffer, {
+  const places: TopSink = {
     line: (_, p) => at.lines.push(p),
     arc: (_, p) => at.arcs.push(p),
     point: (_, p) => at.points.push(p),
@@ -358,7 +359,10 @@ export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexe
     solid: (_, p) => at.solids.push(p),
     dim: (_, p) => at.dims.push(p),
     block: (_, p) => at.blocks.push(p),
-  }, partial);
+  };
+  // 作業5（試作）：寄せるかを決めるために、読みながら図形の範囲も調べる
+  const top = farShift.on ? new Box() : null;
+  const { ctx, doc, cut, damage } = parseBody(buffer, top ? withBox(places, top) : places, partial);
   // 読み直しは別の読み手で（位置を動かすので）
   const r = new Reader(buffer);
   const entities = {
@@ -374,7 +378,23 @@ export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexe
   if (cut) out.cut = cut;
   if (damage.empties > 0) out.empties = damage.empties;
   if (partial) out.trust = markDoubt(doc.header, entities, doc.blockDefs, damage.defs, damage.at);
+  const shift = top ? shiftOf(out, top) : null;
+  if (shift) out.shift = shift;
   return out;
+}
+
+/** 受け取り先に渡す前に、図形の範囲を box に入れる（部品の配置は、中身を読み終えてから入れる） */
+function withBox(out: TopSink, box: Box): TopSink {
+  const b = boxSink(box);
+  return {
+    line: (x, p) => { b.line(x); out.line(x, p); },
+    arc: (x, p) => { b.arc(x); out.arc(x, p); },
+    point: (x, p) => { b.point(x); out.point(x, p); },
+    text: (x, p) => { b.text(x); out.text(x, p); },
+    solid: (x, p) => { b.solid(x); out.solid(x, p); },
+    dim: (x, p) => { b.line(x.line); out.dim(x, p); },
+    block: out.block,
+  };
 }
 
 /**

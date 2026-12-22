@@ -463,7 +463,10 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
   if ('cut' in doc && doc.cut) b.cutoff = doc.cut;
   // 作業4：中身の無い図形は、種類も数も分からない欠けとして知らせる
   if (damageReport.on && 'empties' in doc && doc.empties) b.lose('broken');
-  emitEntities(b, doc.blockDefs, doc.entities, IDENTITY, 0, new Set(), null, -1);
+  // 作業5（試作）：遠い図面は、倍精度のまま引いてから組み立てる（部品も、配置の位置から引かれる）
+  const shift = 'shift' in doc && doc.shift ? doc.shift : null;
+  const base: Xform = shift ? { ...IDENTITY, e: -shift[0], f: -shift[1] } : IDENTITY;
+  emitEntities(b, doc.blockDefs, doc.entities, base, 0, new Set(), null, -1);
   if (release) {
     doc.entities = emptyEntities();
     doc.blockDefs = new Map();
@@ -473,7 +476,13 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
 
   const scales = new Float64Array(16);
   for (let i = 0; i < 16; i++) scales[i] = h.groups[i]?.scale || 1;
-  const scene = finishScene(b, { paper: paperRect(h.paperSize), dashes: dashTable(h), scales });
+  const paper = paperRect(h.paperSize);
+  const info = { paper, dashes: dashTable(h), scales };
+  if (shift && paper) {
+    const [ox, oy] = shift;
+    info.paper = { minX: paper.minX - ox, maxX: paper.maxX - ox, minY: paper.minY - oy, maxY: paper.maxY - oy };
+  }
+  const scene = finishScene(b, shift ? { ...info, origin: shift, farByOrigin: true } : info);
   if ('trust' in doc && doc.trust) scene.trust = doc.trust;
   return scene;
 }

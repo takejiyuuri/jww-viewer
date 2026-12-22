@@ -234,4 +234,6 @@ export interface JwwIndexedDocument {
   empties?: number;
   /** 計測に使ってよい所（parseJwwIndexed に partial を渡したときだけ付く） */
   trust?: JwwTrust;
+  /** 描画用データにする前に、図形の座標から引く量（作業5 の試作。寄せなければ無い） */
+  shift?: [number, number];
 }

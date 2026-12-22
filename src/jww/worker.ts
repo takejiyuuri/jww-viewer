@@ -3,6 +3,7 @@ import type { LoadedInfo } from '../formats/info.ts';
 import type { JwwCut } from './types.ts';
 import { loadDrawing, readableCut } from '../formats/load.ts';
 import { buildLimits, damageReport, entityTable, isDamageCause, lineTable, type MissingReport } from '../render/builder.ts';
+import { farShift } from './far.ts';
 import { kFarCheck, nowOverBudget } from '../render/budget.ts';
 import type { DetectedFormat } from '../formats/detect.ts';
 
@@ -29,6 +30,8 @@ export interface LoadRequest {
   damage?: boolean;
   /** 作業4（試作）：途中で読めなくなったら、そこまでの図形で開く（「読めた所だけ見る」を押したときだけ） */
   partial?: boolean;
+  /** 作業5（試作）：原点から遠い JWW を、図面の中ほどが原点に来るように寄せて読む（省けば今までどおり） */
+  farShift?: boolean;
 }
 
 export type LoadResponse =
@@ -40,12 +43,13 @@ export type LoadResponse =
   | { ok: false; error: string; cut?: JwwCut; broken?: MissingReport; buffer?: ArrayBuffer };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
-  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows, damage, partial } = ev.data;
+  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows, damage, partial, farShift: far } = ev.data;
   entityTable.compact = compactTable ?? true;
   lineTable.lazy = lazyCurves ?? false;
   buildLimits.kPlan = (kPlan ?? false) && lineTable.lazy;
   buildLimits.kMaxRows = kMaxRows ?? 0;
   damageReport.on = damage ?? false;
+  farShift.on = far ?? false;
   try {
     let { scene, info } = await loadDrawing(buffer, name, format ?? undefined, partial);
     // M：K の予定で読んだが、原点から 1km を超えて K を使えない図面（暫定の決まり）で、今の描き方の予算を超えていたら、
