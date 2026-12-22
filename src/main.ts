@@ -4254,6 +4254,8 @@ export class App {
   private updateReadout(fromButton = false): void {
     const value = el('readout-value');
     value.style.fontSize = '';
+    const top = value.parentElement!;
+    top.classList.remove('stacked');
     this.fillReadout(fromButton);
     // 記録は値が出ているときだけ押せる
     const v = value.textContent;
@@ -4266,6 +4268,11 @@ export class App {
     while (detail.scrollHeight > detail.clientHeight + 1 && size > 14) {
       size -= 1;
       value.style.fontSize = `${size}px`;
+    }
+    // それでも収まらない幅（320 の画面で 1,000 m³ を超える体積）では、値の下に内訳を 1 行で置く（I-133。底面が「514.3…」と切れないように）
+    if (detail.scrollHeight > detail.clientHeight + 1) {
+      value.style.fontSize = '';
+      top.classList.add('stacked');
     }
   }
 

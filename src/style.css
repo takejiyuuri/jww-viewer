@@ -346,6 +346,34 @@ html.standalone #shell {
   display: none;
 }
 
+/* 省いて値の字を小さくしても収まらない幅では、値の下に内訳を 1 行で置く。段の高さとボタンの場所は変えない（main.ts が決める） */
+#readout .readout-top.stacked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-rows: 21px 15px;
+  row-gap: 0;
+}
+
+#readout .readout-top.stacked > button {
+  grid-row: 1 / 3;
+}
+
+#readout .readout-top.stacked .readout-value {
+  grid-area: 1 / 1;
+  max-width: none;
+  font-size: 17px;
+  line-height: 21px;
+}
+
+#readout .readout-top.stacked .detail {
+  grid-area: 2 / 1;
+  display: block;
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* 点がないときは操作の段だけ */
 .readout.idle .readout-top {
   display: none;

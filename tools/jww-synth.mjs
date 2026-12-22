@@ -28,11 +28,21 @@ class Out {
 
   /** JWW の文字列（ASCII の文字列か、Shift_JIS のバイト列）。長さ 1 バイト、255 以上は 0xFF と WORD、0xFFFE 以上はその後ろに DWORD */
   str(s) {
+    if (this.wide && s.length > 0) return this.wstr(s);
     if (s.length < 0xff) this.u8(s.length);
     else if (s.length < 0xfffe) { this.u8(0xff); this.u16(s.length); }
     else { this.u8(0xff); this.u16(0xffff); this.u32(s.length); }
     if (typeof s === 'string') this.ascii(s);
     else for (const b of s) this.u8(b);
+  }
+
+  /** UTF-16 で書いた文字列（実際の Ver.4.20 の図面にあった形）。0xFF・0xFFFE のあとに、文字の数と中身 */
+  wstr(s) {
+    this.u8(0xff); this.u16(0xfffe);
+    if (s.length < 0xff) this.u8(s.length);
+    else if (s.length < 0xfffe) { this.u8(0xff); this.u16(s.length); }
+    else { this.u8(0xff); this.u16(0xffff); this.u32(s.length); }
+    for (let i = 0; i < s.length; i++) this.u16(s.charCodeAt(i));
   }
 
   /** CObList の要素数 */
@@ -104,10 +114,12 @@ function header(o, doc) {
  * doc.layerStates は { グループ × 16 + レイヤ: 状態 }（0 非表示・1 表示のみ・2 編集可・3 書込。省いたものは編集可、0-0 は書込）
  * 塗りは color: 10 と rgb で任意色。文字は fontType・spacing・font も書ける
  * doc.version は形式の番号（既定 700）。doc.lineTypes は { 線種: [模様, 1 周期のビット数, ピッチ] }、doc.sxfColors は { 番号: { rgb, name } }（線色 100 + 番号）
+ * doc.wide なら、文字列をすべて UTF-16 で書く（文字の中身も、Shift_JIS のバイト列でなく文字列で渡す）
  * doc.penColors は線色 0〜9 の画面の色（0x00BBGGRR）。省いたものは白
  */
 export function makeJww(doc) {
   const o = new Out();
+  o.wide = doc.wide ?? false;
   const version = doc.version ?? VERSION;
   header(o, doc);
   // CArchive のクラス番号。新しいクラスはそのときの番号で登録し、クラスと直後のオブジェクトで 2 つ進む
