@@ -2908,3 +2908,20 @@ body.ui-hidden .missing-full:not(.hidden) {
   margin: 4px 0 8px;
   white-space: pre-wrap;
 }
+
+/* 作業4（試作）：途中で切れた図面で、読めた所だけを見るかを聞く */
+.partial-offer {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100vw - 32px));
+  padding: 16px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  line-height: 1.6;
+  z-index: 39;
+}
+.partial-offer p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.partial-offer-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }

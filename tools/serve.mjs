@@ -60,6 +60,8 @@ export async function startServer(opts = {}) {
     plugins: [caPlugin],
     logLevel: opts.quiet ? 'error' : 'info',
     // 2 つの木で同時に検査を流すとき、下準備の置き場（node_modules/.vite）を分ける（同じ置き場だと「Outdated Optimize Dep」で落ちる）
+    // 裏の作業場（worker）からだけ使う部品は、下準備で見つからず、使った瞬間に画面が読み直される（DXF を最初に開く検査がときどき落ちていた）
+    optimizeDeps: { include: ['earcut', '@capacitor/core'] },
     ...(process.env.E2E_VITE_CACHE ? { cacheDir: process.env.E2E_VITE_CACHE } : {}),
   };
 

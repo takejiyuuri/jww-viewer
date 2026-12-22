@@ -1,7 +1,8 @@
 import type { Scene } from '../render/geometry.ts';
 import type { LoadedInfo } from '../formats/info.ts';
-import { loadDrawing } from '../formats/load.ts';
-import { buildLimits, entityTable, lineTable } from '../render/builder.ts';
+import type { JwwCut } from './types.ts';
+import { loadDrawing, readableCut } from '../formats/load.ts';
+import { buildLimits, damageReport, entityTable, isDamageCause, lineTable, type MissingReport } from '../render/builder.ts';
 import { kFarCheck, nowOverBudget } from '../render/budget.ts';
 import type { DetectedFormat } from '../formats/detect.ts';
 
@@ -24,26 +25,42 @@ export interface LoadRequest {
    */
   kPlan?: boolean;
   kMaxRows?: number;
+  /** 作業4（試作）：こわれていて出せなかった図形を数えて知らせる（省けば今までどおり知らせない） */
+  damage?: boolean;
+  /** 作業4（試作）：途中で読めなくなったら、そこまでの図形で開く（「読めた所だけ見る」を押したときだけ） */
+  partial?: boolean;
 }
 
 export type LoadResponse =
   | { ok: true; scene: Scene; info: LoadedInfo; buffer?: ArrayBuffer }
-  | { ok: false; error: string };
+  /**
+   * damage のときだけ：cut は途中までなら読めるときの読めた所、broken はこわれていて出せない図形のある図面の内訳。
+   * どちらかがあれば buffer に元のファイルの中身を返す（画面の側が「読めた所だけ見る」を出す）
+   */
+  | { ok: false; error: string; cut?: JwwCut; broken?: MissingReport; buffer?: ArrayBuffer };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
-  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows } = ev.data;
+  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows, damage, partial } = ev.data;
   entityTable.compact = compactTable ?? true;
   lineTable.lazy = lazyCurves ?? false;
   buildLimits.kPlan = (kPlan ?? false) && lineTable.lazy;
   buildLimits.kMaxRows = kMaxRows ?? 0;
+  damageReport.on = damage ?? false;
   try {
-    let { scene, info } = await loadDrawing(buffer, name, format ?? undefined);
+    let { scene, info } = await loadDrawing(buffer, name, format ?? undefined, partial);
     // M：K の予定で読んだが、原点から 1km を超えて K を使えない図面（暫定の決まり）で、今の描き方の予算を超えていたら、
     // K の予定なしで読み直す（今の描き方で描けるのは 500 万本まで。読み込みの途中では図面の範囲がまだ分からないため）
     if (scene.kPlan && kFarCheck(scene).far && nowOverBudget(scene.segCount ?? scene.linePos.length / 4)) {
       buildLimits.kPlan = false;
-      ({ scene, info } = await loadDrawing(buffer, name, format ?? undefined));
+      ({ scene, info } = await loadDrawing(buffer, name, format ?? undefined, partial));
       scene.kPlanDropped = 'far';
+    }
+
+    // 作業4（D-218）：こわれて出せない図形のある図面は、勝手には開かない。利用者が「読めた所だけ見る」を選んだとき（partial）だけ開く
+    if (damageReport.on && !partial && scene.missing?.causes.some(isDamageCause)) {
+      const res: LoadResponse = { ok: false, error: '図面のデータの一部がこわれています', broken: scene.missing, buffer };
+      (self as unknown as Worker).postMessage(res, [buffer]);
+      return;
     }
 
     // 型付き配列は複製せずに受け渡す（数十万要素あるので複製すると重い）
@@ -64,7 +81,9 @@ self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
     const res: LoadResponse = keep ? { ok: true, scene, info, buffer } : { ok: true, scene, info };
     (self as unknown as Worker).postMessage(res, transfer);
   } catch (err) {
-    const res: LoadResponse = { ok: false, error: (err as Error).message };
-    (self as unknown as Worker).postMessage(res);
+    // 途中までなら読めるかを調べ、読めるなら中身を返す（画面の側が「読めた所だけ見る」を出す）
+    const cut = damage && format === 'jww' && !partial ? readableCut(buffer) : null;
+    const res: LoadResponse = cut ? { ok: false, error: (err as Error).message, cut, buffer } : { ok: false, error: (err as Error).message };
+    (self as unknown as Worker).postMessage(res, cut ? [buffer] : []);
   }
 };
