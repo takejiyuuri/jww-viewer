@@ -202,6 +202,18 @@ async function start(on) {
     return rows.length === 1 && !rows[0].classList.contains('pick') && rows[0].textContent.includes('縮尺を確かめられません');
   }));
   await p.page.click('#btn-info-close').catch(() => {});
+  // 属性・レイヤの一覧でも、確かめられない長さと縮尺は出さない
+  await p.page.waitForTimeout(300);
+  await p.page.click('#btn-tool-inspect');
+  const attr = async (x, y) => { await p.tapWorld(x, y); return p.text('#inspect-body'); };
+  const sureLine = await attr(250, 100), doubtLine = await attr(near[0] + 50, near[1]), noScale = await attr(5200, 5200);
+  check('属性：確かめられた線の長さは出る', sureLine.includes('長さ538.5 mm'), sureLine);
+  check('属性：切れた所の近くの線・縮尺を確かめられないグループの線は、長さの値を出さない', [doubtLine, noScale].every((t) => t.includes('長さ確かめられません') && !/\d mm|\d m /.test(t)), [doubtLine, noScale]);
+  await p.shot('8_読めた所だけ_属性');
+  await p.page.click('#btn-layers');
+  await p.page.waitForTimeout(300);
+  const scales = await p.page.evaluate(() => [...document.querySelectorAll('#layers-body .lscale, .lg .lscale')].map((e) => e.textContent));
+  check('レイヤの一覧：縮尺を確かめられないグループは「縮尺不明」', scales.length === 2 && scales[0] === '1/1' && scales[1] === '縮尺不明', scales);
 
   // 6. 端末に残さない・元に戻る
   const recentAfter = await stored();

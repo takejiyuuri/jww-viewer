@@ -6334,7 +6334,7 @@ export class App {
     }
     // 印（黄色の行）は、レイヤ選択で選んだ図形のレイヤ（一覧を開いたときは属性で見ていた図形から始まる）
     const mark = this.layerPick >= 0 && this.layerPick < scene.entities.count ? scene.entities.layer[this.layerPick] : null;
-    renderLayerList(list, info.groups, scene.layerCounts, this.layers, this.expandedGroups, mark, info.layerMode);
+    renderLayerList(list, info.groups, scene.layerCounts, this.layers, this.expandedGroups, mark, info.layerMode, scene.trust?.groups);
 
     let used = 0;
     for (let k = 0; k < 256; k++) if (scene.layerCounts[k] > 0) used++;

@@ -474,7 +474,7 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
   const scales = new Float64Array(16);
   for (let i = 0; i < 16; i++) scales[i] = h.groups[i]?.scale || 1;
   const scene = finishScene(b, { paper: paperRect(h.paperSize), dashes: dashTable(h), scales });
-  if ('trust' in doc && doc.trust) scene.trust = doc.trust;
+  if ('trust' in doc && doc.trust) scene.trust = { ...doc.trust, unsure: Uint32Array.from(b.unsure) };
   return scene;
 }
 

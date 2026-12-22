@@ -299,7 +299,8 @@ function renderFlatList(
 /**
  * レイヤ一覧を組み立てる。図形の入っていないグループやレイヤは出さない。
  * グループの行は左側で開閉、右端のスイッチでグループごと表示・非表示。
- * mode が 'flat' なら、グループを出さずにレイヤの名前だけを並べる
+ * mode が 'flat' なら、グループを出さずにレイヤの名前だけを並べる。
+ * scaleOk は「読めた所だけ」の図面で、グループごとに縮尺を確かめられたか（0 なら縮尺を書かない）
  */
 export function renderLayerList(
   container: HTMLElement,
@@ -309,6 +310,7 @@ export function renderLayerList(
   expanded: ReadonlySet<number>,
   highlight: number | null,
   mode: 'jw' | 'flat' = 'jw',
+  scaleOk?: ArrayLike<number>,
 ): void {
   if (mode === 'flat') {
     renderFlatList(container, groups, counts, vis, highlight);
@@ -332,7 +334,7 @@ export function renderLayerList(
       `<span class="chev" aria-hidden="true"></span>`,
       `<span class="lno">${hex1(g)}</span>`,
       `<span class="lname">${escapeHtml(name)}</span>`,
-      `<span class="lscale">1/${formatScale(info?.scale ?? 1)}</span>`,
+      `<span class="lscale">${scaleOk && !scaleOk[g] ? '縮尺不明' : `1/${formatScale(info?.scale ?? 1)}`}</span>`,
       `<span class="count">${total.toLocaleString()}</span>`,
       `</button>`,
       `<button class="sw" data-group="${g}" aria-pressed="${gOn}" aria-label="${escapeHtml(name)} を表示">`,
