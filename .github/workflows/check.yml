@@ -9,9 +9,9 @@ on:
 permissions:
   contents: read
 
-# 同じ枝に続けて push したら、前の分は止める
+# 同じ枝に続けて push したら、前の分は止める（PR を開いたときの分が、push の分を止めないように分ける）
 concurrency:
-  group: check-${{ github.head_ref || github.ref_name }}
+  group: check-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
