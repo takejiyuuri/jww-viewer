@@ -1,4 +1,5 @@
-// 背景の白黒・単色表示・色ごとの表示非表示を、画面のピクセルで確かめる。
+// 背景の白黒・色ごとの表示非表示（反転・戻る・進む）を、画面のピクセルで確かめる。
+// 1.6.0：「表示」は「色・背景」に、線の色の「単色」はなくした（前に保存した単色は読み捨てる）。
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
 import { startServer, projectRoot as root } from './serve.mjs';
@@ -104,21 +105,19 @@ check('白背景に白の線が残らない', darkPx.distinct > 50 && lightPx.di
   色数_黒背景: darkPx.distinct, 色数_白背景: lightPx.distinct,
 });
 
-// ---------- 3. 単色 ----------
-await page.click('#seg-mono button[data-value="mono"]');
-await page.waitForTimeout(200);
-const monoPx = await glPixels();
-// 単色なら、地と線色（と両者の中間のにじみ）だけになる。色相のある画素がほぼ消える
-const chromatic = Object.entries(monoPx.counts).reduce((sum, [k, n]) => {
-  const v = Number(k);
-  const r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
-  return Math.max(r, g, b) - Math.min(r, g, b) > 24 ? sum + n : sum;
-}, 0);
-check('単色にすると色のついた線がなくなる', chromatic < monoPx.total * 0.002, {
-  色のある画素: chromatic, 全画素: monoPx.total,
-});
-await page.click('#seg-mono button[data-value="color"]');
-await page.waitForTimeout(150);
+// ---------- 3. 名前と「単色」がないこと ----------
+{
+  const r = await page.evaluate(() => ({
+    tool: document.querySelector('#btn-display span')?.textContent,
+    head: document.querySelector('#display-panel .sheet-head strong')?.textContent,
+    mono: !!document.getElementById('seg-mono'),
+    rows: [...document.querySelectorAll('#display-panel .setting-label')].map((e) => e.textContent),
+    actions: [...document.querySelectorAll('#display-panel .section-actions button')].map((e) => e.textContent),
+  }));
+  check('ボタンとパネルの名前は「色・背景」、設定の行は背景だけ（線の色の単色はない）',
+    r.tool === '色・背景' && r.head === '色・背景' && !r.mono && r.rows.join() === '背景', r);
+  check('色ごとの表示の上は「すべて表示」「反転」（すべて隠すはない）', r.actions.join() === 'すべて表示,反転', r);
+}
 
 // ---------- 4. 色ごとに隠す ----------
 // 白背景で多く描かれている線色（ほかの色と見分けのつくもの）を選び、それを隠すとその色の画素が消えるかを見る
@@ -166,9 +165,38 @@ check('隠した色の文字も消える', textBefore.n === 0 || textAfter.n < t
 });
 check('隠した行はスイッチが切れて見える', rowOff.off && rowOff.pressed === 'false', rowOff);
 
-// ---------- 5. すべて隠す → 何も吸着しない / すべて表示で戻る ----------
-await page.click('#btn-color-none');
+// ---------- 5. 反転 → 色の戻る・進む、すべて隠れた状態で何も吸着しない ----------
+const hiddenNow = () => page.evaluate(() => [...window.__jww.hiddenGroups].sort((a, b) => a - b).join());
+const steps = () => page.evaluate(() => ({ undo: document.getElementById('btn-color-undo').disabled, redo: document.getElementById('btn-color-redo').disabled }));
+const groupCount = await page.evaluate(() => window.__jww.scene.groups.length);
+const layersBefore = await page.evaluate(() => JSON.stringify(window.__jww.layers.snapshot()));
+const h0 = await hiddenNow();
+await page.click('#btn-color-invert');
+await page.waitForTimeout(200);
+const h1 = await hiddenNow();
+check('反転：隠していた 1 色だけが見え、ほかの色が隠れる', h1.split(',').length === groupCount - 1 && !h1.split(',').includes(String(target.group)), { h0, h1 });
+await page.click('#btn-color-invert');
+await page.waitForTimeout(200);
+check('反転を 2 回押すと元どおり', (await hiddenNow()) === h0, { h0, now: await hiddenNow() });
+check('反転してもレイヤの表示は変わらない', (await page.evaluate(() => JSON.stringify(window.__jww.layers.snapshot()))) === layersBefore);
+await page.click('#btn-color-undo');
+await page.waitForTimeout(150);
+check('色の ↶：反転 1 回の後へ戻る', (await hiddenNow()) === h1);
+await page.click('#btn-color-undo');
+await page.waitForTimeout(150);
+check('色の ↶ をもう 1 回：最初の状態', (await hiddenNow()) === h0);
+await page.click('#btn-color-redo');
+await page.waitForTimeout(150);
+check('色の ↷：反転 1 回の後', (await hiddenNow()) === h1, { st: await steps() });
+const layerUndo = await page.evaluate(() => ({ list: document.getElementById('btn-layer-list-undo').disabled }));
+check('色の履歴はレイヤの履歴と別（色を変えてもレイヤの ↶ は押せないまま）', layerUndo.list === true, layerUndo);
+await page.click('#btn-color-redo').catch(() => {});
+// すべて表示してから反転＝すべて隠す
+await page.click('#btn-color-all');
+await page.waitForTimeout(150);
+await page.click('#btn-color-invert');
 await page.waitForTimeout(250);
+check('すべて表示から反転すると、すべての色が隠れる', (await hiddenNow()).split(',').length === groupCount);
 const nonePx = await glPixels();
 const snapNone = await page.evaluate(() => {
   const a = window.__jww;
@@ -182,7 +210,7 @@ const snapNone = await page.evaluate(() => {
   }
   return { free, total };
 });
-check('すべて隠すと画面が地の色だけになる', nonePx.top[0].n > nonePx.total * 0.995, {
+check('すべて隠れると画面が地の色だけになる', nonePx.top[0].n > nonePx.total * 0.995, {
   地の割合: (nonePx.top[0].n / nonePx.total).toFixed(4),
 });
 check('隠した線には吸着しない', snapNone.free === snapNone.total, snapNone);
@@ -201,15 +229,36 @@ await page.waitForTimeout(150);
 await page.click('#btn-display-close');
 await page.screenshot({ path: path.join(outDir, 'e2e-display-light.png') });
 
+// 1.5.x までの「単色」が保存されていた端末：更新後は読み捨ててカラーで出す（背景の白は残す）
+await page.evaluate(() => localStorage.setItem('jww-viewer:display', JSON.stringify({ background: 'light', mono: true })));
 await page.reload({ waitUntil: 'networkidle' });
 await openDrawing();
 const restored = await page.evaluate((g) => ({
   bg: document.body.dataset.bg,
   hidden: [...window.__jww.hiddenGroups],
   label: window.__jww.scene.groups[g]?.label,
+  display: JSON.stringify(window.__jww.display),
+  undo: document.getElementById('btn-color-undo').disabled,
 }), target.group);
 check('再読み込み後も白背景のまま', restored.bg === 'light', { bg: restored.bg });
 check('同じ図面なら隠した色が戻る', restored.hidden.length === 1, restored);
+check('開き直すと色の履歴は空', restored.undo === true, restored);
+check('前に保存した「単色」は読み捨てる（設定は背景だけ）', restored.display === '{"background":"light"}', restored);
+const colorful = await glPixels();
+const chromatic = Object.entries(colorful.counts).reduce((sum, [k, n]) => {
+  const v = Number(k);
+  const r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+  return Math.max(r, g, b) - Math.min(r, g, b) > 24 ? sum + n : sum;
+}, 0);
+check('単色が保存されていても、線は色分けで描く', chromatic > colorful.total * 0.002, { 色のある画素: chromatic, 全画素: colorful.total });
+await page.click('#btn-display');
+await page.waitForTimeout(200);
+await page.click('#seg-bg button[data-value="light"]');
+await page.waitForTimeout(100);
+const stored = await page.evaluate(() => localStorage.getItem('jww-viewer:display'));
+check('次に保存するときは単色を書かない', stored === '{"background":"light"}', { stored });
+await page.click('#btn-display-close');
+await page.waitForTimeout(200);
 
 // ---------- 7. 線の太さ ----------
 // 白い線だけの図形を黒地に描き、画素の明るさの合計から線の実際の太さ（デバイスピクセル）を求める
@@ -451,21 +500,6 @@ const styles = await page.evaluate(async () => {
   r.setScene(dotScene(0.5));
   const dotBig = lit(shot({ cx: 0, cy: 0, zoom: 20 * dpr }));
 
-  // 単色では、塗りを線と同じ色のべた塗りにせず淡くする。塗りの上の線が見分けられるか
-  const fillScene = {
-    ...scene([-1e5, 0, 1e5, 0], 1),
-    triPos: new Float32Array([-1e5, -1e5, 1e5, -1e5, 0, 1e5]), triColor: new Uint16Array(3), triLayer: new Uint8Array(3),
-    colors: new Uint8Array([255, 255, 200]), colorGroup: new Uint16Array(1),
-  };
-  const fills = {};
-  for (const bg of ['dark', 'light']) {
-    r.setScene(fillScene);
-    r.setPalette(buildPalette(fillScene.colors, fillScene.colorGroup, new Set(), { background: bg, mono: true }));
-    const px = shot({ cx: 0, cy: 0, zoom: 6 * dpr });
-    const at = (x, y) => [...px.subarray((y * W + x) * 4, (y * W + x) * 4 + 3)];
-    fills[bg] = { line: at(W >> 1, H >> 1), fill: at(W >> 1, (H >> 1) + 40) };
-  }
-
   r.setScene(a.scene);
   a.applyDisplay?.();
   a.requestDraw?.(true);
@@ -473,7 +507,6 @@ const styles = await page.evaluate(async () => {
     dpr, solid, dotted, seamDiff,
     circle: { 実線: +circleSolid.toFixed(1), 補助線: +circleAux.toFixed(1), 割合: +(circleAux / circleSolid).toFixed(3) },
     dot: { 小: +dotSmall.toFixed(1), 小の狙い: +(Math.PI * (1.1 * dpr) ** 2).toFixed(1), 大: +dotBig.toFixed(1), 大の狙い: +(Math.PI * (0.5 * 20 * dpr) ** 2).toFixed(1) },
-    fills,
   };
 });
 check('実線は途切れない', styles.solid.lit > 0.99 && styles.solid.flips === 0, styles.solid);
@@ -483,16 +516,6 @@ check('細かく折った円でも補助線の模様（4 つに 1 つ）が続�
 const within = (v, want) => v > want * 0.6 && v < want * 1.5;
 check('実点は画面で決めた大きさの丸で描く', within(styles.dot.小, styles.dot.小の狙い), styles.dot);
 check('半径の指定がある実点は用紙上の大きさの丸で描く', within(styles.dot.大, styles.dot.大の狙い), styles.dot);
-const lum = ([r, g, b]) => {
-  const f = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
-};
-const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
-for (const bg of ['dark', 'light']) {
-  const f = styles.fills[bg];
-  check(`単色（${bg === 'dark' ? '黒' : '白'}背景）の塗りの上でも線が見分けられる`, ratio(f.line, f.fill) >= 4.5, { ...f, 比: +ratio(f.line, f.fill).toFixed(2) });
-}
-
 // 拡大鏡の中の文字は、同じキャンバスに計測の札の揃え方（中央・中段）が残っていても同じ所に描く。
 // 字の枠の下端を始点にそろえる（Jw_cad の文字枠の左下が始点）
 const inset = await page.evaluate(() => {

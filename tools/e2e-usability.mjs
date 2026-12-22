@@ -331,6 +331,8 @@ const confirmState = (page) => page.evaluate(() => {
       on: info('btn-ruishin-on'), along: info('btn-ruishin-along'),
       resetTgl: !!document.getElementById('btn-ruishin-reset').querySelector('.tgl'),
       resetPressed: document.getElementById('btn-ruishin-reset').hasAttribute('aria-pressed'),
+      flipTgl: !!document.getElementById('btn-ruishin-flip').querySelector('.tgl'),
+      flipPressed: document.getElementById('btn-ruishin-flip').hasAttribute('aria-pressed'),
     };
   });
   await page.click('#btn-ruishin-on');
@@ -340,7 +342,7 @@ const confirmState = (page) => page.evaluate(() => {
     const t = document.querySelector('#btn-ruishin-on .tgl');
     return { pressed: document.getElementById('btn-ruishin-on').getAttribute('aria-pressed'), track: getComputedStyle(t).backgroundColor, knob: getComputedStyle(t, '::after').left };
   });
-  check('累進表示・寸法線上のみはスイッチの絵つき、全列を戻すはスイッチなしの実行のボタン', tg.on.tgl && tg.along.tgl && !tg.resetTgl && !tg.resetPressed, tg);
+  check('累進表示・寸法線上のみはスイッチの絵つき、全列を戻す・全列を反転はスイッチなしの実行のボタン', tg.on.tgl && tg.along.tgl && !tg.resetTgl && !tg.resetPressed && !tg.flipTgl && !tg.flipPressed, tg);
   check('累進表示を入れると、スイッチが緑になりつまみが右へ動く（切ると灰色で左）',
     tg.on.pressed === 'false' && tg2.pressed === 'true' && tg.on.track !== tg2.track && parseFloat(tg2.knob) > parseFloat(tg.on.knob), { off: tg.on, on: tg2 });
 

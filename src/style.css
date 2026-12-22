@@ -738,24 +738,37 @@ body[data-bg="light"] #ruishin-panel {
   background: #2a2d38;
 }
 
-.tool.on,
-.tool.open {
-  /* 半透明にすると白い図面の上で色が抜けて浮くので、不透明な暗い緑にする */
+.tool.on {
+  /* 選んでいる操作モード（計測・累進・属性）。半透明にすると白い図面の上で色が抜けて浮くので、不透明な暗い緑にする */
   background: #11301f;
   border-color: var(--accent);
   color: var(--accent);
 }
 
-/* 「累進」ボタンの角の小さな点。累進寸法を表示したまま「計測」を使っているあいだだけ出す（案内文を置かず、図面を狭めない） */
+/*
+ * 開いている補助パネル（レイヤ・色・背景）は緑の枠だけ（中は塗らず、文字は白）。
+ * パネルを開いても操作モードのボタンは緑のままなので、二つが同じ緑で並ばないようにする（I-119 ③）
+ */
+.tool.open {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/*
+ * ボタンの角の小さな点＝有効になっている機能（案内文を置かず、図面を狭めない）。
+ * 「累進」は累進表示が入っているあいだ（どのモードでも）、「計測」は直交が入っているあいだ（角度のときを除く）
+ */
+#btn-tool-measure,
 #btn-tool-ruishin {
   position: relative;
 }
 
-#btn-tool-ruishin .live-dot {
+.tool .live-dot {
   display: none;
   position: absolute;
-  top: 5px;
-  right: 6px;
+  /* 狭い iPhone でも絵に重ならないよう、角に寄せる */
+  top: 4px;
+  right: 4px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -763,8 +776,14 @@ body[data-bg="light"] #ruishin-panel {
   box-shadow: 0 0 0 2px var(--panel);
 }
 
-#btn-tool-ruishin.live .live-dot {
+.tool.live .live-dot {
   display: block;
+}
+
+/* ボタン全体が緑のときも点が見えるよう、明るい緑にして縁取りを付ける */
+.tool.on.live .live-dot {
+  background: #86efac;
+  box-shadow: 0 0 0 2px #11301f, 0 0 0 3px var(--accent);
 }
 
 /* 「前の範囲」に戻せるあいだの全体のボタン。図面の上の囲いと同じ橙 */
@@ -1158,6 +1177,11 @@ body[data-bg="light"] .tool,
 body[data-bg="light"] #topbar .chip,
 body[data-bg="light"] .panel {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+/* 上の影の指定が .tool.open の内側の線を消すので、開いているパネルの緑の枠は影と一緒に書き直す（黒背景と同じ太さにする） */
+body[data-bg="light"] .tool.open {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 2px 10px rgba(0, 0, 0, 0.18);
 }
 
 /* ---- 表示シート ---- */
@@ -1745,7 +1769,8 @@ body.ui-hidden .ui-show {
   border-radius: 8px;
 }
 
-/* レイヤ選択モードで選んだ線のレイヤの行（図面の黄色と同じ色。左端の帯で、色が分かりにくくても見つけられる） */
+/* レイヤ選択モードで選んだ線のレイヤの行・色選択モードで選んだ線の色の行（図面の黄色と同じ色。左端の帯で、色が分かりにくくても見つけられる） */
+.color-row.mark,
 .l-row.mark {
   background: rgba(250, 204, 21, 0.2);
   box-shadow: inset 4px 0 0 #facc15;
@@ -1807,6 +1832,82 @@ body.ui-hidden .ui-show {
   font-size: 12px;
   line-height: 20px;
   white-space: nowrap;
+}
+
+/*
+ * 選択モードの「図形の情報」（帯のすぐ下、1.6.0）。属性と同じ行を出す。見出しの「たたむ／開く」で 1 行にできる。
+ * パネルの大きさは変えず、一覧の方が縮む（パネルを小さくしたときは情報も一部隠れる。広げれば見える）
+ */
+.ent-info {
+  margin: 2px 16px 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 13px;
+}
+
+.ent-info[hidden] {
+  display: none;
+}
+
+.sheet.sized .ent-info {
+  flex: none;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ent-info .ent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--dim);
+}
+
+.ent-info .ent-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ent-info .ent-toggle {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 22px;
+}
+
+.ent-info .inspect-body {
+  margin-top: 4px;
+}
+
+/* 色選択の帯の 2 行目の右端：「この色だけ」「隠す」 */
+.layer-pick .lp-act {
+  flex: none;
+  height: 22px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.layer-pick .lp-note + .lp-act {
+  margin-left: auto;
+}
+
+/* いちばん狭い iPhone：「重なり ▸」「このレイヤだけ」「隠す」の 3 つが帯に収まるよう、ボタンの内側とすき間を詰める */
+@media (max-width: 374px) {
+  .layer-pick .lp-sub {
+    gap: 4px;
+  }
+
+  .layer-pick .lp-act,
+  .layer-pick .lp-next {
+    padding: 0 6px;
+  }
 }
 
 .layer-pick .lp-label {
@@ -2271,18 +2372,27 @@ body[data-bg="light"] #inspect-actions {
 .ruishin-body .note.warn {
   color: #fbbf24;
 }
+/* 累進のボタンは 2 段（上＝スイッチ 2 つ、下＝戻す・反転）。段と段のあいだは横のすき間と同じにする */
+.ruishin-actions .ruishin-row + .ruishin-row {
+  margin-top: 6px;
+}
+
 .ruishin-actions .pill {
   font-size: 12.5px;
   padding: 8px 2px;
   white-space: nowrap;
-  /* 指で押しやすい高さを取る（3 つのボタンは横に等分して並べる） */
+  /* 指で押しやすい高さを取る（各段の 2 つのボタンは横に等分して並べる） */
   min-height: 44px;
 }
 
 /* 狭い画面では、文字の長さに合わせて幅を分ける（「寸法線上のみ」にスイッチの絵が入るように） */
 @media (max-width: 374px), (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
-  .ruishin-actions {
+  .ruishin-actions .ruishin-row {
     gap: 5px;
+  }
+
+  .ruishin-actions .ruishin-row + .ruishin-row {
+    margin-top: 5px;
   }
 
   .ruishin-actions .pill {

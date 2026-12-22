@@ -1,5 +1,6 @@
 /**
- * 図面の色を、いまの表示設定（背景の明暗・単色）に合わせて画面に出す色へ変換する。
+ * 図面の色を、いまの表示設定（背景の明暗）に合わせて画面に出す色へ変換する。
+ * （1.6.0 で線の色の「単色」表示はなくした。前に保存した単色の設定は storage.ts が読み捨てる）
  *
  * Jw_cad の画面色は黒背景を前提にしているので、白い線や黄色・水色の線は
  * 白背景だとほとんど見えない。白背景では明るすぎる色だけを暗くし、
@@ -10,22 +11,14 @@ export type Background = 'dark' | 'light';
 
 export interface DisplaySettings {
   background: Background;
-  /** 線や文字をすべて一色で描く */
-  mono: boolean;
 }
 
-export const DEFAULT_DISPLAY: DisplaySettings = { background: 'dark', mono: false };
+export const DEFAULT_DISPLAY: DisplaySettings = { background: 'dark' };
 
 /** 画面の背景色 */
 export const BACKGROUND_RGB: Record<Background, [number, number, number]> = {
   dark: [11, 12, 16],
   light: [255, 255, 255],
-};
-
-/** 単色表示のときの線の色 */
-const MONO_RGB: Record<Background, [number, number, number]> = {
-  dark: [232, 232, 232],
-  light: [24, 24, 24],
 };
 
 /**
@@ -50,8 +43,6 @@ export function luminance(r: number, g: number, b: number): number {
 export function displayColor(
   r: number, g: number, b: number, s: DisplaySettings,
 ): [number, number, number] {
-  if (s.mono) return MONO_RGB[s.background];
-
   if (s.background === 'dark') {
     if (r + g + b < DARK_MIN_SUM) return [190, 190, 190];
     return [r, g, b];
@@ -79,31 +70,12 @@ export function displayColor(
   return [Math.round(r * lo), Math.round(g * lo), Math.round(b * lo)];
 }
 
-/**
- * 単色表示のときの塗りの濃さ（背景から単色の線の色へ寄せる割合）。元の色が淡いほど MIN、濃いほど MAX に近づける。
- * 線や文字と同じ色でべた塗りにすると、塗りの上の室名や寸法が読めなくなるので、紙に刷った網掛けのように淡くする
- */
-const MONO_FILL_MIN = 0.14;
-const MONO_FILL_MAX = 0.28;
-
-/** 塗り（ソリッド）の表示色。単色のときは淡い灰色、そうでなければ線と同じ */
-export function fillColor(
-  r: number, g: number, b: number, s: DisplaySettings,
-): [number, number, number] {
-  if (!s.mono) return displayColor(r, g, b, s);
-  const bg = BACKGROUND_RGB[s.background];
-  const ink = MONO_RGB[s.background];
-  const k = MONO_FILL_MIN + (MONO_FILL_MAX - MONO_FILL_MIN) * (1 - luminance(r, g, b));
-  return [
-    Math.round(bg[0] + (ink[0] - bg[0]) * k),
-    Math.round(bg[1] + (ink[1] - bg[1]) * k),
-    Math.round(bg[2] + (ink[2] - bg[2]) * k),
-  ];
-}
+/** 色選択モードの強調で、選んだ色以外を背景色へ寄せる割合（D-206 2-5） */
+export const EMPHASIS_FADE = 0.75;
 
 /**
  * 描画に使うパレット（1 色 4 byte の RGBA）を作る。
- * A は表示する色なら 255、隠す色なら 0。
+ * A は表示する色なら 255、隠す色なら 0。emphasis（色のグループ）を渡すと、それ以外の色を背景へ寄せて薄くする（色選択モード）。
  * 色番号の数だけ線・文字の色を並べ、そのあとに同じ数だけ塗りの色を並べる（塗りは色番号 + 色の数で引く）。
  */
 export function buildPalette(
@@ -111,22 +83,30 @@ export function buildPalette(
   colorGroup: Uint16Array,
   hidden: ReadonlySet<number>,
   s: DisplaySettings,
+  emphasis: number | null = null,
 ): Uint8Array {
   const n = colorGroup.length;
   const out = new Uint8Array(Math.max(1, n * 2) * 4);
+  const bg = BACKGROUND_RGB[s.background];
   for (let i = 0; i < n; i++) {
     const r0 = colors[i * 3], g0 = colors[i * 3 + 1], b0 = colors[i * 3 + 2];
+    // A は見えるかどうかだけで決める（強調で薄くした色も見えている色。吸着・属性・累進の列の判定は変えない）
     const a = hidden.has(colorGroup[i]) ? 0 : 255;
-    const [r, g, b] = displayColor(r0, g0, b0, s);
+    let [r, g, b] = displayColor(r0, g0, b0, s);
+    if (emphasis !== null && colorGroup[i] !== emphasis) {
+      r = Math.round(r + (bg[0] - r) * EMPHASIS_FADE);
+      g = Math.round(g + (bg[1] - g) * EMPHASIS_FADE);
+      b = Math.round(b + (bg[2] - b) * EMPHASIS_FADE);
+    }
     out[i * 4] = r;
     out[i * 4 + 1] = g;
     out[i * 4 + 2] = b;
     out[i * 4 + 3] = a;
-    const [fr, fg, fb] = fillColor(r0, g0, b0, s);
+    // 塗りは線と同じ色（塗りだけ淡くしていたのは単色表示のときだけで、1.6.0 でなくした）
     const j = (n + i) * 4;
-    out[j] = fr;
-    out[j + 1] = fg;
-    out[j + 2] = fb;
+    out[j] = r;
+    out[j + 1] = g;
+    out[j + 2] = b;
     out[j + 3] = a;
   }
   return out;

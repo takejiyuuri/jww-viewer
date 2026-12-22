@@ -185,12 +185,13 @@ const st = (page) => page.evaluate(() => {
   return {
     open: !panel.classList.contains('hidden'), panelH: Math.round(pr.height), panelW: Math.round(pr.width),
     overlap: a.overlap ? `${a.overlap.at + 1}/${a.overlap.list.length}` : null,
-    mode: a.layerMode(), pick: a.layerPick, pickLayer: a.layerPick >= 0 ? e.layer[a.layerPick] : -1,
+    mode: (a.pickMode() === 'layer'), pick: a.layerPick, pickLayer: a.layerPick >= 0 ? e.layer[a.layerPick] : -1,
     pickKind: a.layerPick >= 0 ? e.kind[a.layerPick] : -1,
     marks: rows.length, mark: row ? Number(row.dataset.k) : null, rowVisible,
     groupOpen: row ? !(row.closest('.lg-layers')?.hidden ?? false) : null,
     scrollTop: Math.round(body.scrollTop),
-    bar: bar.hidden || getComputedStyle(bar).display === 'none' ? null : bar.textContent,
+    // 帯の文字（1.6.0 で足した「このレイヤだけ」「隠す」のボタンの文字は除く）
+    bar: bar.hidden || getComputedStyle(bar).display === 'none' ? null : (() => { const c = bar.cloneNode(true); c.querySelectorAll('.lp-act').forEach((x) => x.remove()); return c.textContent; })(),
     yellow: !!a.layerPickHighlight(), green: !!a.currentHighlight(),
     tool: a.tool, selected: a.selected,
     points: JSON.stringify(a.points.map((p) => [+p.x.toFixed(6), +p.y.toFixed(6)])),
@@ -918,7 +919,19 @@ for (const [label, opts, key] of shapes) {
   await openFile(p, 'layer-select.jww', jwwBytes);
   await p.click('#btn-layers');
   await p.waitForTimeout(300);
-  const c = await tapAt(p, 15, 0);
+  // 1.6.0：帯の下の「図形の情報」を開いていると、狭い画面では一覧がその下へ送られる（一覧を送れば行が見える）。
+  // まず開いたままで、情報がパネルの中にあり帯が崩れないことを見て、帯と行の並びはたたんで確かめる
+  const c0 = await tapAt(p, 15, 0);
+  const ent = await p.evaluate(() => {
+    const pr = document.getElementById('layer-panel').getBoundingClientRect();
+    const e = document.getElementById('layer-ent');
+    const q = e.getBoundingClientRect();
+    return { shown: !e.hidden, top: q.top >= pr.top && q.top < pr.bottom, inside: q.left >= pr.left - 0.5 && q.right <= pr.right + 0.5, rows: e.querySelectorAll('.inspect-body .k').length };
+  });
+  check(`${label}：線を選ぶと帯の下に図形の情報が出て、パネルの中に収まる`, c0.x > 0 && ent.shown && ent.top && ent.inside && ent.rows >= 3, ent);
+  await p.click('#layer-ent .ent-toggle');
+  await p.waitForTimeout(200);
+  const c = c0;
   const s = await st(p);
   const box = await p.evaluate(() => {
     const panel = document.getElementById('layer-panel').getBoundingClientRect();
@@ -1025,12 +1038,13 @@ for (const [label, opts, key] of shapes) {
   await p.waitForTimeout(300);
   const d0 = await panelBox(p, 'display-panel');
   const dMin = await resizePanel(p, 'display-panel', -3000);
+  // 1.6.0：「色・背景」を開いているあいだは色選択モードで、見出しの下に色の帯がある（レイヤ一覧と同じく、いちばん小さいと見出しと帯だけ）
   const dHead = await p.evaluate(() => {
     const pr = document.getElementById('display-panel').getBoundingClientRect();
-    const h = document.querySelector('#display-panel .sheet-head').getBoundingClientRect();
-    return { panel: pr.height, headBottom: h.bottom - pr.top };
+    const bar = document.getElementById('color-pick').getBoundingClientRect();
+    return { panel: pr.height, barBottom: bar.bottom - pr.top };
   });
-  check('表示のパネルも見出しを下へずらすと縮み、いちばん小さいと見出しだけになる', dMin < d0.size && Math.abs(dHead.panel - dHead.headBottom) <= 2, { d0: d0.size, dMin, dHead });
+  check('色・背景のパネルも見出しを下へずらすと縮み、いちばん小さいと見出しと色の帯だけになる', dMin < d0.size && dHead.panel - dHead.barBottom >= 0 && dHead.panel - dHead.barBottom <= 8, { d0: d0.size, dMin, dHead });
   await p.screenshot({ path: path.join(outDir, 'ls-18-display-min.png') });
   const hD = await resizePanel(p, 'display-panel', 180);
   check('表示のパネルを上へずらすと広がり、離した所で止まる', hD === dMin + 180, { dMin, hD });

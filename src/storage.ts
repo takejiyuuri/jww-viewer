@@ -513,10 +513,9 @@ export function loadDisplay(): DisplaySettings {
     const raw = localStorage.getItem(DISPLAY_KEY);
     if (!raw) return { ...DEFAULT_DISPLAY };
     const v = JSON.parse(raw) as Partial<DisplaySettings>;
-    return {
-      background: v.background === 'light' ? 'light' : 'dark',
-      mono: v.mono === true,
-    };
+    // 1.5.x までの「線の色：単色」（mono）は 1.6.0 でなくした。保存されていても読み捨てて通常のカラーで出し、
+    // 次に保存するときは書かない（背景の白黒は今までどおり使う）
+    return { background: v.background === 'light' ? 'light' : 'dark' };
   } catch {
     return { ...DEFAULT_DISPLAY };
   }
@@ -524,7 +523,27 @@ export function loadDisplay(): DisplaySettings {
 
 export function saveDisplay(d: DisplaySettings): void {
   try {
-    localStorage.setItem(DISPLAY_KEY, JSON.stringify(d));
+    localStorage.setItem(DISPLAY_KEY, JSON.stringify({ background: d.background }));
+  } catch {
+    // 保存できなくても表示には影響しない
+  }
+}
+
+// ---------- 選択モードの「図形の情報」を開いておくか（1.6.0、端末ごとの好み） ----------
+const ENT_INFO_KEY = 'jww-viewer:ent-info';
+
+/** 図形の情報をたたんでいるか（最初は開く）。読めなければ開く */
+export function loadEntInfoFolded(): boolean {
+  try {
+    return localStorage.getItem(ENT_INFO_KEY) === 'folded';
+  } catch {
+    return false;
+  }
+}
+
+export function saveEntInfoFolded(folded: boolean): void {
+  try {
+    localStorage.setItem(ENT_INFO_KEY, folded ? 'folded' : 'open');
   } catch {
     // 保存できなくても表示には影響しない
   }

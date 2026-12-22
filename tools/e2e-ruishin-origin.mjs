@@ -15,7 +15,7 @@ import path from 'node:path';
 import { startServer } from './serve.mjs';
 import { makeJww } from './jww-synth.mjs';
 
-const srv = await startServer({ port: 5349, host: false, quiet: true });
+const srv = await startServer({ port: 5350, host: false, quiet: true });
 const outDir = process.argv[2] ?? '.';
 
 // ---------- 見本の図面（縮尺 1/100。グループ 1 だけ 1/50） ----------

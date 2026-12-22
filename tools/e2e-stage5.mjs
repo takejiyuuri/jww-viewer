@@ -66,7 +66,7 @@ await page.evaluate(() => new Promise((r) => { const q = indexedDB.deleteDatabas
 await page.evaluate(() => {
   localStorage.clear();
   // 端末ごとの設定（背景・計測の好み）を入れておき、最後まで消えないかを見る
-  localStorage.setItem('jww-viewer:display', JSON.stringify({ background: 'light', mono: false }));
+  localStorage.setItem('jww-viewer:display', JSON.stringify({ background: 'light' }));
   localStorage.setItem('jww-viewer:measure', JSON.stringify({ color: 'blue', mode: 'length', height: 2500 }));
 });
 await page.reload({ waitUntil: 'networkidle' });

@@ -203,21 +203,27 @@
     </span>
   </div>
   <div id="ruishin-body" class="inspect-body ruishin-body"></div>
-  <div id="ruishin-actions" class="panel-actions ruishin-actions">
-    <!-- 入・切のスイッチ（小さなスイッチの絵で状態を見せる）。「戻す」は押すたびに働く実行のボタン -->
-    <button id="btn-ruishin-on" class="pill toggle" aria-pressed="false" aria-label="累進表示：寸法を累進寸法に直して表示する"><span class="tgl" aria-hidden="true"></span><span class="label">累進表示</span></button>
-    <button id="btn-ruishin-along" class="pill toggle" aria-pressed="false" aria-label="寸法線上のみ：起点を寸法線の上だけで動かす"><span class="tgl" aria-hidden="true"></span><span class="label">寸法線上のみ</span></button>
-    <button id="btn-ruishin-reset" class="pill">全列を戻す</button>
+  <div id="ruishin-actions" class="ruishin-actions">
+    <!-- 上の段＝入・切のスイッチ（小さなスイッチの絵で状態を見せる）。下の段＝押すたびに働く実行のボタン（反転は戻すの右隣） -->
+    <div class="panel-actions ruishin-row">
+      <button id="btn-ruishin-on" class="pill toggle" aria-pressed="false" aria-label="累進表示：寸法を累進寸法に直して表示する"><span class="tgl" aria-hidden="true"></span><span class="label">累進表示</span></button>
+      <button id="btn-ruishin-along" class="pill toggle" aria-pressed="false" aria-label="寸法線上のみ：起点を寸法線の上だけで動かす"><span class="tgl" aria-hidden="true"></span><span class="label">寸法線上のみ</span></button>
+    </div>
+    <div class="panel-actions ruishin-row">
+      <button id="btn-ruishin-reset" class="pill">全列を戻す</button>
+      <button id="btn-ruishin-flip" class="pill">全列を反転</button>
+    </div>
   </div>
 </section>
 
 <nav id="toolbar" aria-label="ツール">
-  <button id="btn-tool-measure" class="tool on" aria-pressed="true"><svg class="ico"><use href="#i-measure"/></svg><span>計測</span></button>
-  <!-- 角の点（live-dot）は、累進寸法を表示したまま「計測」を使っているあいだだけ出す -->
+  <!-- ボタンの見え方（I-119、1.6.0）：選んでいる操作モード＝全体が緑、有効な機能＝右上の小さな緑の点（計測＝直交が入、累進＝累進表示が入）、
+       開いている補助パネル（レイヤ・色・背景）＝緑の枠だけ -->
+  <button id="btn-tool-measure" class="tool on" aria-pressed="true" aria-label="計測"><svg class="ico"><use href="#i-measure"/></svg><span>計測</span><span class="live-dot" aria-hidden="true"></span></button>
   <button id="btn-tool-ruishin" class="tool" aria-pressed="false" aria-label="累進"><svg class="ico"><use href="#i-ruishin"/></svg><span>累進</span><span class="live-dot" aria-hidden="true"></span></button>
   <button id="btn-tool-inspect" class="tool" aria-pressed="false"><svg class="ico"><use href="#i-inspect"/></svg><span>属性</span></button>
   <button id="btn-layers" class="tool"><svg class="ico"><use href="#i-layers"/></svg><span>レイヤ</span></button>
-  <button id="btn-display" class="tool"><svg class="ico"><use href="#i-display"/></svg><span>表示</span></button>
+  <button id="btn-display" class="tool"><svg class="ico"><use href="#i-display"/></svg><span>色・背景</span></button>
   <!-- 「全体」を押すと「前の範囲」に変わり、押す前の範囲に戻せる -->
   <button id="btn-fit" class="tool" aria-label="全体を表示"><svg class="ico"><use href="#i-fit"/></svg><span>全体</span></button>
 </nav>
@@ -307,6 +313,8 @@
   </div>
   <!-- 一覧を開いているあいだに図面の線をタップすると、その線のレイヤをここに出す（main.ts が書き込む。2 行分の決まった高さ） -->
   <div id="layer-pick" class="layer-pick" role="status" hidden></div>
+  <!-- 選んだ線の図形の情報（属性と同じ行、1.6.0）。たためる。線を選んでいないときは出さない -->
+  <div id="layer-ent" class="ent-info" hidden></div>
   <div class="sheet-body">
     <div class="sheet-toolbar">
       <div id="layer-summary" class="sub"></div>
@@ -323,22 +331,23 @@
 <div id="display-panel" class="overlay-panel sheet sized hidden">
   <div class="grab" aria-hidden="true"></div>
   <div class="sheet-head">
-    <strong>表示</strong>
-    <button id="btn-display-close" class="chip">閉じる</button>
+    <strong>色・背景</strong>
+    <!-- 戻る・進むは色の表示だけ（レイヤの表示や背景の白黒とは別の履歴） -->
+    <span class="sheet-head-end">
+      <button id="btn-color-undo" class="icon-btn head-btn" aria-label="戻る：色の表示を 1 つ前に戻す" disabled><svg class="ico"><use href="#i-undo"/></svg></button>
+      <button id="btn-color-redo" class="icon-btn head-btn" aria-label="進む：戻した色の表示をやり直す" disabled><svg class="ico"><use href="#i-redo"/></svg></button>
+      <button id="btn-display-close" class="chip">閉じる</button>
+    </span>
   </div>
+  <!-- パネルを開いているあいだは色選択モード。図面の線をタップすると、その線の色をここに出す（main.ts が書き込む。2 行分の決まった高さ） -->
+  <div id="color-pick" class="layer-pick" role="status" hidden></div>
+  <div id="color-ent" class="ent-info" hidden></div>
   <div class="sheet-body">
     <div class="setting-row">
       <span class="setting-label">背景</span>
       <div id="seg-bg" class="segmented" role="group" aria-label="背景">
         <button data-value="dark">黒</button>
         <button data-value="light">白</button>
-      </div>
-    </div>
-    <div class="setting-row">
-      <span class="setting-label">線の色</span>
-      <div id="seg-mono" class="segmented" role="group" aria-label="線の色">
-        <button data-value="color">色分け</button>
-        <button data-value="mono">単色</button>
       </div>
     </div>
 
@@ -349,7 +358,7 @@
       </div>
       <div class="section-actions">
         <button id="btn-color-all" class="chip small">すべて表示</button>
-        <button id="btn-color-none" class="chip small">すべて隠す</button>
+        <button id="btn-color-invert" class="chip small" aria-label="反転：表示中の色を隠し、隠している色を表示する">反転</button>
       </div>
     </div>
     <div id="color-list" class="color-list"></div>

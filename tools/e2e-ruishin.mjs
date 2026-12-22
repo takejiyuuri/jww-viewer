@@ -130,7 +130,7 @@ const layerState = () => page.evaluate(() => {
 });
 {
   const order = await page.evaluate(() => [...document.querySelectorAll('#toolbar button')].map((b) => b.textContent.trim()));
-  check('下のツールバーは 計測・累進・属性・レイヤ・表示・全体 の順', order.join() === '計測,累進,属性,レイヤ,表示,全体', { order });
+  check('下のツールバーは 計測・累進・属性・レイヤ・色・背景・全体 の順（1.6.0 で「表示」を「色・背景」に）', order.join() === '計測,累進,属性,レイヤ,色・背景,全体', { order });
   const s0 = await layerState();
   check('図面を開いた直後は「計測」で、元の寸法のまま（累進の丸・矢印を描かない）',
     s0.tool === 'measure' && !s0.on && s0.hidden === 0 && !s0.layer && !s0.panel, s0);
@@ -347,7 +347,7 @@ const bottom = (await page.evaluate(() => {
     r.hidden.n < r.before && !r.hidden.leak && r.back === r.before, r);
 }
 
-// ---------- 8. 3 つのボタンが iPhone の横幅に収まる（文字を小さくしすぎず、押しやすい高さ） ----------
+// ---------- 8. 4 つのボタン（2 段）が iPhone の横幅に収まる（文字を小さくしすぎず、押しやすい高さ） ----------
 for (const [name, w, h] of [['iPhone 14 Pro', 393, 659], ['iPhone SE', 375, 553]]) {
   await page.setViewportSize({ width: w, height: h });
   await page.waitForTimeout(300);
@@ -366,9 +366,10 @@ for (const [name, w, h] of [['iPhone 14 Pro', 393, 659], ['iPhone SE', 375, 553]
           h: Math.round(q.height), w: Math.round(q.width), font: parseFloat(getComputedStyle(b).fontSize) };
       });
     });
-    check(`${name}：3 つのボタン（${r.map((b) => b.text).join('・')}）が横幅に収まり、文字 12px 以上・高さ 40px 以上`,
-      r.length === 3 && r.every((b) => b.fits && b.inside && b.font >= 12 && b.h >= 40)
-      && r.map((b) => b.text).join() === `累進表示,寸法線上のみ,${sel ? 'この列を戻す' : '全列を戻す'}`, { r });
+    // 1.6.0：2 段（上＝累進表示・寸法線上のみ、下＝戻す・反転）
+    check(`${name}：4 つのボタン（${r.map((b) => b.text).join('・')}）が横幅に収まり、文字 12px 以上・高さ 40px 以上`,
+      r.length === 4 && r.every((b) => b.fits && b.inside && b.font >= 12 && b.h >= 40)
+      && r.map((b) => b.text).join() === `累進表示,寸法線上のみ,${sel ? 'この列を戻す,この列を反転' : '全列を戻す,全列を反転'}`, { r });
   }
   await page.screenshot({ path: path.join(outDir, `ruishin-8-buttons-${w}.png`) });
 }
@@ -486,8 +487,9 @@ const ensureRuishinOn = async () => {
   await page.waitForTimeout(250);
   const again = await layerState();
   check('「計測」に替えても累進寸法を表示したまま（元の寸法値は隠したまま）', on.on && on.hidden === 14 && measure.on && measure.hidden === 14 && measure.layer && !measure.panel, { on, measure });
-  check('累進を表示したまま計測しているあいだだけ「累進」ボタンの角に点が出る（読み上げは「累進寸法を表示中」）',
-    !markRuishin.dot && markMeasure.live && markMeasure.dot && markMeasure.label === '累進（累進寸法を表示中）' && !markInspect.dot && markInspect.label === '累進',
+  // 1.6.0（I-119）：累進表示が入っていれば、計測・累進・属性のどのモードでも点を出す
+  check('累進表示が入っているあいだは、どのモードでも「累進」ボタンの角に点が出る（読み上げは「累進寸法を表示中」）',
+    markRuishin.dot && markMeasure.live && markMeasure.dot && markMeasure.label === '累進（累進寸法を表示中）' && markInspect.dot && markInspect.label === '累進（累進寸法を表示中）',
     { markRuishin, markMeasure, markInspect });
   check('「計測」に替えたときの案内は、累進寸法を表示したままと伝える', measureHint === 'タップで計測点を置きます（累進寸法は表示したまま）', { measureHint });
   check('「属性」のあいだは累進を隠して元の寸法（入・切は覚えておく）', inspect.on && inspect.hidden === 0 && !inspect.layer, inspect);
@@ -886,7 +888,7 @@ const extensionAt = (id) => page.evaluate(async (id) => {
     return { tools: ['btn-tool-measure', 'btn-tool-ruishin', 'btn-tool-inspect', 'btn-layers', 'btn-display', 'btn-fit'].every(vis),
       undo: vis('btn-ruishin-undo'), redo: vis('btn-ruishin-redo'), pills };
   });
-  check('横向き：ツールバー 6 つ・戻る／進む・3 つのボタンが画面に収まる', r.tools && r.undo && r.redo && r.pills.every(Boolean), r);
+  check('横向き：ツールバー 6 つ・戻る／進む・4 つのボタンが画面に収まる', r.tools && r.undo && r.redo && r.pills.every(Boolean), r);
   await page.screenshot({ path: path.join(outDir, 'ruishin-15-landscape.png') });
   await page.setViewportSize({ width: 393, height: 659 });
 }

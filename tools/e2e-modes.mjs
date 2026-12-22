@@ -500,7 +500,7 @@ const overlayAt = (x, y) => page.evaluate(([x, y]) => {
       vertical: bar.h > bar.w,
       side: bar.l + bar.w / 2 > a.cssW / 2 ? 'right' : 'left',
       stacked: tools.every((t, i) => i === 0 || (Math.abs(t.l - tools[0].l) < 1 && t.t >= tools[i - 1].b)),
-      // ツールは 計測・累進・属性・レイヤ・表示・全体 の 6 つ（版 1.2 で「累進」を足した）
+      // ツールは 計測・累進・属性・レイヤ・色・背景・全体 の 6 つ（版 1.2 で「累進」を足した。1.6.0 で「表示」を「色・背景」に）
       inside: tools.length === 6 && tools.every((t) => t.l >= 0 && t.r <= a.cssW && t.t >= 0 && t.b <= a.cssH),
       hits,
       area: a.visibleArea(),
@@ -558,16 +558,18 @@ const overlayAt = (x, y) => page.evaluate(([x, y]) => {
       });
       check(`${tag}：レイヤのシートは右側に縦長に出て、画面の左半分を覆わない`,
         sheet.left >= sheet.cssW / 2 - 90 && sheet.bottom - sheet.top > sheet.cssH * 0.6, sheet);
-      // 開いているシートのボタン（レイヤ）は緑、ほかのシートのボタン（表示）は緑にしない。閉じれば戻る
+      // 開いているシートのボタン（レイヤ）は緑の枠、ほかのシートのボタン（色・背景）は枠を付けない。閉じれば戻る
+      // （1.6.0・I-119：開いている補助パネルは緑の枠だけ。中は塗らず文字は白で、操作モードの緑と分ける）
       const open1 = await o.page.evaluate(() => ({
         layers: document.getElementById('btn-layers').classList.contains('open'),
         display: document.getElementById('btn-display').classList.contains('open'),
         color: getComputedStyle(document.getElementById('btn-layers')).color,
+        border: getComputedStyle(document.getElementById('btn-layers')).borderTopColor,
       }));
       await o.page.click('#btn-layer-close');
       const open2 = await o.page.evaluate(() => document.getElementById('btn-layers').classList.contains('open'));
-      check(`${tag}：レイヤを開いているあいだはレイヤのボタンが緑になり、閉じると戻る`,
-        open1.layers && !open1.display && open1.color === 'rgb(53, 208, 127)' && !open2, { open1, open2 });
+      check(`${tag}：レイヤを開いているあいだはレイヤのボタンが緑の枠になり（文字は白）、閉じると戻る`,
+        open1.layers && !open1.display && open1.border === 'rgb(53, 208, 127)' && open1.color !== 'rgb(53, 208, 127)' && !open2, { open1, open2 });
       // ツールバーの列と上のバーは、ぼかしの帯（モヤ）を出さない
       const haze = await o.page.evaluate(() => ({
         toolbar: getComputedStyle(document.getElementById('toolbar')).backgroundImage,

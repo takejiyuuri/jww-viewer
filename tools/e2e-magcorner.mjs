@@ -118,7 +118,10 @@ for (const [lname, opts, sheet] of layouts) {
     if (sheet) await page.click(sheet);
     await page.waitForTimeout(250);
     await page.evaluate(() => { const a = window.__jww; a.magCorner = null; a.points = []; a.requestDraw(true); });
-    const tag = `${lname}・${mname}`;
+    // 1.6.0（D-206）：色・背景を開いている間は色選択（図面の線をタップして色を選ぶ）。吸着はしないので、名前・吸着先の確かめは計測だけ
+    const colorPick = sheet === '#btn-display';
+    const snaps = mname === '計測' && !colorPick;
+    const tag = `${lname}・${colorPick ? '色選択' : mname}`;
     // 見えている範囲の中の格子の点で長押し
     const st0 = await state(page);
     const top = st0.bounds.minY + 6, bottom = st0.bounds.maxY + st0.size - 6;
@@ -145,7 +148,7 @@ for (const [lname, opts, sheet] of layouts) {
         const hit = s.rects.filter((r) => overlaps(m, r));
         if (hit.length === 0 && m.x >= -0.01 && m.y >= -0.01 && m.x + m.size <= s.cssW + 0.01 && m.y + m.size <= s.cssH + 0.01) free++;
         else bad.push({ p, m, hit: hit.map((r) => r.id), why: '部品・画面の端と重なる' });
-        if (mname === '計測' && s.preview && s.preview.kind !== 'free' && s.label) {
+        if (snaps && s.preview && s.preview.kind !== 'free' && s.label) {
           labels++;
           const L = s.label, k = s.k;
           const inside = L.x >= m.x * k - 0.5 && L.x + L.w <= (m.x + m.size) * k + 0.5 && L.y >= m.y * k - 0.5 && L.y + L.h <= (m.y + m.size) * k + 0.5;
@@ -159,7 +162,7 @@ for (const [lname, opts, sheet] of layouts) {
     check(`${tag}：拡大鏡が指にかからない（${clear}/${n}）`, clear === n, bad.filter((b) => b.why === '指にかかる').slice(0, 3));
     check(`${tag}：大きさは今までの式のまま（${st0.size}px）`, sized === n, bad.filter((b) => b.why === '大きさ').slice(0, 3));
     check(`${tag}：上のバー・パネル・ツールバー・シート・画面の端に重ならない（${free}/${n}）`, free === n, bad.filter((b) => b.why.startsWith('部品')).slice(0, 3));
-    if (mname === '計測') check(`${tag}：吸着先の名前が拡大鏡の枠の中で一緒に動く（${labelOk}/${labels}）`, labels >= 5 && labelOk === labels, bad.filter((b) => b.why.startsWith('名前')).slice(0, 3));
+    if (snaps) check(`${tag}：吸着先の名前が拡大鏡の枠の中で一緒に動く（${labelOk}/${labels}）`, labels >= 5 && labelOk === labels, bad.filter((b) => b.why.startsWith('名前')).slice(0, 3));
 
     if (mname === '計測') {
       // 1 回の長押しで指を動かす。置き場所は「隅の名前」か「near（4 隅のどれも指にかかるので指の近く）」
@@ -242,7 +245,7 @@ for (const [lname, opts, sheet] of layouts) {
       const pts = [{ x: cx + 3, y: cy + 2 }, { x: left + 20, y: bottom - 20 }, { x: right - 20, y: cy }];
       let same = 0;
       const diff = [];
-      for (const p of pts) {
+      for (const p of (snaps ? pts : [])) {
         const ans = [];
         for (const c of ['tl', 'br']) {
           await page.evaluate((cc) => { window.__jww.magCorner = cc; }, c);
@@ -253,7 +256,7 @@ for (const [lname, opts, sheet] of layouts) {
         }
         if (ans[0] === ans[1] && ans[0]) same++; else diff.push({ p, ans });
       }
-      check(`${tag}：吸着先は拡大鏡の置き場所で変わらない（${same}/${pts.length}）`, same === pts.length, diff);
+      if (snaps) check(`${tag}：吸着先は拡大鏡の置き場所で変わらない（${same}/${pts.length}）`, same === pts.length, diff);
       if (outDir) {
         for (const [nm, q] of [['下', { x: cx, y: bottom - 30 }], ['上', { x: cx, y: top + 30 }]]) {
           await page.evaluate(() => { window.__jww.magCorner = null; });
