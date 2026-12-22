@@ -76,6 +76,14 @@ const ARGS = {
   'e2e-upgrade': () => [baseDist],
 };
 
+/**
+ * 検査ごとの環境変数。拡大鏡の検査（e2e-magcull）は、PC のブラウザで全部の方式・こま数を流すと 20 分を超えるので、
+ * 画面とこま数を小さくし、正式版で使う M-2 と、全部を入れた形だけにする（確かめる項目は同じ）
+ */
+const ENV = {
+  'e2e-magcull': { MAG_LIGHT: '1', MAG_FRAMES: '8', MAG_ONLY: 'm2,all' },
+};
+
 const run = (cmd, args, opts, limitMs = 0) => new Promise((resolve) => {
   const child = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   let out = '', err = '', timedOut = false;
@@ -171,6 +179,7 @@ async function runOne(c, slot, round) {
       JWW_SAMPLES_DIR: samplesDir,
       JWW_SAMPLE: path.join(samplesDir, 'c-room.jww'),
       E2E_VITE_CACHE: path.join(work, `vite-${slot}`),
+      ...ENV[c.name],
     },
   }, LIMIT_MIN[c.kind] * 60000);
   const sec = Math.round((Date.now() - t0) / 1000);

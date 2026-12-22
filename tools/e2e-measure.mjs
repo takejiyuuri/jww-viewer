@@ -60,7 +60,8 @@ const holdDrag = async (from, to, holdMs = 380) => {
         clientX: fx + ((tx - fx) * i) / steps,
         clientY: fy + ((ty - fy) * i) / steps,
       }));
-      await new Promise((r) => setTimeout(r, 20));
+      // 短いドラッグは待たずに動かす（PC が混んでいると待ちが延びて、長押しになってしまう）
+      if (ms >= 100) await new Promise((r) => setTimeout(r, 20));
     }
     stage.dispatchEvent(new PointerEvent('pointerup', { ...base, clientX: tx, clientY: ty }));
   }, [from.x, from.y, to.x, to.y, holdMs]);

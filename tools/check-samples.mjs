@@ -5,7 +5,7 @@
 //   a-ruishin.jww   公開の見本（public/ruishin-sample.jww）の写し。累進の列がある小さい図面
 //   b-synth.jww     円・円弧・楕円・部品の中の円（あわせて 825 個）と線。円を多く持つ図面
 //   c-room.jww      事務所の平面図。日本語の文字・寸法・塗り・点・部品・線色 7 種・縮尺の違うグループ・Jw_cad で隠したレイヤ
-//   d-jitsumu2.jww  図形が約 5.8 万個の平面図（描く線分は約 38 万本）。動かす・止める・拡大鏡の検査用
+//   d-jitsumu2.jww  図形が約 5.8 万個の平面図（描く線分は約 26 万本）。動かす・止める・拡大鏡の検査用
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
