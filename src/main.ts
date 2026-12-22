@@ -469,6 +469,8 @@ interface Released {
   noK: boolean;
   /** 作業4：「読めた所だけ」で開いた図面（出し直すときも同じ読み方にする。端末に写しがあれば、はじめに選んだとおり聞かずに開く） */
   partial?: boolean;
+  /** I-006 の試作：端末に取っていない図面を、確かめたうえで手放した（出し直せない） */
+  lost?: boolean;
 }
 
 /**
@@ -732,6 +734,10 @@ export class App {
   private zipAgreed = false;
   /** 確かめる窓で「消す」などを押したときにすること。窓を出していなければ null */
   private confirmAction: (() => void) | null = null;
+  /** 確かめる窓を「やめる」で閉じたときにすること（無ければ何もしない） */
+  private confirmCancel: (() => void) | null = null;
+  /** I-006 の試作：前の図面を先に閉じてよいかを聞いているあいだだけある。別の読み込みが始まったら呼んで、窓を閉じる */
+  private dropAsk: (() => void) | null = null;
   /** 確かめる窓を出した時刻。出した直後に続けて押したタップで、危険なボタンが押されないようにする */
   private confirmShownAt = 0;
 
@@ -1229,8 +1235,9 @@ export class App {
     // ふだんの開き方で比べる検査が自分で開き直すときのほかは、その検査も止める
     if (!this.lcLoading) this.lcCtl?.stop('other');
 
-    // 前の読み込み（解析中・仮置き中・前の図面の出し直し中）はここで打ち切る
+    // 前の読み込み（解析中・仮置き中・前の図面の出し直し中・前の図面を閉じてよいか聞いている途中）はここで打ち切る
     this.abortParse?.();
+    this.dropAsk?.();
     const me = {};
     this.active = me;
     this.lastMe = me;
@@ -1299,7 +1306,18 @@ export class App {
       return gone();
     };
     // G改：前の図面のデータを先に手放す（開けなかったら、端末の写しから出し直す）
-    if (s5.release) await this.releaseFor(size, s5.releaseMinBytes);
+    if (s5.release) {
+      const go = await this.releaseFor(size, s5, name, !check && !noK);
+      if (!go && this.active === me) {
+        // 「やめる」を選んだ：前の図面・計測の途中・記録には何もしていないので、そのまま使い続ける
+        this.active = null;
+        el('loading').classList.add('hidden');
+        unmark();
+        this.hint('開くのをやめました。前の図面のままです');
+        settle();
+        return;
+      }
+    }
     if (this.active !== me || cancelledHere()) return;
     // H：解析を始める前に、図面の中身を端末へ仮置きする（解析したデータが無いうちに書くので、メモリの山を押し上げない）。
     // 置けなければ（容量不足など）、これまでどおり開けてから保存する（その中身は解析を終えた裏の作業場から返してもらう）
@@ -1506,22 +1524,30 @@ export class App {
    * 拡大位置・レイヤ・計測・累進などの状態は手放さない（同じ図面を同じように解析すれば、同じ番号の図形になるので、
    * 出し直したデータにそのまま当て直せる）
    */
-  private async releaseFor(nextSize: number, minBytes: number): Promise<void> {
+  private async releaseFor(nextSize: number, s5: Stage5, nextName: string, mayAsk: boolean): Promise<boolean> {
     const scene = this.scene;
     const info = this.info;
     const key = this.shownKey;
-    if (!scene || !info || !key || this.released || this.shownSize + nextSize < minBytes) return;
+    if (!scene || !info || !key || this.released || this.shownSize + nextSize < s5.releaseMinBytes) return true;
     const active = this.active;
-    // 端末に取ってなければ出し直せないので、手放さない（これまでどおり、開けるまで前の図面を残す）
+    let lost = false;
+    // 端末に取ってなければ出し直せないので、手放さない（これまでどおり、開けるまで前の図面を残す）。I-006 の試作では、大きければ聞く
     if (!this.shownSample && !await isStored(key)) {
       stage('release-skip', mb(this.shownSize));
-      return;
+      if (!s5.askRelease || !mayAsk || this.shownSize + nextSize < s5.askReleaseMinBytes) return true;
+      if (this.active !== active || this.scene !== scene) return true;
+      // I-006 の試作：2 枚分を同時に持たないよう、確かめてから前の図面を先に閉じる
+      const ok = await this.askReleaseFor(info.name, nextName);
+      if (this.active !== active || this.scene !== scene) return true;
+      stage(ok ? 'release-ask-ok' : 'release-ask-no');
+      if (!ok) return false;
+      lost = true;
     }
-    if (this.active !== active || this.scene !== scene) return;
+    if (this.active !== active || this.scene !== scene) return true;
     stage('release', mb(this.shownSize));
     this.released = {
       key, name: info.name, sample: this.shownSample, size: this.shownSize, info, scales: scene.scales.slice(),
-      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4, noK: this.shownNoK, partial: !!scene.trust,
+      entities: scene.entities.count, lineFloats: segsOf(scene).count * 4, noK: this.shownNoK, partial: !!scene.trust, lost,
     };
     const index = this.snapIndex;
     this.scene = null;
@@ -1538,6 +1564,30 @@ export class App {
     // どこからも使わなくなった描画用データ・図形の表・吸着の索引の大きな配列は、ここで解放する
     stage('release-ok', mb(freeArrays([scene, index], stage5().freeMinBytes)));
     this.requestDraw(true);
+    return true;
+  }
+
+  /**
+   * I-006 の試作：端末に取っていない前の図面を、先に閉じてよいかを聞く。「やめる」なら false。
+   * 聞いているあいだは読み込み中の幕を下ろす（前の図面が見えたまま選べるように）。別の読み込みが始まったら窓を閉じて false
+   */
+  private askReleaseFor(name: string, next: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const n = this.records.length;
+      const done = (ok: boolean): void => {
+        this.dropAsk = null;
+        if (ok) this.showLoading(next);
+        resolve(ok);
+      };
+      this.dropAsk = () => this.closeConfirm(false);
+      el('loading').classList.add('hidden');
+      this.askConfirm({
+        title: '前の図面を閉じてから開きます',
+        text: `端末の空きが少ないため、前の図面（${name}）を先に閉じます。「${next}」を開けなかったときは、前の図面を元のファイルから開き直してください。`
+          + (n > 0 ? `計測の記録（${n} 件）は、開けると消え、開けなかったときは、前の図面を開き直すと戻ります。` : ''),
+        ok: '開く',
+      }, () => done(true), () => done(false));
+    });
   }
 
   /**
@@ -1557,6 +1607,14 @@ export class App {
       return;
     }
     this.restoreAfterPick = null;
+    if (r.lost) {
+      // I-006 の試作：確かめたうえで閉じた、端末に取っていない図面。計測の記録などは控えて、同じ図面を開き直したら戻す
+      stage('restore-lost');
+      el('loading').classList.add('hidden');
+      const failedLost = `読み込めませんでした: ${message}`;
+      this.giveUpRestore(r, failedLost, `${failedLost}。前の図面（${r.name}）は端末に保存していないので、出し直せません。`);
+      return;
+    }
     const seq = ++this.loadSeq;
     const me = {};
     this.active = me;
@@ -4707,8 +4765,12 @@ export class App {
    * アプリの中の確かめる窓を出す（iOS の確認は英語の「Cancel」「OK」になるため）。ok は赤い危険なボタンの文字。
    * 最初は「やめる」を選んだ状態にして、うっかり Enter などで消さないようにする
    */
-  private askConfirm(text: { title: string; text: string; ok: string }, action: () => void): void {
+  private askConfirm(text: { title: string; text: string; ok: string }, action: () => void, cancel: (() => void) | null = null): void {
+    // 前の窓に答えないまま次の窓を出すときは、前の窓は「やめる」にする
+    const before = this.confirmCancel;
     this.confirmAction = action;
+    this.confirmCancel = cancel;
+    before?.();
     this.confirmShownAt = performance.now();
     el('confirm-title').textContent = text.title;
     el('confirm-text').textContent = text.text;
@@ -4724,12 +4786,15 @@ export class App {
    */
   private closeConfirm(accept: boolean): void {
     const action = this.confirmAction;
+    const cancel = this.confirmCancel;
     this.confirmAction = null;
+    this.confirmCancel = null;
     const box = el('confirm-dialog');
     if (box.classList.contains('hidden') && !action) return;
     box.classList.add('hidden');
     (document.activeElement as HTMLElement | null)?.blur?.();
     if (accept && action) action();
+    else if (!accept) cancel?.();
   }
 
   /** 記録の札を置く所（図面座標）。面積・体積は囲んだ範囲の真ん中、距離はいちばん長い区間の中点、角度は頂点 */

@@ -98,6 +98,12 @@ export interface Stage5 {
   farShift: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
+  /**
+   * I-006 の試作（D-218）：端末に取っていない大きな図面も、確かめてから先に閉じて、次の図面を開く。既定 OFF
+   * askReleaseMinBytes は、聞くのをいまの図面と次の図面の大きさの和がこれ以上のときだけにする（暫定）
+   */
+  askRelease: boolean;
+  askReleaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
   freeMinBytes: number;
 }
@@ -157,6 +163,8 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   damage: DAMAGE_BASE_ON,
   farShift: FARSHIFT_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
+  askRelease: env?.VITE_ASKRELEASE === 'on',
+  askReleaseMinBytes: 100 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
 
@@ -204,8 +212,9 @@ function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare', 'fineCurve', 'noMsaa', 'quickSettle', 'costBySegs', 'magTile', 'aroundImage', 'damage', 'farShift'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare', 'fineCurve', 'noMsaa', 'quickSettle', 'costBySegs', 'magTile', 'aroundImage', 'damage', 'farShift', 'askRelease'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
+    if (typeof v.askReleaseMinBytes === 'number' && v.askReleaseMinBytes >= 0) s.askReleaseMinBytes = v.askReleaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {
     // 読めなければ既定のまま
