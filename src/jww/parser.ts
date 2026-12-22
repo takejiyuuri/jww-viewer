@@ -1,7 +1,7 @@
 import { Reader } from './reader.ts';
 import { parseHeader } from './header.ts';
 import type {
-  EntityList, JwwArc, JwwBlockDef, JwwBlockRef, JwwCommon, JwwDim, JwwDocument,
+  EntityList, JwwArc, JwwBlockDef, JwwBlockRef, JwwCommon, JwwCut, JwwDim, JwwDocument,
   JwwEntities, JwwEntitySource, JwwIndexedDocument, JwwLine, JwwPoint, JwwSolid, JwwText,
 } from './types.ts';
 import { Buf } from '../render/builder.ts';
@@ -223,8 +223,14 @@ function readEntity(r: Reader, ctx: Ctx, out: TopSink, className: string): void 
   }
 }
 
-/** ファイル全体を読む。いちばん外側の図形は top に渡し、部品の定義は中身ごと配列で返す */
-function parseBody(buffer: ArrayBuffer, top: TopSink): { r: Reader; ctx: Ctx; doc: Omit<JwwDocument, 'entities'> } {
+/**
+ * ファイル全体を読む。いちばん外側の図形は top に渡し、部品の定義は中身ごと配列で返す。
+ * partial なら、図形の並びの途中で読めなくなっても例外にせず、そこまでに読めた図形を返す（cut に読めた所を入れる。作業4）。
+ * 途中から読み直して続きを探すことはしない（図形の区切りの印が無く、でたらめな図形を作りかねないため）
+ */
+function parseBody(
+  buffer: ArrayBuffer, top: TopSink, partial = false,
+): { r: Reader; ctx: Ctx; doc: Omit<JwwDocument, 'entities'>; cut?: JwwCut } {
   const r = new Reader(buffer);
   const header = parseHeader(r);
   const ctx: Ctx = {
@@ -237,40 +243,49 @@ function parseBody(buffer: ArrayBuffer, top: TopSink): { r: Reader; ctx: Ctx; do
 
   const blockDefs = new Map<number, JwwBlockDef>();
 
-  // 図形データリスト
-  const count = r.count();
-  for (let i = 0; i < count; i++) {
-    const cls = readClassTag(r, ctx);
-    if (cls === NULL_CLASS) continue;
-    readEntity(r, ctx, top, cls);
-  }
-
-  // ブロックデータ定義部のリスト
-  if (r.rest > 0) {
-    const defCount = r.count();
-    for (let i = 0; i < defCount; i++) {
+  let read = 0;
+  let count = 0;
+  let defCount = -1;
+  let cut: JwwCut | undefined;
+  try {
+    // 図形データリスト
+    count = r.count();
+    for (; read < count; read++) {
       const cls = readClassTag(r, ctx);
       if (cls === NULL_CLASS) continue;
-      if (cls !== 'CDataList') {
-        throw new Error(`ブロック定義リストに "${cls}" が現れました @${r.pos}`);
-      }
-      const head = readBlockDefHead(r, ctx);
-      const inner = emptyEntities();
-      const sink = arraySink(inner);
-      const n = r.count();
-      for (let k = 0; k < n; k++) {
-        const c2 = readClassTag(r, ctx);
-        if (c2 === NULL_CLASS) continue;
-        readEntity(r, ctx, sink, c2);
-      }
-      blockDefs.set(head.no, { ...head, entities: inner });
+      readEntity(r, ctx, top, cls);
     }
+
+    // ブロックデータ定義部のリスト
+    if (r.rest > 0) {
+      defCount = r.count();
+      for (let i = 0; i < defCount; i++) {
+        const cls = readClassTag(r, ctx);
+        if (cls === NULL_CLASS) continue;
+        if (cls !== 'CDataList') {
+          throw new Error(`ブロック定義リストに "${cls}" が現れました @${r.pos}`);
+        }
+        const head = readBlockDefHead(r, ctx);
+        const inner = emptyEntities();
+        const sink = arraySink(inner);
+        const n = r.count();
+        for (let k = 0; k < n; k++) {
+          const c2 = readClassTag(r, ctx);
+          if (c2 === NULL_CLASS) continue;
+          readEntity(r, ctx, sink, c2);
+        }
+        blockDefs.set(head.no, { ...head, entities: inner });
+      }
+    }
+  } catch (e) {
+    if (!partial) throw e;
+    cut = { at: r.pos, bytes: r.length, read, count, defs: blockDefs.size, defCount };
   }
 
-  readTrailer(r, ctx);
+  if (!cut) readTrailer(r, ctx);
   if (ctx.images > 0) ctx.warnings.push(`画像（${ctx.images} 個）は表示していません`);
 
-  return { r, ctx, doc: { header, blockDefs, warnings: ctx.warnings } };
+  return { r, ctx, doc: { header, blockDefs, warnings: ctx.warnings }, cut };
 }
 
 export function parseJww(buffer: ArrayBuffer): JwwDocument {
@@ -307,13 +322,13 @@ class OffsetList<T> implements EntityList<T> {
  * （図形 1 つずつの入れ物は読んだそばから手放す）。描画用データに変えるときに、場所から読み直す（2 回目）。
  * 読み直す内容は 1 回目と同じバイト列なので、結果は parseJww と同じ。部品の定義の中身は今までどおり配列で持つ
  */
-export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
+export function parseJwwIndexed(buffer: ArrayBuffer, partial = false): JwwIndexedDocument {
   const u32 = (n: number) => new Uint32Array(n);
   const at = {
     lines: new Buf(u32), arcs: new Buf(u32), points: new Buf(u32), texts: new Buf(u32),
     solids: new Buf(u32), dims: new Buf(u32), blocks: new Buf(u32),
   };
-  const { ctx, doc } = parseBody(buffer, {
+  const { ctx, doc, cut } = parseBody(buffer, {
     line: (_, p) => at.lines.push(p),
     arc: (_, p) => at.arcs.push(p),
     point: (_, p) => at.points.push(p),
@@ -321,7 +336,7 @@ export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
     solid: (_, p) => at.solids.push(p),
     dim: (_, p) => at.dims.push(p),
     block: (_, p) => at.blocks.push(p),
-  });
+  }, partial);
   // 読み直しは別の読み手で（位置を動かすので）
   const r = new Reader(buffer);
   const entities: JwwEntitySource = {
@@ -333,7 +348,7 @@ export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
     dims: new OffsetList(at.dims.trim(), r, (x) => readDim(x, ctx)),
     blocks: new OffsetList(at.blocks.trim(), r, (x) => readBlockRef(x, ctx)),
   };
-  return { ...doc, entities };
+  return cut ? { ...doc, entities, cut } : { ...doc, entities };
 }
 
 /**

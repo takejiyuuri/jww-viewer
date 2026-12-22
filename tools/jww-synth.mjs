@@ -183,7 +183,7 @@ export function makeJww(doc) {
       const C = e.color ?? 1;
       tag('CDataSunpou');
       common(1, C, L);
-      common(1, C, L); for (const v of e.dim) o.f64(v);       // 寸法線
+      common(1, C, L); for (const v of e.lineAs ?? e.dim) o.f64(v); // 寸法線（lineAs は、こわれた寸法線を書く検査用）
       common(0, C, TL); textBody(e.value, tx, ty, (a * 180) / Math.PI, size); // 寸法値
       if (version < 420) return;
       // Ver.4.20 以降：SXF の種類・補助線 2 本・矢印 2 点・基準点 2 点

@@ -1,6 +1,7 @@
 import { NoWebGL2Error, Renderer, type View } from './render/renderer.ts';
 import { TextLayer } from './render/textlayer.ts';
 import { Overlay, type Highlight, type MagnifierBox, type OverlayState, type RecordBadge } from './render/overlay.ts';
+import type { JwwCut } from './jww/types.ts';
 import type { Scene } from './render/geometry.ts';
 import type { LoadRequest, LoadResponse, LoadedInfo } from './jww/worker.ts';
 import { SnapIndex, snapTable, type Axis, type CircleSnapOptions, type SnapCircle, type SnapResult } from './measure/snap.ts';
@@ -33,7 +34,7 @@ import { LayerVisibility, renderLayerList, type LayerSnapshot } from './ui/layer
 import { describeEntity, entityShape, pickCandidates, pickEntity } from './ui/inspect.ts';
 import {
   KIND, MAX_DEPTH, MAX_ENTITIES, MAX_EXPANSIONS, MAX_LINE_FLOATS, MAX_TEXTS, MAX_TRI_FLOATS, fitScene,
-  type Bounds, type MissingCause, type MissingKind, type MissingReport,
+  isDamageCause, type Bounds, type MissingCause, type MissingKind, type MissingReport,
 } from './render/geometry.ts';
 import { MAX_ENTITIES_HARD } from './render/budget.ts';
 import { hex1, layerTag } from './jww/names.ts';
@@ -304,6 +305,9 @@ const MISSING_CAUSES: Record<MissingCause, string> = {
   expansions: `部品を展開した回数が上限（${MAX_EXPANSIONS.toLocaleString()} 回）に達しました`,
   depth: `部品の入れ子が ${MAX_DEPTH} 段を超えました`,
   budget: '線のデータの量が、アプリで扱える予算（GPU の線データ 140MB・本体の線分 500 万本相当）に達しました',
+  broken: '図形のデータがこわれています（位置や大きさに、図面では使えない値が入っています）',
+  nodef: '部品のデータがこわれています（中身が見つからないか、自分自身を呼び出しています）',
+  cutoff: 'ファイルが途中で切れているか、途中からこわれているため、読めた所だけを表示しています',
   entitiesHard: `図形の数が安全のための上限（部品の中も合わせて ${MAX_ENTITIES_HARD.toLocaleString()} 個）に達しました`,
 };
 
@@ -314,9 +318,23 @@ const RUISHIN_BROKEN_NOTE = '⚠ この列は、表示していない寸法と�
 /** 累進寸法で、一部未表示の図面だと知らせる文 */
 const MISSING_RUISHIN_NOTE = '⚠ この図面は一部未表示です。寸法が欠けている可能性があります';
 
+/** 途中までしか読めなかった図面の、読めた所の説明（作業4）。ファイルに書いてある数があり得ない値なら、読めた数だけを出す */
+function cutText(c: JwwCut): string {
+  const sane = c.count >= c.read && c.count <= 10_000_000;
+  const shapes = sane ? `図形 ${c.count.toLocaleString()} 個のうち ${c.read.toLocaleString()} 個まで` : `図形 ${c.read.toLocaleString()} 個まで`;
+  // 部品の中身は図形の並びの後ろにあるので、図形の途中で切れると 1 つも読めない
+  const parts = c.defCount < 0 ? '。部品の中身は読めていません（部品は表示されません）'
+    : c.defCount <= 1_000_000 ? `、部品の中身 ${c.defCount.toLocaleString()} 種類のうち ${c.defs.toLocaleString()} 種類まで` : `、部品の中身 ${c.defs.toLocaleString()} 種類まで`;
+  return `読めた所：${shapes}${parts}`;
+}
+
 /** 一部未表示の内訳（数えた数だけを出し、推測した数は出さない） */
 function missingDetail(m: MissingReport): string {
+  // 作業4：図面のデータの側の理由（こわれた図形・途中まで）があるか、量の上限にも当たっているか
+  const damaged = m.causes.some(isDamageCause);
+  const limited = m.causes.some((c) => !isDamageCause(c));
   const rows: string[] = [];
+  if (m.cut) rows.push(`<li><span>${escapeHtml(cutText(m.cut))}</span></li>`);
   const order = Object.keys(MISSING_KIND_NAMES) as MissingKind[];
   for (const k of order) {
     const none = m.none[k] ?? 0;
@@ -326,7 +344,7 @@ function missingDetail(m: MissingReport): string {
       rows.push(`<li><span>${name}：まったく表示していない</span><span class="n">${none.toLocaleString()} 個</span></li>`);
     }
     if (part > 0) {
-      const what = k === 'dim' ? '線が欠けている（数字は表示）' : k === 'block' ? '中身の一部を表示していない' : '線の一部を表示していない';
+      const what = damaged ? '一部を表示していない' : k === 'dim' ? '線が欠けている（数字は表示）' : k === 'block' ? '中身の一部を表示していない' : '線の一部を表示していない';
       rows.push(`<li><span>${name}：${what}</span><span class="n">${part.toLocaleString()} 個</span></li>`);
     }
   }
@@ -340,7 +358,9 @@ function missingDetail(m: MissingReport): string {
     ? '<li><span>寸法：線が出ていない寸法の数字は、黄色で前に ⚠ を付けて表示しています。どこからどこまでの寸法かは分かりません。</span></li>'
     : '';
   return [
-    '<p class="missing-lead">この図面は、アプリで扱える量の上限に当たったため、一部の図形を表示していません。',
+    `<p class="missing-lead">この図面は、${damaged
+      ? `${m.cut ? 'ファイルの途中までしか読めなかった' : '図形のデータの一部がこわれている'}${limited ? 'ことと、アプリで扱える量の上限に当たったこと' : ''}`
+      : 'アプリで扱える量の上限に当たった'}ため、一部の図形を表示していません。`,
     '表示していない図形は、画面に出ず、吸着・計測・累進寸法にも使われません。図面のファイルそのものは変わっていません。</p>',
     '<div class="missing-head">表示していない図形（いちばん外側の図形ごとの数。部品と寸法は、中身ごと 1 つと数えます）</div>',
     `<ul class="missing-list">${rows.join('')}</ul>`,
@@ -598,6 +618,8 @@ export class App {
    */
   private heldIncoming: { name: string; retry: () => Promise<boolean>; discard: () => Promise<void> } | null = null;
   /** 一部未表示の図面で、計測・累進の注意をこの図面で出したか（図面ごとに 1 回ずつ） */
+  /** 上のバーに「図面の一部だけです」を出している（作業4） */
+  private partialMark = false;
   private missingNoted = { measure: false, ruishin: false };
   /** 開いている途中の印を置いた読み込みの番号。印を消すのは、いちばん新しい読み込みが終わったときだけ */
   private openingId = 0;
@@ -1141,7 +1163,7 @@ export class App {
    * 図面を読み込む。返す Promise は、読み込みと端末への保存が済むか、失敗・中止したときに決着する
    * （渡された図面の写しを、保存が済むまで消さないために使う）
    */
-  load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode, noK = false): Promise<void> {
+  load(buffer: ArrayBuffer, name: string, persist = true, source?: string, check?: CheckMode, noK = false, partial = false): Promise<void> {
     this.loadSeq++;
     // 確かめ用（D-165）：開くのにかかった時間を測り始める（検査が開き直す回は数えない。K が使えず読み直す回は最初からの合計）
     if (check) this.openStartAt = 0;
@@ -1149,6 +1171,7 @@ export class App {
     // 預けていた前の図面の出し直しは、この読み込みが引き継ぐ（開ければ要らない。開けなければ、この読み込みの失敗で出し直す）
     this.restoreAfterPick = null;
     this.lastMe = null;
+    this.closePartialOffer();
     // 前の図面の読み込みはここで打ち切るので、待っている側には終わったと知らせる
     this.loadSettle();
     let settle = (): void => {};
@@ -1192,7 +1215,7 @@ export class App {
     const unmark = (): void => {
       if (this.openingId === id) markOpening(null);
     };
-    void this.loadSteps(me, buffer, name, format, key, size, persist, settle, unmark, check, noK);
+    void this.loadSteps(me, buffer, name, format, key, size, persist, settle, unmark, check, noK, partial);
     return settled;
   }
 
@@ -1218,7 +1241,7 @@ export class App {
   /** load の続き（解析の前の片付けと仮置き、解析、表示、保存）。ほかの読み込みに替わったら、そこで手を引く */
   private async loadSteps(
     me: object, buffer: ArrayBuffer, name: string, format: DetectedFormat | null, key: string, size: number,
-    persist: boolean, settle: () => void, unmark: () => void, check?: CheckMode, noK = false,
+    persist: boolean, settle: () => void, unmark: () => void, check?: CheckMode, noK = false, partial = false,
   ): Promise<void> {
     // 確かめ用の比べる検査が渡した形は、この 1 回の読み込み（解析と吸着の索引）だけに使う。ほかの読み込みは必ずふだんの形
     const s5: Stage5 = check ? { ...stage5(), ...check } : stage5();
@@ -1271,13 +1294,15 @@ export class App {
     if (await pause('before-parse')) return;
     this.setLoadingText(LOADING_TEXT.parse);
     // M（段階 A-3）：確かめ用の比べる検査の読み込みと、K が使えなかった図面の読み直しは、K の予定なし（線分 500 万本まで）
-    const res = await this.parse(buffer, name, format, persist && !token, s5, noK || !!check);
+    const res = await this.parse(buffer, name, format, persist && !token, s5, noK || !!check, partial);
     if (cancelledHere()) return;
     if (res === null || this.active !== me) return;
     if (!res.ok) {
       this.active = null;
       el('loading').classList.add('hidden');
       this.loadFailed(res.error, token, unmark);
+      // 作業4（試作）：途中までなら読める図面では、押したときだけ開く案内を出す
+      if (res.cut && res.buffer) this.offerPartial(res.buffer, name, res.cut);
       settle();
       return;
     }
@@ -1367,6 +1392,7 @@ export class App {
    */
   private parse(
     buffer: ArrayBuffer, name: string, format: DetectedFormat | null, keep: boolean, s5: Stage5 = stage5(), noK = false,
+    partial = false,
   ): Promise<LoadResponse | null> {
     return new Promise((resolve) => {
       const worker = new Worker(new URL('./jww/worker.ts', import.meta.url), { type: 'module' });
@@ -1402,9 +1428,36 @@ export class App {
       stage('m-plan', kPlan ? 1 : 0);
       const req: LoadRequest = {
         buffer, name, format, keep, compactTable: s5.compactTable, lazyCurves: s5.lazyCurves, kPlan, kMaxRows: this.renderer.maxTexRows,
+        damage: s5.damage, partial,
       };
       worker.postMessage(req, [buffer]);
     });
+  }
+
+  /**
+   * 作業4（試作）：途中で切れた・こわれた図面で、読めた所だけを見るかを聞く。押したときだけ開き、
+   * 端末には保存しない（前回の図面・最近開いた図面に入れない。元のファイルを直して開き直してもらうため）
+   */
+  private offerPartial(buffer: ArrayBuffer, name: string, cut: JwwCut): void {
+    this.closePartialOffer();
+    const box = document.createElement('div');
+    box.id = 'partial-offer';
+    box.className = 'overlay-panel partial-offer';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', '読めた所だけ見る');
+    box.innerHTML = `<p><strong>${escapeHtml(name)}</strong> は、ファイルが途中で切れているか、こわれています。</p>`
+      + `<p class="sub">${escapeHtml(cutText(cut))}</p>`
+      + '<p class="sub">元のファイルをもう一度受け取り直すと、全部開けることがあります。</p>'
+      + '<div class="partial-offer-buttons"><button type="button" class="chip" id="partial-close">閉じる</button>'
+      + '<button type="button" class="chip" id="partial-open">読めた所だけ見る</button></div>';
+    document.body.append(box);
+    el('partial-close').addEventListener('click', () => this.closePartialOffer());
+    // K の予定は使わない（K が使えないときの読み直しは、端末に取った図面が要るため）
+    el('partial-open').addEventListener('click', () => void this.load(buffer, name, false, undefined, undefined, true, true));
+  }
+
+  private closePartialOffer(): void {
+    document.getElementById('partial-offer')?.remove();
   }
 
   /** 開けなかった。仮置きを消し、前の図面を手放していたら出し直す（出し直せなければ最初の画面） */
@@ -2068,6 +2121,13 @@ export class App {
     el('btn-missing').classList.toggle('hidden', !missing);
     el('btn-missing-full').classList.toggle('hidden', !missing);
     el('readout-missing').classList.toggle('hidden', !missing);
+    // 作業4：「読めた所だけ」の図面では、図面の一部だけであることをずっと出す
+    if (missing || this.partialMark) {
+      this.partialMark = !!this.scene?.missing?.cut;
+      const mark = this.partialMark ? '⚠ 図面の一部だけです' : '⚠ 一部未表示';
+      el('btn-missing').textContent = mark;
+      el('readout-missing').textContent = mark;
+    }
     if (!missing && !el('missing-panel').classList.contains('hidden')) this.openSheet(null);
   }
 
@@ -2254,7 +2314,10 @@ export class App {
     }
     if (scene.missing) {
       // 上限に当たって実際に図形が欠けたときは、長めに知らせる（上のバーの「⚠ 一部未表示」は出し続ける）
-      this.hint(['⚠ 一部の図形を表示していません。図面名の下の「⚠ 一部未表示」を押すと内訳を確かめられます', ...notes].join('\n'), 8000);
+      const lead = scene.missing.cut
+        ? '⚠ 読めた所だけを表示しています。図面の一部だけです。図面名の下の「⚠ 図面の一部だけです」を押すと内訳を確かめられます'
+        : '⚠ 一部の図形を表示していません。図面名の下の「⚠ 一部未表示」を押すと内訳を確かめられます';
+      this.hint([lead, ...notes].join('\n'), 8000);
     } else if (notes.length > 0) {
       this.hint(`読み込みました。${notes.join('。')}`);
     } else {
@@ -6474,7 +6537,9 @@ export class App {
     const scene = this.scene;
     if (!scene) return '';
     const m = scene.missing;
-    const open = m ? '<span class="sub">（上限で打ち切ったため、総数は確定していません）</span>' : '';
+    const limited = !!m && m.causes.some((c) => !isDamageCause(c));
+    const open = limited ? '<span class="sub">（上限で打ち切ったため、総数は確定していません）</span>'
+      : m ? '<span class="sub">（こわれていて読めない分は数えていません）</span>' : '';
     const placed = scene.placements ?? 0;
     const segs = segsOf(scene).count;
     const atCap = segs * 4 >= MAX_LINE_FLOATS;

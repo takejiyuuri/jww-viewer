@@ -1,4 +1,5 @@
 // 形式によらない Scene の組み立て（線分・三角形・文字・図形ごとの属性の配列を積み、最後に Scene にまとめる）
+import type { JwwCut } from '../jww/types.ts';
 import { fitScene } from './fit.ts';
 import {
   CPU_LINE_BUDGET, GPU_LINE_BUDGET, K_MAX_SEGMENTS, MAX_ENTITIES_HARD, MIN_TEX_ROWS, anchorsOf, cpuLineBytes, kAllocBytes, kMaxRows,
@@ -145,8 +146,17 @@ export interface Scene {
  * 表示しなかった図形の種類。いちばん外側の図形ごとに数える（部品の配置は中身ごと 1 つ、寸法は寸法線・補助線・値で 1 つ）
  */
 export type MissingKind = 'line' | 'arc' | 'polyline' | 'solid' | 'hatch' | 'text' | 'point' | 'dim' | 'block' | 'other';
-/** 当たった上限。depth は部品の入れ子の深さ */
-export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth' | 'budget' | 'entitiesHard';
+/**
+ * 当たった上限。depth は部品の入れ子の深さ。
+ * broken・nodef は上限ではなく図面のデータの側の理由（年末開発強化 作業4、damageReport.on のときだけ数える）：
+ * broken は位置や大きさが使えない値の図形、nodef は中身の見つからない部品・自分自身を呼び出す部品の配置、
+ * cutoff はファイルの途中までしか読めなかったので「読めた所だけ」にした図面
+ */
+export type MissingCause = 'lines' | 'tris' | 'entities' | 'texts' | 'expansions' | 'depth' | 'budget' | 'entitiesHard' | 'broken' | 'nodef' | 'cutoff';
+/** 図面のデータの側の理由か（アプリで扱える量の上限ではない） */
+export function isDamageCause(c: MissingCause): boolean {
+  return c === 'broken' || c === 'nodef' || c === 'cutoff';
+}
 
 /**
  * 上限に当たって実際に表示しなかった図形。推測は入れず、出さなかった・削った所で数えたものだけ。
@@ -162,6 +172,8 @@ export interface MissingReport {
   causes: MissingCause[];
   /** 種類と数を数えられなかった欠けがある（数は出さず、あることだけを知らせる） */
   uncounted: boolean;
+  /** 「読めた所だけ」にした図面の、読めた所（作業4） */
+  cut?: JwwCut;
 }
 
 /** curves の 1 件あたりの数 */
@@ -370,6 +382,13 @@ export const buildLimits = {
 export const TRUNCATED_WARNING = '図形が多すぎたため、描画データを途中で打ち切りました';
 /** 部品の入れ子が深すぎて一部を出さなかったときの警告 */
 export const DEEP_WARNING = '部品の入れ子が深すぎるため、一部の部品を表示していません';
+/** 図形のデータがこわれていて一部を出さなかったときの警告（作業4、damageReport.on のときだけ） */
+export const DAMAGED_WARNING = '図形のデータがこわれているため、一部の図形を表示していません';
+/**
+ * 年末開発強化 作業4（試作、既定は切）：こわれていて出せなかった JWW の図形を数えて知らせるか。worker が読み込みごとに決める。
+ * 切のときは今までどおり、使えない座標の図形と中身の見つからない部品を黙って出さない
+ */
+export const damageReport = { on: false };
 /** 部品の入れ子をたどる深さの上限（これより深い配置は出さない） */
 export const MAX_DEPTH = 16;
 
@@ -377,8 +396,9 @@ export const MAX_DEPTH = 16;
 export function missingWarnings(m: MissingReport | null): string[] {
   if (!m) return [];
   const out: string[] = [];
-  if (m.causes.some((c) => c !== 'depth')) out.push(TRUNCATED_WARNING);
+  if (m.causes.some((c) => c !== 'depth' && !isDamageCause(c))) out.push(TRUNCATED_WARNING);
   if (m.causes.includes('depth')) out.push(DEEP_WARNING);
+  if (m.causes.some(isDamageCause)) out.push(DAMAGED_WARNING);
   return out;
 }
 
@@ -648,6 +668,8 @@ export interface BuilderOptions {
   arcTolerance: number;
   /** 線色ごとの実点の半径（用紙上の mm。0 なら画面で決めた大きさ） */
   pointRadius(pen: number): number;
+  /** 使えない座標で出さなかった図形を数える（作業4。省けば黙って出さない） */
+  countBroken?: boolean;
 }
 
 export class Builder {
@@ -764,6 +786,8 @@ export class Builder {
   /** 図形を欠かした回数（線分・三角形を捨てた、部品を出さなかった） */
   private lost = 0;
   private causes: MissingCause[] = [];
+  /** ファイルの途中までしか読めなかった（作業4。buildScene が入れる） */
+  cutoff: JwwCut | null = null;
   private none: Partial<Record<MissingKind, number>> = {};
   private part: Partial<Record<MissingKind, number>> = {};
   private deep = 0;
@@ -992,7 +1016,7 @@ export class Builder {
   ): void {
     // 壊れたファイルでは座標が NaN や Infinity になりうる。
     // そのまま入れると範囲計算も索引も総崩れになるので、ここで落とす。
-    if (!finite4(x1, y1, x2, y2)) return;
+    if (!finite4(x1, y1, x2, y2)) { this.loseBroken(); return; }
     // 上限は仮の番号の数で見る（持たない円の線分も数える。切れる所は今の形と同じ）。
     // M の K の予定なら、線分の数の代わりに量の予算で見る（段階 A-3。予算を超える線分は作る前に止める）
     const over = this.kPlan ? this.overBudget() : this.vLen * 4 >= buildLimits.lineFloats;
@@ -1032,7 +1056,7 @@ export class Builder {
     x1: number, y1: number, x2: number, y2: number, x3: number, y3: number,
     color: number, layer: number,
   ): void {
-    if (!finite4(x1, y1, x2, y2) || !finite4(x3, y3, 0, 0)) return;
+    if (!finite4(x1, y1, x2, y2) || !finite4(x3, y3, 0, 0)) { this.loseBroken(); return; }
     if (this.triPos.len >= MAX_TRI_FLOATS) { this.cut('tris'); this.lose('tris'); return; }
     this.checkOpen();
     this.triPos.push(x1, y1, x2, y2, x3, y3);
@@ -1347,6 +1371,21 @@ export class Builder {
     if (!this.causes.includes(cause)) this.causes.push(cause);
   }
 
+  /** 使えない座標の線分・三角形・点・文字を出さなかった（作業4。数えない設定なら何もしない） */
+  loseBroken(): void {
+    if (this.options.countBroken) this.lose('broken');
+  }
+
+  /**
+   * いま書き出している寸法の寸法線が、使えない座標で出なかった（作業4）。数字だけが残る寸法に印を付け、分かっている端の位置を覚える。
+   * 分からない端は NaN（両方とも分からなければ、位置は覚えない）
+   */
+  brokenDim(p: readonly [number, number] | null, q: readonly [number, number] | null): void {
+    this.lostDimEnts.push(this.cur);
+    const a = p ?? q;
+    if (a) this.lostDims.push(a[0], a[1], NaN, NaN, this.entGroup.get(this.cur));
+  }
+
   /**
    * 図形を n 個まるごと出さなかった。いちばん外側なら種類ごとに数え、
    * 外側の図形（部品の配置など）を書き出している途中なら、その図形が欠けたことにする
@@ -1403,10 +1442,15 @@ export class Builder {
 
   /** 実際に欠けた図形の数え。何も欠けていなければ null（上限に当たっただけなら null） */
   missingReport(): MissingReport | null {
-    if (this.lost === 0) return null;
-    return {
+    if (this.lost === 0 && !this.cutoff) return null;
+    const m: MissingReport = {
       none: { ...this.none }, part: { ...this.part }, deep: this.deep, causes: [...this.causes], uncounted: this.orphan > 0,
     };
+    if (this.cutoff) {
+      m.causes.unshift('cutoff');
+      m.cut = this.cutoff;
+    }
+    return m;
   }
 
   /** 表の、形によって違う欄をまとめる（以後このための Buf は空になる） */
@@ -1443,7 +1487,7 @@ export class Builder {
 
   /** 実点を描くための丸。radius は用紙上の mm（0 なら画面で決めた大きさ） */
   addDot(x: number, y: number, radius: number, color: number, layer: number): void {
-    if (!finite4(x, y, radius, 0)) return;
+    if (!finite4(x, y, radius, 0)) { this.loseBroken(); return; }
     this.dotPos.push(x, y, radius);
     this.dotColor.push(color);
     this.dotLayer.push(layer);

@@ -185,6 +185,19 @@ export interface JwwHeader {
   originY: number;
 }
 
+/** 途中で切れた・こわれた図面を、読めた所までにしたときの、読めた所（作業4 の試作） */
+export interface JwwCut {
+  /** 止まった位置と、ファイルの長さ（バイト） */
+  at: number;
+  bytes: number;
+  /** 読めた図形の数と、ファイルに書いてある図形の数（いちばん外側だけ） */
+  read: number;
+  count: number;
+  /** 読めた部品の定義の数と、ファイルに書いてある数。部品の一覧まで届かなければ defCount は -1（数も分からない） */
+  defs: number;
+  defCount: number;
+}
+
 export interface JwwDocument {
   header: JwwHeader;
   entities: JwwEntities;
@@ -202,4 +215,6 @@ export interface JwwIndexedDocument {
   entities: JwwEntitySource;
   blockDefs: Map<number, JwwBlockDef>;
   warnings: string[];
+  /** 途中までしか読めなかった（parseJwwIndexed に partial を渡したときだけ付く） */
+  cut?: JwwCut;
 }

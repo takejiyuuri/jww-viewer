@@ -6,7 +6,7 @@ import type {
 import { emptyEntities } from '../jww/types.ts';
 import {
   AUX_LINE_STYLE, AUX_STYLE_PEN, Builder, DASH_STYLES, IDENTITY, KIND, MAX_DEPTH, MAX_EXPANSIONS, Palette, SNAP_FLAG,
-  apply, colorref, compose, finishScene, finite4, missingWarnings,
+  apply, colorref, compose, damageReport, finishScene, finite4, missingWarnings,
   type Bounds, type ColorSource, type MissingKind, type Scene, type Xform,
 } from './builder.ts';
 
@@ -213,7 +213,7 @@ function textItem(b: Builder, m: JwwText, t: Xform, color: number, layer: number
   if (!m.text) return -1;
   const [x1, y1] = apply(t, m.x1, m.y1);
   const [x2, y2] = apply(t, m.x2, m.y2);
-  if (!finite4(x1, y1, x2, y2) || !Number.isFinite(m.sizeY)) return -1;
+  if (!finite4(x1, y1, x2, y2) || !Number.isFinite(m.sizeY)) { b.loseBroken(); return -1; }
   const dx = x2 - x1;
   const dy = y2 - y1;
   const width = Math.hypot(dx, dy);
@@ -248,6 +248,21 @@ function emitText(b: Builder, m: JwwText, t: Xform, inherit: number | null, bloc
 }
 
 /**
+ * 寸法線の座標が使えない値で線が出なかったら、累進寸法の列が欠けた寸法とつながっているかを見分けられるように位置を残す（作業4）。
+ * 寸法図形が別に持つ端の印（arrow1・arrow2）は、実際の図面では端の場所が入っていない（使っていない欄）ので、当てにしない
+ */
+function noteBrokenDim(b: Builder, d: JwwDim, t: Xform): void {
+  const at = (x: number, y: number): [number, number] | null => {
+    const [px, py] = apply(t, x, y);
+    return finite4(px, py, 0, 0) ? [px, py] : null;
+  };
+  const p = at(d.line.x1, d.line.y1);
+  const q = at(d.line.x2, d.line.y2);
+  if (p && q) return;
+  b.brokenDim(p, q);
+}
+
+/**
  * 寸法。寸法線（と補助線）と寸法値は、それぞれ自分のレイヤで表示が決まる。
  * 実際の図面では寸法線だけが非表示の補助線レイヤにあり、値は見えている、ということがある。
  * そのため寸法線と寸法値は別の図形として扱い、互いに参照できるようにしておく。
@@ -259,6 +274,7 @@ function emitDim(b: Builder, d: JwwDim, t: Xform, inherit: number | null, block:
   const lineColor = b.palette.entry(d.line.penColor, undefined, true, d.line.penStyle === AUX_LINE_STYLE);
   const lineEnt = b.begin(KIND.dim, d.line.penColor, d.line.penStyle, lineLayer, lineColor, block, -1, group);
   const len = lineSegment(b, d.line, t, true, lineColor, lineLayer);
+  if (damageReport.on) noteBrokenDim(b, d, t);
   b.end(len);
   const members = [lineEnt];
   if (d.extras) {
@@ -360,9 +376,12 @@ function emitEntities(
     const ref = e.blocks.at(i)!;
     // 自分や祖先を参照し返すブロックがあると際限なく展開されるので、
     // 展開中の定義番号を覚えておいて、戻る辺を捨てる。
-    if (open.has(ref.defNo)) continue;
     const def = defs.get(ref.defNo);
-    if (!def) continue;
+    if (open.has(ref.defNo) || !def) {
+      // 中身の見つからない部品も、ここで捨てる。作業4 の設定なら、出さなかった部品として数える
+      if (damageReport.on) b.skip('block', 1, 'nodef');
+      continue;
+    }
     const cos = Math.cos(ref.angle);
     const sin = Math.sin(ref.angle);
     const local: Xform = {
@@ -431,7 +450,9 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
       const r = h.pointRadius[penColor];
       return r !== undefined && Number.isFinite(r) && r > 0 && r < 100 ? r : 0;
     },
+    countBroken: damageReport.on,
   });
+  if ('cut' in doc && doc.cut) b.cutoff = doc.cut;
   emitEntities(b, doc.blockDefs, doc.entities, IDENTITY, 0, new Set(), null, -1);
   if (release) {
     doc.entities = emptyEntities();
