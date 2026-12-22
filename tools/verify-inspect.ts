@@ -73,11 +73,12 @@ function brute(
   scene: Scene, x: number, y: number, r: number,
   visible: (color: number, layer: number) => boolean,
 ): { branch: Branch; entity: number; dist: number } {
-  const pos = fullLines(scene).linePos;
+  // ループの中で毎回 fullLines を呼ぶと、線分の数だけ入れ物を作って遅くなる
+  const { linePos: pos, lineColor, lineLayer } = fullLines(scene);
   let bestLine = -1;
   let bestD = Infinity;
   for (let i = 0; i < pos.length / 4; i++) {
-    if (!visible(fullLines(scene).lineColor[i], fullLines(scene).lineLayer[i])) continue;
+    if (!visible(lineColor[i], lineLayer[i])) continue;
     const d = segDist(pos, i, x, y);
     if (d <= r && d < bestD) { bestD = d; bestLine = i; }
   }
