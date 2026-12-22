@@ -86,6 +86,11 @@ export interface Stage5 {
   magTile: boolean;
   /** W-2（D-187）：B-2 の絵の外を、止めた場所のまわりの小さな絵で埋める。既定 OFF */
   aroundImage: boolean;
+  /**
+   * 年末開発強化 作業5（試作）：原点から遠い JWW を、倍精度のまま図面の中ほどへ寄せてから単精度にする（jww/far.ts）。
+   * 既定 OFF（VITE_FARSHIFT=on か、開発用の記録に {"farShift":true} のときだけ入る）
+   */
+  farShift: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /** 手放した図面の配列のうち、ごみ集めを待たずにその場で解放するのはこの大きさ以上のもの */
@@ -118,6 +123,8 @@ const QUICKSETTLE_BASE_ON = baseOn('VITE_QUICKSETTLE');
 const COSTSEGS_BASE_ON = baseOn('VITE_COSTSEGS');
 const MAGTILE_BASE_ON = baseOn('VITE_MAGTILE');
 const AROUNDIMG_BASE_ON = baseOn('VITE_AROUNDIMG');
+/** 作業5（試作）。VITE_FARSHIFT=on のときだけ入る */
+const FARSHIFT_BASE_ON = env?.VITE_FARSHIFT === 'on';
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
@@ -140,6 +147,7 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   costBySegs: COSTSEGS_BASE_ON,
   magTile: MAGTILE_BASE_ON,
   aroundImage: AROUNDIMG_BASE_ON,
+  farShift: FARSHIFT_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
@@ -188,7 +196,7 @@ function readDev(s: Stage5): void {
   try {
     const v = JSON.parse(localStorage.getItem(DEV_KEY) ?? 'null') as Partial<Record<keyof Stage5, unknown>> | null;
     if (!v || typeof v !== 'object') return;
-    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare', 'fineCurve', 'noMsaa', 'quickSettle', 'costBySegs', 'magTile', 'aroundImage'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
+    for (const k of ['pending', 'release', 'compactStyle', 'compactTable', 'lazyCurves', 'snapLevels', 'snapCurves', 'kDraw', 'mDraw', 'kCull', 'motionImage', 'magWide', 'magFinish', 'magShare', 'fineCurve', 'noMsaa', 'quickSettle', 'costBySegs', 'magTile', 'aroundImage', 'farShift'] as const) if (typeof v[k] === 'boolean') s[k] = v[k] as boolean;
     if (typeof v.releaseMinBytes === 'number' && v.releaseMinBytes >= 0) s.releaseMinBytes = v.releaseMinBytes;
     if (typeof v.freeMinBytes === 'number' && v.freeMinBytes >= 0) s.freeMinBytes = v.freeMinBytes;
   } catch {

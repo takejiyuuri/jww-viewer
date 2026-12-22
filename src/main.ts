@@ -1402,6 +1402,7 @@ export class App {
       stage('m-plan', kPlan ? 1 : 0);
       const req: LoadRequest = {
         buffer, name, format, keep, compactTable: s5.compactTable, lazyCurves: s5.lazyCurves, kPlan, kMaxRows: this.renderer.maxTexRows,
+        farShift: s5.farShift,
       };
       worker.postMessage(req, [buffer]);
     });

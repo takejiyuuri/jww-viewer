@@ -97,6 +97,11 @@ export interface Scene {
    * Float32 で持つと桁が落ちるので、図面の中ほどを原点に寄せる。ずらしていなければ無い
    */
   origin?: [number, number];
+  /**
+   * 原点から遠いか（1km を超えたら K を使わない決まり、D-120）を、寄せる前の元の座標で見る（作業5 の試作で寄せた JWW）。
+   * 無ければ今までどおり、持っている座標で見る（DXF・SXF もそう）
+   */
+  farByOrigin?: boolean;
   /** 上限に当たって実際に表示しなかった図形の数え（欠けていなければ無い） */
   missing?: MissingReport;
   /**
@@ -1457,6 +1462,7 @@ export interface SceneExtras {
   scales: Float64Array;
   /** 座標をずらした量（大きな座標を原点の近くへ寄せたとき） */
   origin?: [number, number];
+  farByOrigin?: boolean;
 }
 
 /** 積んだものを Scene にまとめる */
@@ -1514,6 +1520,7 @@ export function finishScene(b: Builder, x: SceneExtras): Scene {
     curveLines: Uint32Array.from(b.curveLines),
   };
   if (x.origin) scene.origin = x.origin;
+  if (x.farByOrigin) scene.farByOrigin = true;
   const lazy = b.lazyColumns();
   if (lazy) Object.assign(scene, lazy);
   if (b.kPlan) scene.kPlan = true;

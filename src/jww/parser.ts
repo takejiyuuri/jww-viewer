@@ -6,6 +6,7 @@ import type {
 } from './types.ts';
 import { Buf } from '../render/builder.ts';
 import { emptyEntities } from './types.ts';
+import { Box, boxSink, farShift, shiftOf } from './far.ts';
 
 /**
  * CArchive のオブジェクトマップ。
@@ -313,7 +314,7 @@ export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
     lines: new Buf(u32), arcs: new Buf(u32), points: new Buf(u32), texts: new Buf(u32),
     solids: new Buf(u32), dims: new Buf(u32), blocks: new Buf(u32),
   };
-  const { ctx, doc } = parseBody(buffer, {
+  const places: TopSink = {
     line: (_, p) => at.lines.push(p),
     arc: (_, p) => at.arcs.push(p),
     point: (_, p) => at.points.push(p),
@@ -321,7 +322,10 @@ export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
     solid: (_, p) => at.solids.push(p),
     dim: (_, p) => at.dims.push(p),
     block: (_, p) => at.blocks.push(p),
-  });
+  };
+  // 作業5（試作）：寄せるかを決めるために、読みながら図形の範囲も調べる
+  const top = farShift.on ? new Box() : null;
+  const { ctx, doc } = parseBody(buffer, top ? withBox(places, top) : places);
   // 読み直しは別の読み手で（位置を動かすので）
   const r = new Reader(buffer);
   const entities: JwwEntitySource = {
@@ -333,7 +337,22 @@ export function parseJwwIndexed(buffer: ArrayBuffer): JwwIndexedDocument {
     dims: new OffsetList(at.dims.trim(), r, (x) => readDim(x, ctx)),
     blocks: new OffsetList(at.blocks.trim(), r, (x) => readBlockRef(x, ctx)),
   };
-  return { ...doc, entities };
+  const shift = top ? shiftOf({ ...doc, entities }, top) : null;
+  return shift ? { ...doc, entities, shift } : { ...doc, entities };
+}
+
+/** 受け取り先に渡す前に、図形の範囲を box に入れる（部品の配置は、中身を読み終えてから入れる） */
+function withBox(out: TopSink, box: Box): TopSink {
+  const b = boxSink(box);
+  return {
+    line: (x, p) => { b.line(x); out.line(x, p); },
+    arc: (x, p) => { b.arc(x); out.arc(x, p); },
+    point: (x, p) => { b.point(x); out.point(x, p); },
+    text: (x, p) => { b.text(x); out.text(x, p); },
+    solid: (x, p) => { b.solid(x); out.solid(x, p); },
+    dim: (x, p) => { b.line(x.line); out.dim(x, p); },
+    block: out.block,
+  };
 }
 
 /**
