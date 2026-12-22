@@ -432,7 +432,10 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
       return r !== undefined && Number.isFinite(r) && r > 0 && r < 100 ? r : 0;
     },
   });
-  emitEntities(b, doc.blockDefs, doc.entities, IDENTITY, 0, new Set(), null, -1);
+  // 作業5（試作）：遠い図面は、倍精度のまま引いてから組み立てる（部品も、配置の位置から引かれる）
+  const shift = 'shift' in doc && doc.shift ? doc.shift : null;
+  const base: Xform = shift ? { ...IDENTITY, e: -shift[0], f: -shift[1] } : IDENTITY;
+  emitEntities(b, doc.blockDefs, doc.entities, base, 0, new Set(), null, -1);
   if (release) {
     doc.entities = emptyEntities();
     doc.blockDefs = new Map();
@@ -442,7 +445,11 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
 
   const scales = new Float64Array(16);
   for (let i = 0; i < 16; i++) scales[i] = h.groups[i]?.scale || 1;
-  return finishScene(b, { paper: paperRect(h.paperSize), dashes: dashTable(h), scales });
+  const paper = paperRect(h.paperSize);
+  if (!shift) return finishScene(b, { paper, dashes: dashTable(h), scales });
+  const [ox, oy] = shift;
+  const moved = paper && { minX: paper.minX - ox, maxX: paper.maxX - ox, minY: paper.minY - oy, maxY: paper.maxY - oy };
+  return finishScene(b, { paper: moved, dashes: dashTable(h), scales, origin: shift, farByOrigin: true });
 }
 
 /**

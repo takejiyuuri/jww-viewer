@@ -40,9 +40,13 @@ export const MAX_ENTITIES_HARD = 5_000_000;
 export const K_FAR_LIMIT = 1_000_000;
 
 /** 原点から遠いかどうか（K を使わない理由になるか）。maxAbs は横・縦の座標の大きさの最大 */
-export function kFarCheck(scene: { bounds: { minX: number; minY: number; maxX: number; maxY: number } }): { far: boolean; maxAbs: number } {
+export function kFarCheck(scene: {
+  bounds: { minX: number; minY: number; maxX: number; maxY: number }; origin?: [number, number]; farByOrigin?: boolean;
+}): { far: boolean; maxAbs: number } {
   const b = scene.bounds;
-  const maxAbs = Math.max(Math.abs(b.minX), Math.abs(b.maxX), Math.abs(b.minY), Math.abs(b.maxY));
+  // 作業5（試作）で寄せた JWW は、寄せる前の座標で見る（決まりは今のまま）
+  const [ox, oy] = scene.farByOrigin && scene.origin ? scene.origin : [0, 0];
+  const maxAbs = Math.max(Math.abs(b.minX + ox), Math.abs(b.maxX + ox), Math.abs(b.minY + oy), Math.abs(b.maxY + oy));
   return { far: !(maxAbs <= K_FAR_LIMIT), maxAbs };
 }
 

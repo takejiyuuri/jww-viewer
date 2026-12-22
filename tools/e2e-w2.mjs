@@ -14,8 +14,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import http from 'node:http';
 import { startServer } from './serve.mjs';
+import { samplesDir } from './samples.mjs';
 
-const files = process.argv.slice(2).length ? process.argv.slice(2) : [path.resolve('samples/d-jitsumu2.jww')];
+const files = process.argv.slice(2).length ? process.argv.slice(2) : [path.join(samplesDir, 'd-jitsumu2.jww')];
 const W = 540, H = 810, DPR = 1.5;
 
 const srv = await startServer({ port: Number(process.env.W2_PORT ?? 5372), host: false, quiet: true });

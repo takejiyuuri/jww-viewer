@@ -15,14 +15,15 @@
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
 import fs from 'node:fs';
-import { startServer, projectRoot as root } from './serve.mjs';
+import { startServer } from './serve.mjs';
+import { samplesDir } from './samples.mjs';
 
 const args = process.argv.slice(2);
 const take = (flag, n) => { const i = args.indexOf(flag); if (i < 0) return []; return args.splice(i, n + 1).slice(1); };
 const far = take('--far', 1)[0] ?? null;
 const seqArg = (() => { const i = args.indexOf('--seq'); if (i < 0) return []; const r = args.splice(i).slice(1); return r; })();
 const bigs = args;
-const small = fs.readdirSync(path.join(root, 'samples')).filter((f) => f.endsWith('.jww')).sort().map((f) => path.join(root, 'samples', f));
+const small = fs.readdirSync(samplesDir).filter((f) => f.endsWith('.jww')).sort().map((f) => path.join(samplesDir, f));
 const tag = (f) => `${(fs.statSync(f).size / 1e6).toFixed(0)}MB`;
 
 const srv = await startServer({ port: 5371, host: false, quiet: true });

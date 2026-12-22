@@ -1,5 +1,6 @@
 import type { Scene } from '../render/geometry.ts';
 import type { LoadedInfo } from '../formats/info.ts';
+import { farShift } from './far.ts';
 import { loadDrawing } from '../formats/load.ts';
 import { buildLimits, entityTable, lineTable } from '../render/builder.ts';
 import { kFarCheck, nowOverBudget } from '../render/budget.ts';
@@ -24,6 +25,8 @@ export interface LoadRequest {
    */
   kPlan?: boolean;
   kMaxRows?: number;
+  /** 作業5（試作）：原点から遠い JWW を、図面の中ほどが原点に来るように寄せて読む（省けば今までどおり） */
+  farShift?: boolean;
 }
 
 export type LoadResponse =
@@ -31,11 +34,12 @@ export type LoadResponse =
   | { ok: false; error: string };
 
 self.onmessage = async (ev: MessageEvent<LoadRequest>) => {
-  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows } = ev.data;
+  const { buffer, name, format, keep, compactTable, lazyCurves, kPlan, kMaxRows, farShift: far } = ev.data;
   entityTable.compact = compactTable ?? true;
   lineTable.lazy = lazyCurves ?? false;
   buildLimits.kPlan = (kPlan ?? false) && lineTable.lazy;
   buildLimits.kMaxRows = kMaxRows ?? 0;
+  farShift.on = far ?? false;
   try {
     let { scene, info } = await loadDrawing(buffer, name, format ?? undefined);
     // M：K の予定で読んだが、原点から 1km を超えて K を使えない図面（暫定の決まり）で、今の描き方の予算を超えていたら、

@@ -202,4 +202,6 @@ export interface JwwIndexedDocument {
   entities: JwwEntitySource;
   blockDefs: Map<number, JwwBlockDef>;
   warnings: string[];
+  /** 描画用データにする前に、図形の座標から引く量（作業5 の試作。寄せなければ無い） */
+  shift?: [number, number];
 }
