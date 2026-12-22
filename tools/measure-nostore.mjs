@@ -1,6 +1,7 @@
 // 端末への仮保存ができないときに、図面を開く途中のメモリがどれだけ増えるかを測る（年末開発強化 作業6・I-006、調べるだけ）。
 //   node tools/measure-nostore.mjs 状態[,状態…] 図面 [続けて開く図面 …]
 // 状態：ok（ふだん）・write（初めから書けない）・mid（書いている途中で足りなくなる）・read（書けたが、あとで読めない）
+// - ASK=1 なら、保存できていない前の図面を先に閉じる試作（askRelease）を入れて測る（聞かれたら「開く」を押す）
 // - 図面を順番に開き、1 枚ごとに「開く途中の最大」と「開いた 2 秒後」を出す。状態ごとに新しいブラウザを使う
 // - 実測：/proc の VmRSS を 50ms ごと（ページのプロセス。裏の作業場の分も入る）。PC の Chromium の値で、iPhone の値ではない。
 //   保存の書き込みはブラウザ本体の側のプロセスなので「そのほか」に分けて出す
@@ -77,6 +78,7 @@ for (const state of states.split(',')) {
   const browser = await chromium.connect(server.wsEndpoint());
   const context = await browser.newContext({ ...devices['iPhone 14 Pro'], hasTouch: true });
   await context.addInitScript(sabotage, state);
+  if (process.env.ASK === '1') await context.addInitScript(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ askRelease: true })));
   const page = await context.newPage();
   await page.goto(srv.url, { waitUntil: 'networkidle' });
   await page.waitForTimeout(500);
@@ -96,6 +98,10 @@ for (const state of states.split(',')) {
     const t0 = Date.now();
     await page.setInputFiles('#file', f);
     const name = path.basename(f);
+    // 聞かれたら「開く」（聞かれなければ何もしない）
+    let asked = false;
+    const yes = process.env.ASK === '1' ? page.waitForSelector('#confirm-dialog:not(.hidden)', { timeout: 60000 }).then(async () => { asked = true; await page.waitForTimeout(500); await page.click('#btn-confirm-ok'); }).catch(() => {}) : null;
+    void yes;
     await page.waitForFunction((n) => document.getElementById('title')?.textContent === n && !window.__jww.active, name, { timeout: 300000, polling: 100 });
     const ms = Date.now() - t0;
     await page.waitForTimeout(2000);
@@ -114,7 +120,7 @@ for (const state of states.split(',')) {
       return { scene: n, index: window.__jww.snapIndex?.bytes ?? 0, stored: window.__jww.recent.length, hint: document.getElementById('hint').textContent };
     });
     console.log(JSON.stringify({
-      state, no: i + 1, file: name, fileMB: MB(fs.statSync(f).size), ms,
+      state, ...(process.env.ASK === '1' ? { asked } : {}), no: i + 1, file: name, fileMB: MB(fs.statSync(f).size), ms,
       peakPage: MB(peak.page - base.page), peakSum: MB(peak.sum - base.page - base.gpu), peakOther: MB(peak.other - base.other),
       startPage: MB(before.page - base.page), afterPage: MB(after.page - base.page), sceneMB: MB(held.scene), indexMB: MB(held.index), stored: held.stored, hint: held.hint.slice(0, 40),
     }));
