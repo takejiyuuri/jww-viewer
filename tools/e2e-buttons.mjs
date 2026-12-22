@@ -2,7 +2,7 @@
 //   選んでいる操作モード（計測・累進・属性）＝ボタン全体が緑
 //   有効な機能＝右上の小さな緑の点（累進＝累進表示が入っている、どのモードでも。計測＝直交が入っている、角度のときを除く）
 //   開いている補助パネル（レイヤ・色・背景）＝緑の枠だけ（中は塗らない、文字は白）。パネルを開いても操作モードのボタンは緑のまま
-// これを 計測・累進・属性 × パネルなし・レイヤ・色・背景 × iPhone SE〜iPad の縦・横 で見る。
+// これを 計測・累進・属性 × パネルなし・レイヤ・色・背景 × iPhone SE〜iPad の縦・横 × 黒背景・白背景 で見る。
 // 引数：出力先のフォルダ（画面の写し）。node tools/e2e-buttons.mjs [出力先]
 import { chromium } from 'playwright';
 import path from 'node:path';
@@ -31,7 +31,7 @@ const look = (page) => page.evaluate(() => {
     const d = dot && dotOn ? dot.getBoundingClientRect() : null;
     return {
       on: b.classList.contains('on'), open: b.classList.contains('open'),
-      bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor,
+      bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor, shadow: cs.boxShadow,
       dot: dotOn, dotInside: d ? d.left >= q.left && d.right <= q.right && d.top >= q.top && d.bottom <= q.bottom : null,
       label: b.getAttribute('aria-label'),
       visible: q.width > 0 && q.bottom <= innerHeight + 0.5 && q.right <= innerWidth + 0.5,
@@ -40,12 +40,17 @@ const look = (page) => page.evaluate(() => {
   return Object.fromEntries(['btn-tool-measure', 'btn-tool-ruishin', 'btn-tool-inspect', 'btn-layers', 'btn-display'].map((id) => [id, one(id)]));
 });
 const GREEN_FILL = 'rgb(17, 48, 31)';
+const ACCENT = 'rgb(53, 208, 127)';
+/** 緑の枠：縁の線（1px）と、その内側の線（1px）の両方が緑。背景の白黒で太さが変わらないことも見る */
+const hasFrame = (p) => p.border === ACCENT && p.shadow.includes(`${ACCENT} 0px 0px 0px 1px inset`);
 const isGreenText = (c) => /^rgb\(\s*(\d+),\s*(\d+),\s*(\d+)/.exec(c)?.slice(1).map(Number).every((v, i) => (i === 1 ? v > 150 : v < 140)) ?? false;
 
 const screens = [
   ['iPhone SE 縦', 320, 568], ['iPhone 15 縦', 393, 852], ['iPhone 15 横', 852, 393], ['iPad 縦', 820, 1180],
 ];
-for (const [label, w, h] of screens) {
+/** 1 つの画面を、1 つの背景で確かめる */
+async function run([device, w, h], bg) {
+  const label = `${device}・${bg === 'dark' ? '黒背景' : '白背景'}`;
   const context = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(`${label} ${e.message}`));
@@ -53,6 +58,14 @@ for (const [label, w, h] of screens) {
   await page.setInputFiles('#file', sample);
   await page.waitForFunction(() => window.__jww?.scene?.entities?.count > 0, null, { timeout: 60000 });
   await page.waitForTimeout(600);
+
+  if (bg === 'light') {
+    await page.click('#btn-display');
+    await page.click('#seg-bg button[data-value="light"]');
+    await page.click('#btn-display-close');
+    await page.waitForTimeout(250);
+  }
+  check(`${label}：背景の設定`, await page.evaluate(() => document.body.dataset.bg) === bg);
 
   // 最初：計測・直交が入（いつも入から始まる）・累進表示は切
   const s0 = await look(page);
@@ -90,12 +103,12 @@ for (const [label, w, h] of screens) {
         && s['btn-tool-measure'].dot && s['btn-tool-measure'].dotInside;
       // パネルのボタンは、ボタンが画面に見えているときだけ見え方を比べる（縦の iPhone ではパネルがボタンの上に重なる）
       const okPanels = panels.every((p) => (p.id === panel
-        ? p.open && p.bg !== GREEN_FILL && !isGreenText(p.color) && p.border !== 'rgba(0, 0, 0, 0)'
-        : !p.open && !p.on));
+        ? p.open && p.bg !== GREEN_FILL && !isGreenText(p.color) && hasFrame(p)
+        : !p.open && !p.on && p.border !== ACCENT && !hasFrame(p)));
       const name = `${label}：${{ measure: '計測', ruishin: '累進', inspect: '属性' }[tool]}${panel ? `＋${panel === 'btn-layers' ? 'レイヤ' : '色・背景'}を開く` : ''}`;
       check(`${name}：モードは全体が緑のまま、累進・計測の点、開いたパネルは緑の枠だけ`, okMode && okDots && okPanels,
         okMode && okDots && okPanels ? undefined : { mode, dots: [s['btn-tool-ruishin'].dot, s['btn-tool-measure'].dot], panels });
-      if (panel === 'btn-layers' && tool === 'inspect') await page.screenshot({ path: path.join(outDir, `buttons-${w}x${h}-属性とレイヤ.png`) });
+      if (panel === 'btn-layers' && tool === 'inspect') await page.screenshot({ path: path.join(outDir, `buttons-${w}x${h}-${bg}-属性とレイヤ.png`) });
       if (panel) {
         await page.click(panel === 'btn-layers' ? '#btn-layer-close' : '#btn-display-close');
         await page.waitForTimeout(250);
@@ -104,7 +117,7 @@ for (const [label, w, h] of screens) {
   }
   await page.click('#btn-tool-measure');
   await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(outDir, `buttons-${w}x${h}-計測.png`) });
+  await page.screenshot({ path: path.join(outDir, `buttons-${w}x${h}-${bg}-計測.png`) });
   // 累進表示を切ると、どのモードでも点は消える
   await page.click('#btn-tool-ruishin');
   await page.waitForTimeout(200);
@@ -114,6 +127,8 @@ for (const [label, w, h] of screens) {
   check(`${label}：累進表示を切ると「累進」の点は消える`, !s9['btn-tool-ruishin'].dot && s9['btn-tool-ruishin'].label === '累進', s9['btn-tool-ruishin']);
   await context.close();
 }
+// 黒背景と白背景は別々の画面なので並べて流す
+await Promise.all(['dark', 'light'].map(async (bg) => { for (const s of screens) await run(s, bg); }));
 
 check('画面のエラーなし', errors.length === 0, { errors: errors.slice(0, 5) });
 const ng = results.filter((r) => !r.ok);
