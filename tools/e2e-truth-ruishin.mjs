@@ -312,7 +312,7 @@ async function play(page, d, ops, count) {
 const write = (o) => [o.op, o.layer !== undefined ? `${o.layer >> 4}-${o.layer & 15}` : '', o.pen ?? '', o.tool ?? '', o.chain !== undefined ? `列の ${o.chain.toFixed(2)}` : '', o.to ? `${o.to} ${o.pos.toFixed(2)}` : ''].filter((x) => x !== '').join(' ');
 
 const count = { steps: 0, runs: 0, ops: {} };
-let failures = 0;
+let failures = 0, shrunk = 0;
 // 3 枚ずつ同時に。1 枚の図面は 1 つのページで
 let nextDrawing = 0;
 await Promise.all([0, 1, 2].map(async () => {
@@ -327,7 +327,7 @@ await Promise.all([0, 1, 2].map(async () => {
       count.runs++;
       if (!res) continue;
       wrong++;
-      if (failures + wrong > 3) continue; // 手順を短くするのは最初の 3 つだけ
+      if (++shrunk > 3) continue; // 手順を短くするのは最初の 3 つだけ
       ops = ops.slice(0, res.step);
       for (let i = 0; i < ops.length;) {
         const less = ops.filter((_, j) => j !== i);
