@@ -210,6 +210,24 @@ const lengthOf = (s: Scene, entity: number): number => {
   let huge = '読めた';
   try { if (parseJww(buffer(makeJww({ entities: [{ text: 'x'.repeat(70000), at: [1, 2], size: 3 }] }))).entities.texts[0].text.length !== 70000) huge = '長さが違う'; } catch (e) { huge = String((e as Error).message); }
   check('65,534 バイト以上の文字がある図面を開ける', huge === '読めた' ? [] : [huge], 1);
+  // 文字列を UTF-16 で書いた図面（実際の Ver.4.20 の図面で見つかった）。文字だけでなく、ヘッダの名前・書体・部品の名前も、うしろの図形もずれない
+  const wideBad: unknown[] = [];
+  for (const version of [420, 600, 700]) {
+    const names = { 0: '電灯', 17: '寸法' };
+    const list2 = [...words.filter((w) => w !== ''), 'x'.repeat(65533), 'あ'.repeat(70000), '𠮷野家'];
+    try {
+      const d = parseJww(buffer(makeJww({
+        version, wide: true, layerNames: names, groupNames: ['一階'],
+        defs: [{ no: 1, name: '器具', entities: [{ line: [0, 0, 1, 0] }] }],
+        entities: [...list2.map((text) => ({ text, at: [1, 2], size: 3, font: 'ＭＳ ゴシック' })), { dim: [0, 0, 100, 0], value: '3,640' }, { ref: 1, at: [5, 5] }, { line: [0, 0, 7, 0] }],
+      })));
+      const t = d.entities.texts;
+      list2.forEach((w, i) => { if (t[i]?.text !== w || t[i]?.fontName !== 'ＭＳ ゴシック') wideBad.push({ version, 書いた: w.slice(0, 10), 読んだ: t[i]?.text.slice(0, 10) }); });
+      if (d.entities.dims[0]?.text.text !== '3,640' || d.entities.lines[0]?.x2 !== 7 || d.blockDefs.get(1)?.name !== '器具') wideBad.push({ version, 図形: 'ずれた' });
+      if (d.header.groups[1].layers[1].name !== '寸法' || d.header.groups[0].name !== '一階') wideBad.push({ version, 名前: 'ずれた' });
+    } catch (e) { wideBad.push({ version, 開けない: String((e as Error).message) }); }
+  }
+  check('文字を UTF-16 で書いた図面（4.20・6.00・7.00）を、書いたまま読む', wideBad, 3);
   // Shift_JIS にないバイト（こわれた文字）があっても、止まらず、後ろの図形がずれない
   const broken = [[0xff, 0xfe, 0x41], [0x81], [0x81, 0x20, 0x42], [0xa0, 0xfd], [0, 65, 0]].map((b) => Uint8Array.from(b));
   const s = (await load({ entities: [...broken.map((text) => ({ text, at: [0, 0], size: 3 })), { line: [0, 0, 7, 0] }] })).scene;
