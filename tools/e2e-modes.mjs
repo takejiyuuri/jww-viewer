@@ -82,7 +82,7 @@ for (const [name, opts, stacked] of [
     const out = {
       value: v.textContent, detail: d.innerText,
       valueCut: v.scrollWidth > v.clientWidth + 1,
-      detailCut: d.scrollHeight > d.clientHeight + 1,
+      detailCut: d.scrollHeight > d.clientHeight + 1 || d.scrollWidth > d.clientWidth + 1,
     };
     a.points = [];
     a.setMeasurePrefs({ ...a.measurePrefs, mode: 'length', height: 1000 });

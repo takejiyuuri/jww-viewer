@@ -26,11 +26,23 @@ class Out {
   zeros(n) { this.room(n); this.buf.fill(0, this.len, this.len + n); this.len += n; }
   ascii(s) { for (let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i) & 0xff); }
 
-  /** JWW の文字列（ASCII のみ）。長さ 1 バイト、255 以上は 0xFF と WORD */
+  /** JWW の文字列（ASCII の文字列か、Shift_JIS のバイト列）。長さ 1 バイト、255 以上は 0xFF と WORD、0xFFFE 以上はその後ろに DWORD */
   str(s) {
+    if (this.wide && s.length > 0) return this.wstr(s);
     if (s.length < 0xff) this.u8(s.length);
-    else { this.u8(0xff); this.u16(s.length); }
-    this.ascii(s);
+    else if (s.length < 0xfffe) { this.u8(0xff); this.u16(s.length); }
+    else { this.u8(0xff); this.u16(0xffff); this.u32(s.length); }
+    if (typeof s === 'string') this.ascii(s);
+    else for (const b of s) this.u8(b);
+  }
+
+  /** UTF-16 で書いた文字列（実際の Ver.4.20 の図面にあった形）。0xFF・0xFFFE のあとに、文字の数と中身 */
+  wstr(s) {
+    this.u8(0xff); this.u16(0xfffe);
+    if (s.length < 0xff) this.u8(s.length);
+    else if (s.length < 0xfffe) { this.u8(0xff); this.u16(s.length); }
+    else { this.u8(0xff); this.u16(0xffff); this.u32(s.length); }
+    for (let i = 0; i < s.length; i++) this.u16(s.charCodeAt(i));
   }
 
   /** CObList の要素数 */
@@ -42,36 +54,49 @@ class Out {
   bytes() { return this.buf.slice(0, this.len); }
 }
 
+/** 書く形式の番号（既定 7.00）。230・300・351・420・600・700 で、ヘッダと図形の並びが変わる */
 const VERSION = 700;
 
-function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []) {
+function header(o, doc) {
+  const { scale = 1, layerNames = {}, groupNames = [], groupScales = [], penColors = [], layerStates = {}, lineTypes = {}, sxfColors = {}, version = VERSION } = doc;
   o.ascii('JwwData.');
-  o.u32(VERSION);
-  o.str('');   // メモ
+  o.u32(version);
+  o.str(doc.memo ?? ''); // メモ
   o.u32(3);    // 用紙 A3
   o.u32(0);    // 書込レイヤグループ
   for (let g = 0; g < 16; g++) {
-    o.u32(g === 0 ? 3 : 2); // 状態（書込・編集可）
+    o.u32(doc.groupStates?.[g] ?? (g === 0 ? 3 : 2)); // 状態（書込・編集可）
     o.u32(0);               // 書込レイヤ
     o.f64(groupScales[g] ?? scale); // 縮尺
     o.u32(0);               // プロテクト
-    for (let l = 0; l < 16; l++) { o.u32(g === 0 && l === 0 ? 3 : 2); o.u32(0); }
+    for (let l = 0; l < 16; l++) { o.u32(layerStates[g * 16 + l] ?? (g === 0 && l === 0 ? 3 : 2)); o.u32(0); }
   }
   o.zeros(14 * 4 + 5 * 4 + 4 + 4 + 8 * 2 + 8 + 4 + 4 + 8 + 8 * 2 + 8 * 2);
   for (let i = 0; i < 256; i++) o.str(layerNames[i] ?? ''); // レイヤ名（グループ × 16 + レイヤ の順）
   for (let i = 0; i < 16; i++) o.str(groupNames[i] ?? '');  // レイヤグループ名
-  o.zeros(8 + 8 + 4 + 8 + 8 + 8 + 4);      // 日影・天空図・2.5D の計算単位
+  o.zeros(8 + 8 + 4 + 8);                  // 日影
+  if (version >= 300) o.zeros(8 + 8);      // 天空図
+  o.zeros(4);                              // 2.5D の計算単位
   o.f64(1); o.f64(0); o.f64(0);             // 画面倍率・原点
   o.zeros(8 * 3);
-  o.zeros(8 * (8 * 3) + 4 * 8 + 8 * 3 + 4 + 8 * 3 + 4);
+  // マークジャンプ（3.00 から 8 個とレイヤグループ、その前は 4 個）と文字の描画状態
+  o.zeros(version >= 300 ? 8 * (8 * 3) + 4 * 8 + 8 * 3 + 4 + 8 * 3 + 4 : 4 * (8 * 3));
   o.zeros(10 * 8 + 8);
-  for (let i = 0; i <= 9; i++) { o.u32(0xffffff); o.u32(1); } // 線色 0〜9 は白
-  o.zeros(10 * (4 + 4 + 8) + 8 * 16 + 5 * 20 + 4 * 16);
+  for (let i = 0; i <= 9; i++) { o.u32(penColors[i] ?? 0xffffff); o.u32(1); } // 線色 0〜9（指定がなければ白）
+  o.zeros(10 * (4 + 4 + 8));
+  // 線種の画面表示の模様 [模様, 1 周期のビット数, ピッチ]。ランダム線（11〜15）は 1 つ 20 バイト
+  const dash = (n) => { const [pattern, unit, pitch] = lineTypes[n] ?? [0, 0, 0]; o.u32(pattern); o.u32(unit); o.u32(pitch); o.u32(pitch); };
+  for (let n = 2; n <= 9; n++) dash(n);
+  o.zeros(5 * 20);
+  for (let n = 16; n <= 19; n++) dash(n);
   o.zeros(4 * 11 + 4 + 4 + 4 * 3 + 8 * 5 + 8 * 4 + 4 + 4);
-  for (let n = 0; n <= 256; n++) { o.u32(0xffffff); o.u32(1); }
-  for (let n = 0; n <= 256; n++) { o.str(''); o.zeros(4 + 4 + 8); }
-  o.zeros(33 * 16);
-  for (let n = 0; n <= 32; n++) { o.str(''); o.zeros(4 + 10 * 8); }
+  if (version >= 420) {
+    // SXF の線色・線種
+    for (let n = 0; n <= 256; n++) { o.u32(sxfColors[n]?.rgb ?? 0xffffff); o.u32(1); }
+    for (let n = 0; n <= 256; n++) { o.str(sxfColors[n]?.name ?? ''); o.zeros(4 + 4 + 8); }
+    for (let n = 0; n <= 32; n++) dash(30 + n);
+    for (let n = 0; n <= 32; n++) { o.str(''); o.zeros(4 + 10 * 8); }
+  }
   o.zeros(10 * (8 * 3 + 4) + 8 * 3 + 4 * 2 + 8 * 2 + 4 + 8 * 3 + 8 * 3);
 }
 
@@ -80,15 +105,23 @@ function header(o, scale = 1, layerNames = {}, groupNames = [], groupScales = []
  * doc: { entities: Entity[], defs?: { no, name?, entities: Entity[] }[], images?: { name, bytes }[] }
  * Entity: { line: [x1, y1, x2, y2], color? } | { text: string, at?: [x, y], angle?, size?, color? } | { ref: defNo, at?: [x, y] }
  *   | { dim: [x1, y1, x2, y2], value: string, size?, textLayer?, color? }（寸法図形。値は寸法線の上の中ほどに書く。color は線・値とも）
- *   | { point: [x, y] } | { solid: [x1, y1, x2, y2, x3, y3, x4, y4] }（4 点を順に回る塗り）
+ *   | { point: [x, y], code?, angle?, scale? }（code があれば点記号＝線種 100）| { solid: [x1, y1, x2, y2, x3, y3, x4, y4] }（4 点を順に回る塗り）
+ *   | { fill: [cx, cy, 半径, 扁平率, 傾き, 始めの角, 開き角, 種別], style: 101〜111 }（円の塗り。種別は -1 外側・0 扇・5 弓・100 全円、105・106 は内側の半径）
  *   | { arc: [cx, cy, 半径, 始めの角, 開き角, 円なら true] }（角はラジアン）
  *   どの図形も layer: [グループ, レイヤ]（既定 [0, 0]）を付けられる。寸法の値だけ別のレイヤにするなら textLayer
  * doc.scale はすべてのレイヤグループの縮尺の分母（既定 1）。doc.groupScales[g] があればそのグループだけその縮尺。
- * doc.layerNames は { グループ × 16 + レイヤ: 名前 }、doc.groupNames はグループ名の配列（どちらも ASCII のみ）
+ * doc.layerNames は { グループ × 16 + レイヤ: 名前 }、doc.groupNames はグループ名の配列（文字の中身と同じく、日本語は Shift_JIS のバイト列で渡す）
+ * doc.layerStates は { グループ × 16 + レイヤ: 状態 }（0 非表示・1 表示のみ・2 編集可・3 書込。省いたものは編集可、0-0 は書込）
+ * 塗りは color: 10 と rgb で任意色。文字は fontType・spacing・font も書ける
+ * doc.version は形式の番号（既定 700）。doc.lineTypes は { 線種: [模様, 1 周期のビット数, ピッチ] }、doc.sxfColors は { 番号: { rgb, name } }（線色 100 + 番号）
+ * doc.wide なら、文字列をすべて UTF-16 で書く（文字の中身も、Shift_JIS のバイト列でなく文字列で渡す）
+ * doc.penColors は線色 0〜9 の画面の色（0x00BBGGRR）。省いたものは白
  */
 export function makeJww(doc) {
   const o = new Out();
-  header(o, doc.scale ?? 1, doc.layerNames ?? {}, doc.groupNames ?? [], doc.groupScales ?? []);
+  o.wide = doc.wide ?? false;
+  const version = doc.version ?? VERSION;
+  header(o, doc);
   // CArchive のクラス番号。新しいクラスはそのときの番号で登録し、クラスと直後のオブジェクトで 2 つ進む
   const classes = new Map();
   let mapCount = 1;
@@ -106,15 +139,17 @@ export function makeJww(doc) {
     }
   };
   const common = (penStyle = 1, color = 1, layer = [0, 0]) => {
-    o.u32(0); o.u8(penStyle); o.u16(color); o.u16(1); o.u16(layer[1] & 15); o.u16(layer[0] & 15); o.u16(0);
+    o.u32(0); o.u8(penStyle); o.u16(color);
+    if (version >= 351) o.u16(1); // 線幅
+    o.u16(layer[1] & 15); o.u16(layer[0] & 15); o.u16(0);
   };
   /** 文字の中身（CDataMoji の共通部より後ろ）。始点・角度（度）・字の高さ */
-  const textBody = (str, x, y, angle = 0, size = 2.5) => {
+  const textBody = (str, x, y, angle = 0, size = 2.5, more = {}) => {
     const w = str.length * size * 0.8;
     const a = (angle * Math.PI) / 180;
     o.f64(x); o.f64(y); o.f64(x + Math.cos(a) * w); o.f64(y + Math.sin(a) * w);
-    o.u32(1); o.f64(size * 0.8); o.f64(size); o.f64(0); o.f64(angle);
-    o.str('');
+    o.u32(more.fontType ?? 1); o.f64(size * 0.8); o.f64(size); o.f64(more.spacing ?? 0); o.f64(angle);
+    o.str(more.font ?? '');
     o.str(str);
   };
   const entity = (e) => {
@@ -131,14 +166,22 @@ export function makeJww(doc) {
       o.f64(cx); o.f64(cy); o.f64(rad); o.f64(st); o.f64(sw); o.f64(tilt); o.f64(flat); o.u32(circle ? 1 : 0);
     } else if (e.point) {
       tag('CDataTen');
-      common(1, e.color ?? 1, L);
-      o.f64(e.point[0]); o.f64(e.point[1]); o.u32(0);
+      common(e.code === undefined ? 1 : 100, e.color ?? 1, L);
+      o.f64(e.point[0]); o.f64(e.point[1]); o.u32(e.temporary ? 1 : 0);
+      if (e.code !== undefined) { o.u32(e.code); o.f64(e.angle ?? 0); o.f64(e.scale ?? 1); }
     } else if (e.solid) {
       const [x1, y1, x2, y2, x3, y3, x4, y4] = e.solid;
       tag('CDataSolid');
       common(1, e.color ?? 1, L);
       // 格納順は 第1点 -> 第4点 -> 第2点 -> 第3点
       for (const v of [x1, y1, x4, y4, x2, y2, x3, y3]) o.f64(v);
+      if (e.color === 10) o.u32(e.rgb ?? 0);
+    } else if (e.fill) {
+      const [cx, cy, rad, flat, tilt, start, sweep, kind] = e.fill;
+      tag('CDataSolid');
+      common(e.style, e.color ?? 1, L);
+      for (const v of [cx, cy, rad, flat, tilt, start, sweep, kind]) o.f64(v);
+      if (e.color === 10) o.u32(e.rgb ?? 0);
     } else if (e.dim) {
       const [x1, y1, x2, y2] = e.dim;
       const size = e.size ?? 2.5;
@@ -154,6 +197,7 @@ export function makeJww(doc) {
       common(1, C, L);
       common(1, C, L); for (const v of e.dim) o.f64(v);       // 寸法線
       common(0, C, TL); textBody(e.value, tx, ty, (a * 180) / Math.PI, size); // 寸法値
+      if (version < 420) return;
       // Ver.4.20 以降：SXF の種類・補助線 2 本・矢印 2 点・基準点 2 点
       o.u16(0);
       const ext = e.ext ?? 4;
@@ -168,7 +212,7 @@ export function makeJww(doc) {
       tag('CDataMoji');
       common(0, e.color ?? 1, L);
       if (e.angle !== undefined || e.size !== undefined) {
-        textBody(e.text, x, y, e.angle ?? 0, e.size ?? 2.5);
+        textBody(e.text, x, y, e.angle ?? 0, e.size ?? 2.5, e);
       } else {
         o.f64(x); o.f64(y); o.f64(x + 10); o.f64(y);
         o.u32(1); o.f64(2.5); o.f64(2.5); o.f64(0); o.f64(0);
@@ -198,7 +242,8 @@ export function makeJww(doc) {
     o.count(d.entities.length);
     for (const e of d.entities) entity(e);
   }
-  // 末尾：同梱画像の数（画像がなければ 0）と、画像ごとの名前・大きさ・中身
+  if (version < 700) return o.bytes();
+  // 末尾（7.00 から）：同梱画像の数（画像がなければ 0）と、画像ごとの名前・大きさ・中身
   const images = doc.images ?? [];
   o.u32(images.length);
   for (const img of images) {

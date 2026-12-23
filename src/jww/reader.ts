@@ -4,6 +4,7 @@
  */
 
 const SJIS = new TextDecoder('shift_jis');
+const UTF16 = new TextDecoder('utf-16le');
 
 export class Reader {
   readonly view: DataView;
@@ -80,6 +81,14 @@ export class Reader {
     return s;
   }
 
+  /** n バイトを UTF-16（リトルエンディアン）として読む */
+  private utf16(n: number): string {
+    this.need(n);
+    const s = UTF16.decode(this.bytes.subarray(this.pos, this.pos + n));
+    this.pos += n;
+    return s;
+  }
+
   /** ASCII として n バイト読む（クラス名など） */
   ascii(n: number): string {
     this.need(n);
@@ -90,13 +99,24 @@ export class Reader {
   }
 
   /**
-   * JWW の文字列。長さ 1 バイト、0xFF なら続く WORD が実長。
-   * 文字コードは Shift-JIS。
+   * JWW の文字列（MFC の CString の書き方）。長さ 1 バイト、0xFF なら続く WORD が実長、それも 0xFFFF なら続く DWORD が実長。
+   * 文字コードは Shift-JIS。続く WORD が 0xFFFE なら UTF-16 で書かれた文字列の印で、長さ（文字の数）を初めから読み直す
+   * （公開されている JWW の説明には無いが、実際の Ver.4.20 の図面で見つかった書き方）
    */
   str(): string {
-    const b = this.u8();
-    if (b === 0) return '';
-    const len = b === 0xff ? this.u16() : b;
+    let len = this.u8();
+    if (len === 0) return '';
+    let wide = false;
+    if (len === 0xff) {
+      len = this.u16();
+      if (len === 0xfffe) {
+        wide = true;
+        len = this.u8();
+        if (len === 0xff) len = this.u16();
+      }
+      if (len === 0xffff) len = this.u32();
+    }
+    if (wide) return this.utf16(len * 2);
     const s = this.raw(len);
     // Shift-JIS にない文字は、Jw_cad が "\U+01B0" のような形で書き込んでいる
     return s.includes('\\U+') ? s.replace(/\\U\+([0-9A-Fa-f]{4})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s;
