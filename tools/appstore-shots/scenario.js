@@ -88,7 +88,7 @@
 
   // ---- 追加の場面（SHOT_SET=new のときだけ）：レイヤ・線色ごとの表示と、「全体」→「前の範囲」 ----
   async function runNew() {
-    await waitFor(() => app() && visible('welcome'));
+    await waitFor(() => app() && visible('welcome'), 180000);
     await sleep(800);
     await click('btn-sample');
     await waitFor(() => $('title').textContent.endsWith('.jww'));
@@ -194,7 +194,7 @@
   }
 
   async function run() {
-    await waitFor(() => app() && visible('welcome'));
+    await waitFor(() => app() && visible('welcome'), 180000);
     const wide = app().cssW > 700; // iPad
     // 下の寸法の列を画面の幅いっぱいにする倍率（iPad は画面が広いので控えめ）
     const F = wide ? 1.5 : 1.9;
@@ -391,7 +391,7 @@
 
   /** 白背景の 02 だけを撮る（SHOT_SET=v16w） */
   async function runWhite() {
-    await waitFor(() => app() && visible('welcome'));
+    await waitFor(() => app() && visible('welcome'), 180000);
     await sleep(800);
     await click('btn-sample', 0);
     await waitFor(() => $('title').textContent.endsWith('.jww') && $('loading').classList.contains('hidden'));
@@ -405,7 +405,7 @@
   }
 
   async function runV14() {
-    await waitFor(() => app() && visible('welcome'));
+    await waitFor(() => app() && visible('welcome'), 180000);
     const wide = app().cssW > 700; // iPad
     const F = wide ? 1.5 : 1.9;
     const zoomBottom = () => setView(F, 41, 4);
