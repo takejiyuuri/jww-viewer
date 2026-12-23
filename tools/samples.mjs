@@ -5,7 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
-const samplesDir = path.join(root, 'samples');
+/**
+ * 図面を置くフォルダ。ふだんは samples/。自動の見張り（check-all.mjs）は、その場で作った合成の図面だけを使うので
+ * 環境変数 JWW_SAMPLES_DIR で別のフォルダを渡す（手元の実務の図面が混ざると、流すたびに中身が変わるため）
+ */
+export const samplesDir = process.env.JWW_SAMPLES_DIR ? path.resolve(process.env.JWW_SAMPLES_DIR) : path.join(root, 'samples');
 
 /** フォルダの中で、名前が re に合うものを名前順に返す（フォルダがなければ空） */
 function listDir(dir, re) {

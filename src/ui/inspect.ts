@@ -227,6 +227,25 @@ export function kindLabel(scene: Scene, i: number): string {
   return KIND_LABEL[kind] ?? '図形';
 }
 
+/** 「読めた所だけ」の図面で、図形 i の長さを出してよいか（縮尺と座標を確かめられたか。作業4、D-218） */
+function lengthSure(scene: Scene, i: number): boolean {
+  const t = scene.trust;
+  if (!t) return true;
+  if (!t.groups[scene.entities.group[i]]) return false;
+  const u = t.unsure;
+  if (!u) return true;
+  let lo = 0, hi = u.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (u[m] < i) lo = m + 1;
+    else hi = m;
+  }
+  return u[lo] !== i;
+}
+
+/** 長さを表す行の見出し（describeEntity が付けるもの） */
+const LENGTH_LABELS = new Set(['長さ', '長径', '半径', '円弧の長さ', '寸法線の長さ']);
+
 /**
  * 図形の属性を、画面に並べる行の形で返す。
  * 長さや半径は、その図形の縮尺（寸法は寸法そのもののレイヤグループ）を掛けた実寸で出す。
@@ -327,6 +346,11 @@ export function describeEntity(
     }
     default:
       break;
+  }
+
+  // 作業4：縮尺か座標を確かめられない図形の長さは、値を出さない
+  if (!lengthSure(scene, i)) {
+    for (const r of rows) if (LENGTH_LABELS.has(r.label)) r.html = '確かめられません <span class="sub">図面がこわれているため</span>';
   }
 
   // 部品

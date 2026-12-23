@@ -5,6 +5,7 @@
 // 描画データが改善前と 1 バイトも変わらないことは、改善前後の Scene の指紋を比べて別に確かめる
 import { deflateRawSync } from 'node:zlib';
 import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Buf } from '../src/render/builder.ts';
 import { drawingsInZip } from '../src/jww/zip.ts';
@@ -13,6 +14,7 @@ import { parseJww, parseJwwIndexed } from '../src/jww/parser.ts';
 import { DEEP_WARNING, TRUNCATED_WARNING, buildScene, type Scene } from '../src/render/geometry.ts';
 import { buildInfo, entityCounts } from '../src/jww/info.ts';
 import { makeJww } from './jww-synth.mjs';
+import { samplesDir } from './samples.mjs';
 import { SnapIndex, VISIT_LIMIT, curveIndex, curveIndexArray } from '../src/measure/snap.ts';
 import { joinTangents, joinTangentsRange } from '../src/render/renderer.ts';
 
@@ -356,7 +358,7 @@ const digest = (s: Scene): string => {
   const synth = makeJww({ entities: many, defs: [{ no: 3, entities: [{ arc: [0, 0, 2, 0, Math.PI * 2, true] }] }] }) as Uint8Array;
   scenes.push(['合成（円・円弧・部品の中の円）', (await loadDrawing(synth.slice().buffer, 's.jww')).scene]);
   for (const f of ['a-ruishin.jww', 'b-synth.jww', 'large/JWW_test_50MB.jww']) {
-    const file = fileURLToPath(new URL(`../samples/${f}`, import.meta.url));
+    const file = path.join(samplesDir, f);
     if (!existsSync(file)) { console.log(`SKIP: ${f}`); continue; }
     const b = readFileSync(file);
     scenes.push([f, (await loadDrawing(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), f)).scene]);
