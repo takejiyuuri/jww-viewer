@@ -110,3 +110,57 @@ workflows:
         # 社外のテスターにも配るときだけ、App Store Connect の TestFlight → テスト情報（説明・連絡先など）を入れてから
         # true にして beta_groups を足す（社外向けは毎回 Beta App Review の審査がある）
         submit_to_testflight: false
+
+  # ---- App Store の掲載画像の実画面と、プレビュー動画（1.6.0）をシミュレータで撮る ----
+  # 撮影専用。TestFlight・App Store Connect には何も送らず、署名・API キーも使わない。
+  # アプリの中身は 1.6.0（d6b0b55）と同じで、撮影用ビルドにだけ自動手順と撮影用の見本の図面を入れる。
+  ios-store-media-v16:
+    name: App Store 撮影（1.6.0 の画像と動画：iPhone 16 Plus と iPad Pro 13インチ）
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      node: 22
+      xcode: latest
+    scripts:
+      - name: npm の依存を入れる
+        script: npm ci
+      - name: 撮影用の Web をビルドする（画像用と動画用の自動手順を別々に入れる）
+        script: |
+          NODE_ENV=development npx vite build
+          cp -R dist dist-video
+          SHOT_SET=v16 node tools/appstore-shots/inject.mjs dist
+          node tools/appstore-video/inject.mjs dist-video
+      - name: 画像用と動画用のアプリをシミュレータ向けにビルドする（署名なし）
+        script: |
+          set -eo pipefail
+          build() {
+            npx cap sync ios
+            xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+              -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build
+          }
+          build
+          mkdir -p build/shots build/video
+          cp -R build/derived/Build/Products/Debug-iphonesimulator/App.app build/shots/App.app
+          rm -rf dist && mv dist-video dist
+          build
+          cp -R build/derived/Build/Products/Debug-iphonesimulator/App.app build/video/App.app
+          grep -q shot-scenario build/shots/App.app/public/index.html
+          grep -q video-scenario build/video/App.app/public/index.html
+      - name: iPhone 16 Plus（1290×2796）で撮る
+        script: SHOT_APP=build/shots/App.app SHOT_DEVICE="iPhone 16 Plus" SHOT_LABEL=iphone_v16 tools/appstore-shots/run-sim.sh
+        ignore_failure: true
+      - name: iPad Pro 13インチ（2064×2752）で撮る
+        script: SHOT_APP=build/shots/App.app SHOT_DEVICE="iPad Pro 13-inch" SHOT_LABEL=ipad_v16 tools/appstore-shots/run-sim.sh
+        ignore_failure: true
+      - name: iPhone 16 Plus で録画する
+        script: SHOT_APP=build/video/App.app SHOT_DEVICE="iPhone 16 Plus" SHOT_LABEL=iphone tools/appstore-video/run-video.sh
+        ignore_failure: true
+      - name: iPad Pro 13インチで録画する
+        script: SHOT_APP=build/video/App.app SHOT_DEVICE="iPad Pro 13-inch" SHOT_LABEL=ipad tools/appstore-video/run-video.sh
+        ignore_failure: true
+    artifacts:
+      - screenshots/**/*.png
+      - screenshots/**/*.txt
+      - videos/**/*.mov
+      - videos/**/*.png
+      - videos/**/*.txt
