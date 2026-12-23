@@ -209,6 +209,8 @@ export interface JwwTrust {
   /** 座標を確かめられない図形の数と、読めた図形の数（いちばん外側だけ） */
   doubtful: number;
   total: number;
+  /** 描画用データの図形のうち、座標を確かめられないものの番号（小さい順。部品の中の図形も含む。buildScene が入れる） */
+  unsure?: Uint32Array;
 }
 
 export interface JwwDocument {

@@ -800,6 +800,8 @@ export class Builder {
    * 吸着点と曲線の式を積まず、線分の吸着の印を消す。部品の入れ子で重ねて呼べるよう、数で持つ
    */
   muted = 0;
+  /** muted のあいだに書き出した図形の番号（小さい順） */
+  readonly unsure: number[] = [];
   private none: Partial<Record<MissingKind, number>> = {};
   private part: Partial<Record<MissingKind, number>> = {};
   private deep = 0;
@@ -865,6 +867,7 @@ export class Builder {
     // 閉じないまま次の図形を書き始めた（図形の順に線分が並ぶ前提が崩れる）なら、範囲の欄を持つ形に切り替える
     if (this.open && !this.entLineStart) this.keepRanges();
     this.cur = this.entKind.len;
+    if (this.muted > 0) this.unsure.push(this.cur);
     this.open = true;
     this.curLineStart = this.vLen;
     this.curTriStart = this.triEntity.len;

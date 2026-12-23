@@ -483,7 +483,7 @@ export function buildScene(doc: JwwDocument | JwwIndexedDocument, release = fals
     info.paper = { minX: paper.minX - ox, maxX: paper.maxX - ox, minY: paper.minY - oy, maxY: paper.maxY - oy };
   }
   const scene = finishScene(b, shift ? { ...info, origin: shift, farByOrigin: true } : info);
-  if ('trust' in doc && doc.trust) scene.trust = doc.trust;
+  if ('trust' in doc && doc.trust) scene.trust = { ...doc.trust, unsure: Uint32Array.from(b.unsure) };
   return scene;
 }
 
