@@ -38,9 +38,13 @@ UDID=$(pick "$DEVICE")
 [ -z "$UDID" ] && [ "$DEVICE" = "iPad Pro 13-inch" ] && UDID=$(pick "iPad Air 13-inch")
 if [ -z "$UDID" ]; then
   TYPE=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; a=json.load(sys.stdin)["devicetypes"]; t=[x for x in a if x["name"]==sys.argv[1]] or [x for x in a if sys.argv[1] in x["name"]]; print(t[-1]["identifier"] if t else "")' "$DEVICE")
-  RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and x["platform"]=="iOS"]; print(r[-1]["identifier"] if r else "")')
-  echo "== $DEVICE が無いので作ります: $TYPE / $RUNTIME"
-  UDID=$(xcrun simctl create "video-$LABEL" "$TYPE" "$RUNTIME")
+  # 機種に合う iOS を新しい順に試す（ほかの機種専用の iOS が入っている撮影用の機械があるため）
+  RUNTIMES=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("isAvailable") and x["platform"]=="iOS"]; t=sys.argv[1]; r=[x for x in r if any(d.get("identifier")==t for d in x.get("supportedDeviceTypes",[]))] or r; print("\n".join(x["identifier"] for x in reversed(r)))' "$TYPE")
+  for RUNTIME in $RUNTIMES; do
+    echo "== $DEVICE が無いので作ります: $TYPE / $RUNTIME"
+    UDID=$(xcrun simctl create "video-$LABEL" "$TYPE" "$RUNTIME") && [ -n "$UDID" ] && break
+    UDID=""
+  done
 fi
 [ -z "$UDID" ] && { echo "シミュレータが見つかりません"; exit 1; }
 echo "== 使うシミュレータ: $UDID"
