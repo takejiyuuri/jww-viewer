@@ -20,9 +20,12 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => { if (m.text().startsWith('[video]')) console.log(m.text()); });
 let done;
 const finished = new Promise((r) => { done = r; });
-await page.exposeFunction('__shotHost', async (name) => { if (name === 'FINISHED' || name === 'ERROR') done(name); });
+await page.exposeFunction('__shotHost', async (name) => {
+  if (/^F\d/.test(name)) await page.screenshot({ path: `${out}/${name}.png` });
+  if (name === 'FINISHED' || name === 'ERROR') done(name);
+});
 await page.goto(srv.url, { waitUntil: 'networkidle' });
-const result = await Promise.race([finished, new Promise((r) => setTimeout(() => r('TIMEOUT'), 120000))]);
+const result = await Promise.race([finished, new Promise((r) => setTimeout(() => r('TIMEOUT'), 600000))]);
 await page.screenshot({ path: `${out}/last.png` });
 await context.close();
 await browser.close();

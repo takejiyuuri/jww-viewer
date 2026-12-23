@@ -229,3 +229,40 @@ workflows:
       - videos/**/*.mov
       - videos/**/*.png
       - videos/**/*.txt
+
+  # 1.6.0 のプレビュー動画を 1/30 秒ずつコマ撮りする（録画だとシミュレータが遅くてカクカクするため）
+  ios-store-media-v16s:
+    name: App Store 撮影（1.6.0 の 動画のコマ撮り：iPhone 16 Plus と iPad Pro 13インチ）
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      node: 22
+      xcode: latest
+    scripts:
+      - name: npm の依存を入れる
+        script: npm ci
+      - name: 撮影用の Web をビルドして自動手順を入れる
+        script: |
+          NODE_ENV=development npx vite build
+          VIDEO_SCENARIO=scenario-steps.js node tools/appstore-video/inject.mjs dist
+      - name: シミュレータ向けにビルドする（署名なし）
+        script: |
+          set -eo pipefail
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build
+          mkdir -p build/video
+          cp -R build/derived/Build/Products/Debug-iphonesimulator/App.app build/video/App.app
+          grep -q video-scenario build/video/App.app/public/index.html
+      - name: コマをまとめる道具（ffmpeg）を用意する
+        script: which ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+      - name: iPhone 16 Plus でコマ撮りする
+        script: SHOT_APP=build/video/App.app SHOT_DEVICE="iPhone 16 Plus" SHOT_LABEL=iphone tools/appstore-video/run-steps.sh
+        ignore_failure: true
+      - name: iPad Pro 13インチでコマ撮りする
+        script: SHOT_APP=build/video/App.app SHOT_DEVICE="iPad Pro 13-inch" SHOT_LABEL=ipad tools/appstore-video/run-steps.sh
+        ignore_failure: true
+    artifacts:
+      - videos/**/*.mkv
+      - videos/**/*.png
+      - videos/**/*.txt
