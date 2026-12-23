@@ -373,6 +373,37 @@
   /** 計測の点を「1 点戻す」で全部戻す（「すべて消去」だと「元に戻す」の帯が残るため） */
   const clearPts = async () => { for (let i = 0; i < 12 && app().points.length; i++) await click('btn-undo', 250); };
 
+  /** 1.6.0 の 02（白背景の実画面）：距離を測ったまま、「色・背景」で背景を白にして撮る。終わったら黒に戻す */
+  async function whiteDistance() {
+    const bg = async (value) => {
+      await click('btn-display', 800);
+      $('seg-bg').querySelector(`[data-value=${value}]`).click();
+      await sleep(1200);
+      await click('btn-display-close', 800);
+    };
+    await bg('light');
+    await sleep(HINT_MS);
+    await log(`white distance: bg ${document.body.dataset.bg} ${readout()}`);
+    await rects('W2_distance_light', ['readout', 'measure-panel', 'toolbar']);
+    await shot('W2_distance_light');
+    await bg('dark');
+  }
+
+  /** 白背景の 02 だけを撮る（SHOT_SET=v16w） */
+  async function runWhite() {
+    await waitFor(() => app() && visible('welcome'));
+    await sleep(800);
+    await click('btn-sample', 0);
+    await waitFor(() => $('title').textContent.endsWith('.jww') && $('loading').classList.contains('hidden'));
+    await sleep(8000); // 上に iPadOS のお知らせが残っていても消えるまで待つ
+    await refit();
+    await setView(1.25, 41, 31);
+    for (const [x, y] of [[X[0], Y[0]], [X[2], Y[0]], [X[5], Y[0]]]) await tapW(x, y);
+    await sleep(HINT_MS);
+    await log(`distance ${readout()}`);
+    await whiteDistance();
+  }
+
   async function runV14() {
     await waitFor(() => app() && visible('welcome'));
     const wide = app().cssW > 700; // iPad
@@ -489,6 +520,7 @@
     await log(`distance ${readout()}`);
     await rects('P2_distance', ['readout', 'measure-panel', 'toolbar']);
     await shot('P2_distance');
+    if (window.__SHOT_SET === 'v16') await whiteDistance();
     await clearPts();
     await sleep(HINT_MS);
 
@@ -577,7 +609,7 @@
     }
   }
 
-  ({ new: runNew, v10: runV10, v14: runV14, v16: runV14 }[window.__SHOT_SET] || run)().then(() => shot('FINISHED')).catch(async (e) => {
+  ({ new: runNew, v10: runV10, v14: runV14, v16: runV14, v16w: runWhite }[window.__SHOT_SET] || run)().then(() => shot('FINISHED')).catch(async (e) => {
     await log(`ERROR ${e && e.stack ? e.stack : e}`);
     try { await shot('ERROR'); } catch { /* 外側が時間切れで止める */ }
   });

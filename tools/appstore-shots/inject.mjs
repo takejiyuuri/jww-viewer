@@ -14,7 +14,7 @@ copyFileSync(path.join(here, 'shot-sample.zip'), path.join(dist, 'shot-sample.zi
 copyFileSync(path.join(here, 'layer-drawing.jww'), path.join(dist, 'shot-layers.jww'));
 const src = readFileSync(html, 'utf8');
 // 撮る場面の組（SHOT_SET=new なら追加の場面だけ、v10 ならすべての場面と 09・10 用の場面）
-const set = ['new', 'v10', 'v14', 'v16'].includes(process.env.SHOT_SET) ? process.env.SHOT_SET : 'all';
+const set = ['new', 'v10', 'v14', 'v16', 'v16w'].includes(process.env.SHOT_SET) ? process.env.SHOT_SET : 'all';
 if (!src.includes('shot-scenario.js')) {
   writeFileSync(html, src.replace('</body>', `<script>window.__SHOT_SET = '${set}';</script>\n<script src="./shot-scenario.js"></script>\n</body>`));
 }

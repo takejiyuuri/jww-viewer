@@ -164,3 +164,37 @@ workflows:
       - videos/**/*.mov
       - videos/**/*.png
       - videos/**/*.txt
+
+  # 1.6.0 の 02 番（白背景で距離を測った画面）だけを、ios-store-media-v16 と同じ機種で撮り足す
+  ios-store-media-v16w:
+    name: App Store 撮影（1.6.0 の白背景の 1 場面：iPhone 16 Plus と iPad Pro 13インチ）
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+      xcode: latest
+    scripts:
+      - name: npm の依存を入れる
+        script: npm ci
+      - name: 撮影用の Web をビルドして自動手順を入れる
+        script: |
+          NODE_ENV=development npx vite build
+          SHOT_SET=v16w node tools/appstore-shots/inject.mjs dist
+      - name: シミュレータ向けにビルドする（署名なし）
+        script: |
+          set -eo pipefail
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build
+          mkdir -p build/shots
+          cp -R build/derived/Build/Products/Debug-iphonesimulator/App.app build/shots/App.app
+          grep -q shot-scenario build/shots/App.app/public/index.html
+      - name: iPhone 16 Plus（1290×2796）で撮る
+        script: SHOT_APP=build/shots/App.app SHOT_DEVICE="iPhone 16 Plus" SHOT_LABEL=iphone_v16w tools/appstore-shots/run-sim.sh
+        ignore_failure: true
+      - name: iPad Pro 13インチ（2064×2752）で撮る
+        script: SHOT_APP=build/shots/App.app SHOT_DEVICE="iPad Pro 13-inch" SHOT_LABEL=ipad_v16w tools/appstore-shots/run-sim.sh
+        ignore_failure: true
+    artifacts:
+      - screenshots/**/*.png
+      - screenshots/**/*.txt
