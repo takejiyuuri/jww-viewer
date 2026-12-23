@@ -134,7 +134,7 @@
   const DIM_Y = -13; // 下の連続寸法の寸法線
 
   async function run() {
-    await waitFor(() => app() && !$('welcome').classList.contains('hidden'));
+    await waitFor(() => app() && !$('welcome').classList.contains('hidden'), 180000); // シミュレータの立ち上がりが遅いことがあるので、最初だけ長めに待つ
     makeFinger();
     await sleep(1500);
     await signal('REC_START');

@@ -198,3 +198,34 @@ workflows:
     artifacts:
       - screenshots/**/*.png
       - screenshots/**/*.txt
+
+  # 1.6.0 の iPad のプレビュー動画だけを撮り直す（ios-store-media-v16 の最後の手順と同じ）
+  ios-store-media-v16v:
+    name: App Store 撮影（1.6.0 の iPad の動画だけ）
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+      xcode: latest
+    scripts:
+      - name: npm の依存を入れる
+        script: npm ci
+      - name: 撮影用の Web をビルドして自動手順を入れる
+        script: |
+          NODE_ENV=development npx vite build
+          node tools/appstore-video/inject.mjs dist
+      - name: シミュレータ向けにビルドする（署名なし）
+        script: |
+          set -eo pipefail
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build
+          mkdir -p build/video
+          cp -R build/derived/Build/Products/Debug-iphonesimulator/App.app build/video/App.app
+          grep -q video-scenario build/video/App.app/public/index.html
+      - name: iPad Pro 13インチで録画する
+        script: SHOT_APP=build/video/App.app SHOT_DEVICE="iPad Pro 13-inch" SHOT_LABEL=ipad tools/appstore-video/run-video.sh
+    artifacts:
+      - videos/**/*.mov
+      - videos/**/*.png
+      - videos/**/*.txt
