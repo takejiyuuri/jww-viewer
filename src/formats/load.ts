@@ -3,17 +3,33 @@ import { parseJwwIndexed } from '../jww/parser.ts';
 import { buildScene, type Scene } from '../render/geometry.ts';
 import { finishTimes } from '../render/builder.ts';
 import { buildInfo, entityCounts } from '../jww/info.ts';
+import type { JwwCut } from '../jww/types.ts';
 import type { LoadedInfo } from './info.ts';
 import { detectFormat, unsupportedReason } from './detect.ts';
 
+/**
+ * 開けなかった JWW が、途中までなら読めるか（作業4 の試作）。図形が 1 つも読めなければ null。
+ * 数えるだけで、描画用データは作らない
+ */
+export function readableCut(buffer: ArrayBuffer): JwwCut | null {
+  try {
+    const cut = parseJwwIndexed(buffer, true).cut;
+    return cut && cut.read > 0 ? cut : null;
+  } catch {
+    return null;
+  }
+}
+
+/** partial は、JWW の途中で読めなくなったら、そこまでの図形で開くか（作業4 の試作） */
 export async function loadDrawing(
   buffer: ArrayBuffer, name: string, format = detectFormat(new Uint8Array(buffer, 0, Math.min(4096, buffer.byteLength)), name),
+  partial = false,
 ): Promise<{ scene: Scene; info: LoadedInfo }> {
   if (format === 'jww') {
     const t0 = performance.now();
     // 2 回読み：1 回目は図形の場所だけを覚え、描画用データに変えるときに 1 つずつ読み直す
     // （線 1 本ごとの入れ物を並べた図形の一覧を作らない。結果は 1 回で読んだときと同じ）
-    const doc = parseJwwIndexed(buffer);
+    const doc = parseJwwIndexed(buffer, partial);
     const t1 = performance.now();
     const counts = entityCounts(doc);
     // 場所の一覧と部品の定義は、描画用データに変え終えたら使わないので、その場で手放す

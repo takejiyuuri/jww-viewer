@@ -255,12 +255,55 @@ const inPage = async (arg) => {
   for (const c of CONFIGS) {
     for (const [zl, mv] of views) {
       for (const [sl, sp] of speeds) {
-        await runOne(c, zl, mv, sp, FR, LIGHT ? (c.key === 'all' || c.key === 'm3' ? 3 : 0) : 1);
+        // M-2 の作る時間は時計で測るので、パソコンが混んでいると、作る手順の途中でこのページが待たされた分まで入る（2026-12-25 に、
+        // 混んだ状態を作って 23.7ms を再現。空いていれば超過は 1ms まで）。上限を超えたら同じ条件を 2 回までやり直し、3 回とも超えたら NG。
+        // 上限で必ずやめることは、下の 1b で、混み具合に左右されない時計を使って確かめる
+        const cmp = LIGHT ? (c.key === 'all' || c.key === 'm3' ? 3 : 0) : 1;
+        const over = [];
+        for (let k = 0; ; k++) {
+          await runOne(c, zl, mv, sp, FR, cmp);
+          const ms = out.runs[out.runs.length - 1].finish.ms.max;
+          if (!(ms > 21)) break;
+          over.push(ms);
+          if (k === 2) break;
+          // 絵が違ったこまがあれば、やり直しで消さずに残す
+          if (out.runs[out.runs.length - 1].bad) break;
+          out.runs.pop();
+        }
+        out.runs[out.runs.length - 1].over = over;
         out.runs[out.runs.length - 1].sl = sl;
       }
     }
   }
   const all = CONFIGS.find((c) => c.key === 'all') ?? CONFIGS[CONFIGS.length - 1];
+  // 1b. M-2 は上限の時間で必ずやめる：時計を「見るたびに決まった分だけ進む時計」に替えて、混み具合に関係なく同じ結果になるように確かめる。
+  //     まず、ほとんど進まない時計で作り終えるまでに時計を何回見るかを数える（ふだんの 1 こま分 4ms のうちに作り終わる）。次に、
+  //     作り終えるまでに上限の 7 割かかる進み方（4ms では終わらず M-2 が作り終える）と、2 倍かかる進み方（上限が途中で来る）で同じことをする
+  {
+    const wallNow = performance.now;
+    const once = (inc) => {
+      rMag.setCullIndex(index, scene);
+      rMag.draw(v0, DPR);
+      const [x, y] = insetXY(), v = fingerPath(v0, 8 * DPR, 1)[0];
+      rMag.resetMagStats();
+      rMag.drawInset(v, x, y, S, S, DPR); // 拡大鏡の表の置き場ができる（全部を描く時間が分からないので、ここでは作り終えない）
+      rMag.cullInfo.inset.reset(true);
+      rMag['insetCost'] = { key: rMag['insetKey'](v), ms: 1e6 };
+      rMag.resetMagStats();
+      let clock = 1e6, n = 0;
+      performance.now = () => { n++; clock += inc; return clock; };
+      try { rMag.drawInset(v, x, y, S, S, DPR); } finally { performance.now = wallNow; }
+      const m = rMag.magStats, r = { n, how: rMag.lastInset.how, tries: m.finishTries, miss: m.finishMiss, ms: m.finishMs[m.finishMs.length - 1] ?? null };
+      readInset(B);
+      rFull.draw(v0, DPR); rFull.drawInset(v, x, y, S, S, DPR); readInset(A);
+      return { ...r, bad: ndiff(A, B), lit: litOf(A) };
+    };
+    applyCfg({ key: 'm2', finish: true });
+    await settleMain(v0);
+    const n = once(1e-6).n;
+    const inc = (2 * drawTune.magFinishMs) / n;
+    out.misc.limit = { n, free: once((0.7 * drawTune.magFinishMs) / n), inc, cut: once(inc), max: drawTune.magFinishMs };
+  }
   if (RUNS_ONLY) return out;
   // 2. 広い範囲が多すぎて小さい範囲に替える（拡大鏡の表の上限を小さくして起こす）
   {
@@ -389,8 +432,15 @@ for (const f of files) {
         + `、表づくりの超過 最大 ${x.maxOver}ms、拡大鏡の表 GPU 最大 ${x.insetPeakMB}MB・本体 ${x.insetCpuMB}MB、画面用の表 GPU 最大 ${x.mainPeakMB}MB`
         + `${x.compared ? `、比べた ${x.compared} こま` : ''}`);
       if (x.compared) check(`${label} ${c.label} ${x.zl}・指${x.sl}：拡大鏡の中が全部を描いた絵と 1 画素も違わない`, x.bad === 0 && x.lit > 0, { bad: x.bad, worst: x.worst, lit: x.lit });
-      if (x.finish.tries) check(`${label} ${c.label} ${x.zl}・指${x.sl}：M-2 の作る時間が上限 20ms（＋1ms のゆとり）を超えない`, x.finish.ms.max <= 21, x.finish.ms);
+      if (x.finish.tries) check(`${label} ${c.label} ${x.zl}・指${x.sl}：M-2 の作る時間が上限 20ms（＋1ms のゆとり）を超えない`, x.finish.ms.max <= 21, { ...x.finish.ms, over: x.over });
+      if (x.over?.length) console.log(`    （上限を超えたので同じ条件をやり直した：${x.over.join('・')}ms）`);
     }
+  }
+  {
+    const q = r.misc.limit;
+    console.log(`  [上限で必ずやめる] 決まった分だけ進む時計：作り終えるまで時計を見る回数 ${q.n}、上限の 7 割で終わる進み方では ${q.free.ms?.toFixed(2)}ms で ${q.free.how}、上限が半ばに来る進み方（1 回 ${q.inc.toFixed(3)}ms）では ${q.cut.ms?.toFixed(2)}ms でやめて ${q.cut.how}`);
+    check(`${label} M-2 は時間があれば作り終え、絵は全部を描いたものと同じ`, q.free.how === 'finish' && q.free.tries === 1 && q.free.miss === 0 && q.free.bad === 0 && q.free.lit > 0, q.free);
+    check(`${label} M-2 は上限の時間が来たら必ずやめて全部を描く（来てから時計を見るのは 6 回まで）、絵は同じ`, q.n >= 20 && q.cut.how === 'full' && q.cut.miss === 1 && q.cut.ms >= q.max && q.cut.ms <= q.max + 6 * q.inc && q.cut.bad === 0, q);
   }
   if (!RUNS_ONLY) {
   const fb = r.misc.fallback;

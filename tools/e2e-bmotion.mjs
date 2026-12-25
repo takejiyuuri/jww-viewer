@@ -346,17 +346,40 @@ for (const f of files) {
   } else {
     const vp = page.viewportSize();
     const cx = Math.round(vp.width / 2), cy = Math.round(vp.height / 2);
-    const hows = [];
-    await page.mouse.move(cx, cy);
-    await page.mouse.down();
-    for (let k = 1; k <= 8; k++) {
-      // 1 回目で 8 画素を超えて動かす（長押しにしない）
-      await page.mouse.move(cx + k * 12, cy + k * 8);
-      await page.waitForTimeout(40);
-      hows.push(await page.evaluate(() => (window.__jww).renderer.lastFrame.how));
-    }
-    await page.mouse.up();
-    await page.waitForTimeout(250);
+    // パソコンが混んで指の動きの間が空くと、アプリは「指を止めた」と見て正確な絵に戻す（S-1：120ms。決めたとおりの動き）。
+    // 動きが届いた時刻をアプリの画面の側で控え、止めたと見なす時間を超えて空いた回だけ、2 回までやり直す。空いていないのに正確な絵が出たら NG
+    const SETTLE_MS = 120;
+    await page.evaluate(() => {
+      window.__moves = [];
+      document.getElementById('stage').addEventListener('pointermove', () => window.__moves.push(performance.now()), true);
+    });
+    const drag = async (n, sign) => {
+      for (let tries = 1; ; tries++) {
+        const seen = [];
+        await page.evaluate(() => { window.__moves.length = 0; });
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        for (let k = 1; k <= n; k++) {
+          // 1 回目で 8 画素を超えて動かす（長押しにしない）
+          await page.mouse.move(cx + sign * k * 12, cy + sign * k * 8);
+          await page.waitForTimeout(40);
+          seen.push(await page.evaluate(() => {
+            const m = window.__moves, now = performance.now();
+            const near = [...m.slice(-2), now];
+            return { how: window.__jww.renderer.lastFrame.how, gap: Math.round(Math.max(...near.slice(1).map((t, i) => t - near[i]))) };
+          }));
+        }
+        await page.mouse.up();
+        await page.waitForTimeout(250);
+        const off = seen.slice(1).filter((x) => x.how !== 'motion');
+        if (tries < 3 && off.length && off.every((x) => x.how === 'exact' && x.gap >= SETTLE_MS)) {
+          console.log(`    指の動きの間が空いた（${off.map((x) => `${x.gap}ms`).join('、')}）ので、やり直す`);
+          continue;
+        }
+        return seen.map((x) => x.how);
+      }
+    };
+    const hows = await drag(8, 1);
     const after = await page.evaluate(() => (window.__jww).renderer.lastFrame.how);
     console.log(`    アプリでドラッグ：動かす間 ${hows.join(',')}、離したあと ${after}`);
     check('アプリ：指で動かす間は写しをずらして見せる', hows.slice(1).every((h) => h === 'motion'), hows);
@@ -367,11 +390,7 @@ for (const f of files) {
       await page.evaluate(async () => { const { drawTune } = await import('/src/render/renderer.ts'); drawTune.motionByTime = true; drawTune.motionMinSegs = 1e12; drawTune.motionSlowMs = 0; drawTune.motionFastMs = -1; });
       await page.mouse.move(cx, cy); await page.mouse.down(); await page.mouse.move(cx + 14, cy + 9); await page.mouse.up();
       await page.waitForTimeout(400);
-      const hows2 = [];
-      await page.mouse.move(cx, cy); await page.mouse.down();
-      for (let k = 1; k <= 5; k++) { await page.mouse.move(cx - k * 12, cy - k * 8); await page.waitForTimeout(40); hows2.push(await page.evaluate(() => (window.__jww).renderer.lastFrame.how)); }
-      await page.mouse.up();
-      await page.waitForTimeout(250);
+      const hows2 = await drag(5, -1);
       const after2 = await page.evaluate(() => ({ how: (window.__jww).renderer.lastFrame.how, cost: (window.__jww).renderer.exactCostInfo }));
       console.log(`    アプリ（時間で決める）：動かす間 ${hows2.join(',')}、離したあと ${after2.how}、正確な 1 こま ${after2.cost ? Math.round(after2.cost.ms) + 'ms' : '?'}`);
       check('アプリ（時間で決める）：正確に描くのが遅いと決まれば、本数が少なくても動かす間は絵', hows2.slice(1).every((h) => h === 'motion') && !!after2.cost, hows2);
