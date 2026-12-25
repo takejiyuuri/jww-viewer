@@ -46,8 +46,9 @@ const run = async (quick) => {
     const v0 = { ...a.view };
     let x = 120, y = 300;
     ev('pointerdown', 1, x, y);
-    for (let k = 0; k < 20; k++) { x += 4; y += 2; ev('pointermove', 1, x, y); await sleep(16); }
-    const tStop = performance.now();
+    // 時間は、最後に動かしたときから数える（混んで sleep が延びると、そのあとから数えた時間は短く出る）
+    let tStop = 0;
+    for (let k = 0; k < 20; k++) { x += 4; y += 2; tStop = performance.now(); ev('pointermove', 1, x, y); await sleep(16); }
     let settledAt = null;
     for (let k = 0; k < 40; k++) {
       ev('pointermove', 1, x + (k % 2 ? 1 : -1), y + (k % 3 === 0 ? 1 : 0));
