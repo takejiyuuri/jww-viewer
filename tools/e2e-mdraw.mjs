@@ -331,15 +331,20 @@ async function speedCheck(T) {
     // アプリ自身の描き直し（いまの表示の倍率）は除く。測る側の「全体」＝測る側でいちばん小さい倍率
     const mine = zs.filter((z) => z !== before.zoom);
     const zmin = Math.min(...mine);
-    const zoom = { fit: before.zoom, zmin, ratio: zmin / before.zoom, dpr: app.dpr, levels: [...new Set(mine.map((z) => Math.round((z / zmin) * 1000) / 1000))].filter((x) => [1, 2, 4, 8, 16].includes(x)) };
+    // 測る側は全部の図形の範囲（scene.bounds）、アプリの全体表示は離れた所の図形を除いた範囲（scene.fitBounds）で決める。
+    // 範囲の決め方の違いで比がずれるので、測る側の倍率を「アプリと同じ範囲で合わせたら」に直して比べる。
+    // 測る側の倍率そのものが決めた式（画面いっぱいの 94%、デバイスの画素）どおりかも見る（I-113 の画素の比の取り違えを逃さない）
+    const fitTo = (b) => Math.min((app.cssW * app.dpr) / Math.max(1e-9, b.maxX - b.minX), (app.cssH * app.dpr) / Math.max(1e-9, b.maxY - b.minY)) * 0.94;
+    const all = fitTo(sc.bounds), seen = fitTo(sc.fitBounds ?? sc.bounds);
+    const zoom = { fit: before.zoom, zmin, raw: zmin / before.zoom, formula: zmin / all, ratio: (zmin * (seen / all)) / before.zoom, dpr: app.dpr, levels: [...new Set(mine.map((z) => Math.round((z / zmin) * 1000) / 1000))].filter((x) => [1, 2, 4, 8, 16].includes(x)) };
     return { zoom, r, text: speedReportText(r), same: app.scene === sc && app.view.cx === before.cx && app.view.zoom === before.zoom, m0, after: app.renderer.lineMethod.method };
   }, Number(process.env.MDRAW_CULLMIN ?? 0));
   check(`9 ${T}：動かす速さを測る（K のまま 8 つの動き＋計測中 2 つ・止めた所・B-0 の内訳・B-1/B-2 の比べ、エラーなし、表示と描き方はそのまま）`,
     !sp.r.error && !sp.r.stopped && sp.r.gestures.length === 10 && sp.r.parts.length === 3 && sp.r.modes.length >= 2 && sp.r.still.max > 0 && sp.m0 === 'k' && /K（円を GPU で描く）/.test(sp.text) && sp.same && sp.after === 'k', sp.r);
   console.log('--  ' + sp.text.split('\n').slice(1, 9).join(' ／ '));
-  // 全体＝アプリの全体表示とほぼ同じ（アプリは上下のバーを避けるので少し小さい。測る側は全部の図形の範囲、アプリは見えている図形の範囲なので少し違うことがある：比 0.95〜1.35）。ビルド36 までは画素の比 3 で 1/3 だった
-  console.log(`--  倍率：アプリの全体 ${sp.zoom.fit.toPrecision(4)}・測った全体 ${sp.zoom.zmin.toPrecision(4)}（比 ${sp.zoom.ratio.toFixed(3)}、画素の比 ${sp.zoom.dpr}）、全体の何倍で移動・拡大したか ${sp.zoom.levels.join('・')}`);
-  check(`9 ${T}：測る「全体」がアプリの全体表示とほぼ同じ倍率（画素の比 ${sp.zoom.dpr}）、2・4・8・16 倍もその倍数`, sp.zoom.ratio >= 0.95 && sp.zoom.ratio <= 1.35 && [1, 2, 4, 8, 16].every((x) => sp.zoom.levels.includes(x)), sp.zoom);
+  // 全体＝アプリの全体表示とほぼ同じ（アプリは上下のバーを避けるので少し小さい：比 0.95〜1.35。図形の範囲の決め方の違いは直してから比べる）。ビルド36 までは画素の比 3 で 1/3 だった
+  console.log(`--  倍率：アプリの全体 ${sp.zoom.fit.toPrecision(4)}・測った全体 ${sp.zoom.zmin.toPrecision(4)}（比 ${sp.zoom.raw.toFixed(3)}、同じ範囲に直すと ${sp.zoom.ratio.toFixed(3)}、決めた式との比 ${sp.zoom.formula.toFixed(6)}、画素の比 ${sp.zoom.dpr}）、全体の何倍で移動・拡大したか ${sp.zoom.levels.join('・')}`);
+  check(`9 ${T}：測る「全体」がアプリの全体表示とほぼ同じ倍率（画素の比 ${sp.zoom.dpr}）、2・4・8・16 倍もその倍数`, Math.abs(sp.zoom.formula - 1) < 1e-9 && sp.zoom.ratio >= 0.95 && sp.zoom.ratio <= 1.35 && [1, 2, 4, 8, 16].every((x) => sp.zoom.levels.includes(x)), sp.zoom);
   // D-179：動きごとに 33ms 超・100ms 超のこま数、B-1 を使う描き方では全部描いたこま数も出す
   const gAll = sp.r.modes.flatMap((m) => m.gestures.map((g) => ({ m: m.key, ...g })));
   check(`9 ${T}：動きごとに 33ms 超・100ms 超のこま数（B-1 では全部描いたこま数も）が出る`,

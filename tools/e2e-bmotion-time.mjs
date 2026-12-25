@@ -50,6 +50,10 @@ const inPage = async ({ key, W, H, DPR, fileBase }) => {
   const { segsOf } = await import('/src/render/segs.ts');
   const { buildPalette, BACKGROUND_RGB, DEFAULT_DISPLAY } = await import('/src/render/theme.ts');
   localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ kDraw: true, mDraw: true }));
+  // この検査は「表で描いているが、描く本数が 100 万本を下回る」形を作って、本数の決め（前）と時間の決め（後）を比べる。
+  // 表を作る線の本数の下限（30 万本）は、少ない図面で表を作る手間を省くためのもので、比べたい決めとは別。合成の見本（約 26 万本）でも
+  // 同じ形になるよう、この検査の中だけ下げる（アプリの値は変えない。e2e-mdraw の MDRAW_CULLMIN と同じやり方）
+  drawTune.cullMinSegs = Math.min(drawTune.cullMinSegs, 100_000);
   let buf = await (await fetch(`${fileBase}${encodeURIComponent(key)}`)).arrayBuffer();
   lineTable.lazy = true; buildLimits.kPlan = true; buildLimits.kMaxRows = 16384;
   const scene = (await loadDrawing(buf, key)).scene;
