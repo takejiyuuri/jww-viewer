@@ -234,6 +234,8 @@ async function start(on) {
 // 7. 切のときに端末に残っていた、こわれた図形のある図面を、入にして起動する（前回の図面の出し直し）
 {
   const p = await start(null);
+  // 1.6.1 からは既定が入なので、切にしてから開く
+  await p.page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ damage: false })));
   await p.open(bad);
   await p.page.waitForTimeout(800);
   await p.page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ damage: true, releaseMinBytes: 0 })));
