@@ -88,18 +88,18 @@ export interface Stage5 {
   aroundImage: boolean;
   /**
    * 年末開発強化 作業4（試作）：こわれていて出せなかった図形を「⚠ 一部未表示」で知らせ、途中で切れた図面では「読めた所だけ見る」を出す。
-   * 既定 OFF（VITE_DAMAGE=on か、開発用の記録に {"damage":true} のときだけ入る）
+   * 1.6.1 で既定 ON（自動検査で VITE_DAMAGE=off を付けたときだけ切る）
    */
   damage: boolean;
   /**
    * 年末開発強化 作業5（試作）：原点から遠い JWW を、倍精度のまま図面の中ほどへ寄せてから単精度にする（jww/far.ts）。
-   * 既定 OFF（VITE_FARSHIFT=on か、開発用の記録に {"farShift":true} のときだけ入る）
+   * 1.6.1 で既定 ON（自動検査で VITE_FARSHIFT=off を付けたときだけ切る）
    */
   farShift: boolean;
   /** 手放すのは、いまの図面と次の図面の大きさの和がこれ以上のときだけ（小さい図面なら、失敗したときすぐ元の図面を出せるように） */
   releaseMinBytes: number;
   /**
-   * I-006 の試作（D-218）：端末に取っていない大きな図面も、確かめてから先に閉じて、次の図面を開く。既定 OFF
+   * I-006 の試作（D-218）：端末に取っていない大きな図面も、確かめてから先に閉じて、次の図面を開く。1.6.1 で既定 ON
    * askReleaseMinBytes は、聞くのをいまの図面と次の図面の大きさの和がこれ以上のときだけにする（暫定）
    */
   askRelease: boolean;
@@ -134,10 +134,13 @@ const QUICKSETTLE_BASE_ON = baseOn('VITE_QUICKSETTLE');
 const COSTSEGS_BASE_ON = baseOn('VITE_COSTSEGS');
 const MAGTILE_BASE_ON = baseOn('VITE_MAGTILE');
 const AROUNDIMG_BASE_ON = baseOn('VITE_AROUNDIMG');
-/** 作業4（試作）。VITE_DAMAGE=on のときだけ入る */
-const DAMAGE_BASE_ON = env?.VITE_DAMAGE === 'on';
-/** 作業5（試作）。VITE_FARSHIFT=on のときだけ入る */
-const FARSHIFT_BASE_ON = env?.VITE_FARSHIFT === 'on';
+/**
+ * 1.6.1 で足した 3 つ（D-226：iPhone 実機のあと 1 つずつ採用を決める）。やめるものは、その行だけを false にすれば 1.6.0 と同じ動きに戻る。
+ * こわれた図面（読めた所だけ見る）・原点から遠い図面・前の図面を先に閉じる（I-006）
+ */
+const DAMAGE_BASE_ON = baseOn('VITE_DAMAGE');
+const FARSHIFT_BASE_ON = baseOn('VITE_FARSHIFT');
+const ASKRELEASE_BASE_ON = baseOn('VITE_ASKRELEASE');
 
 export const STAGE5_DEFAULT: Readonly<Stage5> = {
   pending: true,
@@ -163,7 +166,7 @@ export const STAGE5_DEFAULT: Readonly<Stage5> = {
   damage: DAMAGE_BASE_ON,
   farShift: FARSHIFT_BASE_ON,
   releaseMinBytes: 32 * 1024 * 1024,
-  askRelease: env?.VITE_ASKRELEASE === 'on',
+  askRelease: ASKRELEASE_BASE_ON,
   askReleaseMinBytes: 100 * 1024 * 1024,
   freeMinBytes: 256 * 1024,
 };
