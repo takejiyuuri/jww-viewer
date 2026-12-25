@@ -3,8 +3,10 @@
 .rec-plus.hidden { display: none; }
 
 /* 選んでいるあいだは合計と操作の段が増えるので、小さい画面でも 3 行は見えるように少し高くする */
-#records-panel.rec-plus[data-view="pick"] { max-height: 62%; }
-#records-panel.rec-plus[data-view="saved"] { max-height: 70%; }
+@media (orientation: portrait) {
+  #records-panel.rec-plus[data-view="pick"] { max-height: 62%; }
+  #records-panel.rec-plus[data-view="saved"] { max-height: 70%; }
+}
 #records-panel.rec-plus .sheet-body { flex: 1 1 auto; min-height: 0; padding-top: 10px; }
 #records-panel.rec-plus .sheet-head { gap: 10px; }
 #records-panel.rec-plus .sheet-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -13,6 +15,9 @@
 #rec-badges[aria-pressed="true"] { border-color: var(--record); color: var(--record); }
 #rec-badges[aria-pressed="true"] .tgl { background: var(--record); }
 
+/* 値は必ず全部見せる：名前と並べて入らなければ、値を次の行に送る */
+#rec-list .record-row .recent-name { white-space: normal; }
+.rec-value { white-space: nowrap; }
 .rec-name { font-weight: 700; margin-right: 8px; }
 .rec-act .ico { width: 18px; height: 18px; color: var(--dim); }
 
@@ -30,18 +35,20 @@
 }
 
 /* 下の端の合計と操作 */
-.rec-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 16px 10px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); }
+.rec-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 16px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); }
 .rec-sum { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; line-height: 1.4; }
+.rec-sum-item { white-space: nowrap; }
 .rec-sum-n { color: var(--dim); font-size: 12px; }
 .rec-sum-item b { font-size: 17px; color: var(--accent); font-variant-numeric: tabular-nums; margin-left: 2px; }
 .rec-sum-item.sub { font-size: 12px; }
-.rec-foot-acts { flex: none; display: flex; gap: 14px; }
+.rec-foot-acts { flex: none; display: flex; gap: 12px; }
 .rec-foot-acts .pill { min-height: 44px; padding: 0 16px; }
 
 .rec-end { display: flex; justify-content: center; padding: 16px 0 6px; margin-top: 10px; }
-.rec-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; margin-bottom: 8px; border-radius: 12px; font-size: 13px; line-height: 1.45; color: #ffd166; background: rgba(255, 209, 102, 0.12); }
+.rec-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; margin-bottom: 8px; border-radius: 12px; font-size: 13px; line-height: 1.45; color: #ffd166; background: #3a3320; position: sticky; top: 0; z-index: 1; }
 .rec-alert .chip { flex: none; }
-#btn-records.rec-bad::after { content: " ⚠"; color: #ffd166; }
+#btn-records.rec-bad { color: #ffd166; border-color: #ffd166; }
+#btn-records.rec-bad::before { content: "⚠ "; }
 
 /* 記録した直後の段（「元に戻す」と同じ高さ・同じ位置） */
 .readout .rec-named-row, .readout.undoing .rec-named-row { display: none; }
@@ -49,7 +56,7 @@
 .readout.rec-named .readout-top { display: none; }
 
 .rec-name-input input { text-align: left; }
-.rec-name-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rec-name-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
 .rec-name-chips:empty { display: none; }
 
 .rec-saved {
@@ -58,3 +65,21 @@
 }
 .rec-saved.hidden { display: none; }
 .rec-doc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+
+/* 狭い画面（iPhone SE の縦・横、横向きの右の段）：合計の字とボタンを詰め、1 行に収める */
+@media (max-width: 374px), (orientation: landscape) and (max-height: 500px) {
+  .rec-foot { padding: 6px 12px; gap: 6px; }
+  .rec-foot-acts { gap: 10px; }
+  .rec-foot-acts .pill { padding: 0 11px; font-size: 13px; }
+  .rec-sum { font-size: 12px; }
+  .rec-sum-item b { font-size: 15px; }
+  .rec-sum-item .rec-sum-n { display: none; }
+  .rec-sum-item.sub { font-size: 11px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  #records-panel.rec-plus { overflow: hidden; }
+}
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
+  #records-panel.rec-plus .sheet-head { padding-left: 12px; padding-right: 12px; gap: 6px; }
+  #records-panel.rec-plus .sheet-head strong { font-size: 13px; }
+}

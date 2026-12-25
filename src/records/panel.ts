@@ -526,7 +526,7 @@ export class RecordsPanel {
     const no = circled(r.no);
     const name = r.name ? `<span class="rec-name">${esc(r.name)}</span>` : '';
     const meta = [r.outside ? '表示していない図形の計測' : '', r.detail, r.mode === 'angle' ? '' : r.scaleText, when(r.time)].filter((x) => x !== '');
-    const body = `<span class="recent-name"><span class="record-no">${no}</span>${name}${MODE_NAME[r.mode]} ${esc(r.value)}</span><span class="recent-meta">${esc(meta.join('・'))}</span>`;
+    const body = `<span class="recent-name"><span class="record-no">${no}</span>${name}<span class="rec-value">${MODE_NAME[r.mode]} ${esc(r.value)}</span></span><span class="recent-meta">${esc(meta.join('・'))}</span>`;
     if (this.picked) {
       const on = this.picked.has(r.uid!);
       return { html: `<button class="recent-row record-row rec-pick-row${on ? ' on' : ''}" data-pick="${r.uid}" role="checkbox" aria-checked="${on}"><span class="rec-check" aria-hidden="true"></span><span class="recent-open">${body}</span></button>` };
@@ -556,8 +556,8 @@ export class RecordsPanel {
       this.renderSaved();
       return;
     }
-    el('rec-title').textContent = view === 'pick' ? '記録を選ぶ' : '計測の記録';
-    el('rec-sub').textContent = list.length === 0 ? '' : `${list.length} 件・${this.cur ? 'この端末に残ります' : '別の図面を開くと消えます'}`;
+    if (view === 'list') el('rec-title').textContent = '計測の記録';
+    el('rec-sub').textContent = list.length === 0 ? '' : `${list.length} 件${!this.cur ? '・別の図面を開くと消えます' : this.safe() ? '・この端末に残ります' : ''}`;
     const badges = el('rec-badges');
     badges.setAttribute('aria-pressed', String(this.host.badges()));
     badges.classList.toggle('on', this.host.badges());
@@ -575,10 +575,10 @@ export class RecordsPanel {
 
   private renderSum(list: LiveRecord[]): void {
     const { sums, angles } = sumRecords(list as SavedRecord[]);
-    const parts = sums.map((s) => `<span class="rec-sum-item">${MODE_NAME[s.mode]}（${s.count}）<b>${s.text}</b></span>`);
-    if (angles > 0) parts.push(`<span class="rec-sum-item sub">角度（${angles}）は合計しません</span>`);
-    el('rec-sum').innerHTML = list.length === 0 ? '<span class="sub">合計する記録・消す記録を押してください</span>'
-      : `<span class="rec-sum-n">${list.length} 件の合計</span>${parts.join('')}`;
+    const parts = sums.map((s) => `<span class="rec-sum-item">${MODE_NAME[s.mode]}<span class="rec-sum-n">（${s.count}）</span><b>${s.text}</b></span>`);
+    if (angles > 0) parts.push(`<span class="rec-sum-item sub">角度（${angles}）は合計なし</span>`);
+    el('rec-title').textContent = list.length === 0 ? '記録を選ぶ' : `${list.length} 件を選択`;
+    el('rec-sum').innerHTML = list.length === 0 ? '<span class="sub">押した記録を合計・コピー・消去できます</span>' : parts.join('');
     for (const id of ['rec-pick-copy', 'rec-pick-del']) (el(id) as HTMLButtonElement).disabled = list.length === 0;
   }
 
@@ -659,7 +659,7 @@ export class RecordsPanel {
       const canOpen = !now && d.recent !== null && recent.has(d.recent);
       el('rec-list').innerHTML = `<div class="rec-doc-acts"><button class="chip small" data-copy-doc>コピー</button>${canOpen ? `<button class="chip small" data-recent="${esc(d.recent!)}">この図面を開く</button>` : ''}`
         + `<span class="sub">${now ? '表示中の図面' : canOpen ? '' : '図面は端末に残っていません。同じ図面を開くと、図面の上に戻ります'}</span></div>`
-        + d.records.map((r) => `<div class="recent-row record-row"><div class="recent-open"><span class="recent-name"><span class="record-no">${circled(r.no)}</span>${r.name ? `<span class="rec-name">${esc(r.name)}</span>` : ''}${MODE_NAME[r.mode]} ${esc(r.value)}</span><span class="recent-meta">${esc([r.detail, r.mode === 'angle' ? '' : r.scaleText, when(r.time)].filter((x) => x).join('・'))}</span></div></div>`).join('');
+        + d.records.map((r) => `<div class="recent-row record-row"><div class="recent-open"><span class="recent-name"><span class="record-no">${circled(r.no)}</span>${r.name ? `<span class="rec-name">${esc(r.name)}</span>` : ''}<span class="rec-value">${MODE_NAME[r.mode]} ${esc(r.value)}</span></span><span class="recent-meta">${esc([r.detail, r.mode === 'angle' ? '' : r.scaleText, when(r.time)].filter((x) => x).join('・'))}</span></div></div>`).join('');
       return;
     }
     el('rec-title').textContent = '残した計測の記録';

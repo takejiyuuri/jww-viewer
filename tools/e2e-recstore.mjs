@@ -167,7 +167,7 @@ const groups = {
     await page.click('#rec-pick');
     for (let i = 0; i < 4; i++) await page.click(`#rec-list [data-pick] >> nth=${i}`);
     const sum = await page.textContent('#rec-sum');
-    check('選ぶと、種類ごとの合計が出て、角度は合計しないと分かる', sum.includes('4 件の合計') && sum.includes('距離（2）10.000 m') && sum.includes('面積（1）') && sum.includes('角度（1）は合計しません'), sum);
+    check('選ぶと、種類ごとの合計が出て、角度は合計しないと分かる', (await page.textContent('#rec-title')) === '4 件を選択' && sum.includes('距離（2）10.000 m') && sum.includes('面積（1）') && sum.includes('角度（1）は合計なし'), sum);
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__copied = t; } } }));
     await page.click('#rec-pick-copy');
     const copied = await page.evaluate(() => window.__copied);
@@ -268,6 +268,12 @@ const groups = {
 
     // DXF
     const D = file('敷地.dxf', unitlessDxf());
+    // 開発サーバは、DXF を初めて開いたときに部品を読み足してページを読み直すことがある。先に 1 回開いて落ち着かせる
+    await page.setInputFiles('#file', D);
+    await page.waitForTimeout(2500);
+    await page.goto(srv.url, { waitUntil: 'load' });
+    await page.waitForFunction(() => window.__jww?.recPlus);
+    await openFile(page, B);
     await openFile(page, D);
     await page.evaluate(() => { const a = window.__jww; a.dxfUnit = 6; a.dxfScale = 100; a.applyDxfScale(a.scene, a.info); a.updateReadout(); a.recPlus.touched(); });
     const b = await page.evaluate(() => { const a = window.__jww; const e = a.scene.bounds ?? null; return e; });
@@ -359,7 +365,9 @@ const groups = {
     const rounds = 20;
     for (let k = 0; k < rounds; k++) {
       const { ctx, page } = await launch(dir);
-      if (k === 0) await openFile(page, A);
+      // 開いてすぐ強制終了すると、次の起動では前回の図面を自動で開かない（落ち続けるのを防ぐ今の決まり）ので、そのときは開き直す
+      const auto = k > 0 && await page.waitForFunction(() => window.__jww.scene, null, { timeout: 2500 }).then(() => true, () => false);
+      if (!auto) await openFile(page, A);
       await settled(page);
       const now = await live(page);
       if (now.length < expect) { lost++; }
