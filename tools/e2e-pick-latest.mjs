@@ -10,12 +10,13 @@
 import { chromium, devices } from 'playwright';
 import path from 'node:path';
 import fs from 'node:fs';
-import { startServer, projectRoot as root } from './serve.mjs';
+import { startServer } from './serve.mjs';
+import { samplesDir } from './samples.mjs';
 
 const srv = await startServer({ port: 5361, host: false, quiet: true });
-const samples = fs.readdirSync(path.join(root, 'samples')).filter((f) => f.endsWith('.jww')).sort();
+const samples = fs.readdirSync(samplesDir).filter((f) => f.endsWith('.jww')).sort();
 if (samples.length < 3) throw new Error('samples/ に .jww が 3 つ以上必要です');
-const [fileA, fileB, fileC] = samples.slice(0, 3).map((f) => path.join(root, 'samples', f));
+const [fileA, fileB, fileC] = samples.slice(0, 3).map((f) => path.join(samplesDir, f));
 const [nameA, nameB, nameC] = [fileA, fileB, fileC].map((f) => path.basename(f));
 const broken = { name: 'broken.jww', mimeType: 'application/octet-stream', buffer: fs.readFileSync(fileB).subarray(0, 4000) };
 

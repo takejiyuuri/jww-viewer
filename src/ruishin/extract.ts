@@ -18,6 +18,14 @@ function textCenter(t: SceneText): [number, number] {
 /** 線と文字が平行とみなす角度の差（rad） */
 const PARALLEL_TOL = 0.002;
 
+/**
+ * 作業4：「読めた所だけ」の図面では、縮尺を確かめられないグループと、座標を確かめられない（吸着させない）線は累進寸法に使わない。
+ * ふつうに開いた図面では、いつも使う
+ */
+function sure(scene: Scene, group: number, snap: number): boolean {
+  return !scene.trust || (scene.trust.groups[group] === 1 && snap !== 0);
+}
+
 /** 寸法図形を拾う */
 function dimEntities(scene: Scene): DimInput[] {
   const { entities: e, texts } = scene;
@@ -27,6 +35,7 @@ function dimEntities(scene: Scene): DimInput[] {
   for (let i = 0; i < e.count; i++) {
     if (e.kind[i] !== KIND.dim || w.at(i).count < 1) continue;
     const s = w.start;
+    if (!sure(scene, e.group[i], g.snap(s))) continue;
     const ti = entText(e, i);
     const t = ti >= 0 ? texts[ti] : undefined;
     const c = t ? textCenter(t) : undefined;
@@ -82,6 +91,7 @@ function looseDims(scene: Scene, used: Set<number>, vis: Visibility): DimInput[]
     if (e.kind[i] !== KIND.line || w.at(i).count !== 1) continue;
     if (vis.entity && !vis.entity(i)) continue;
     const s = w.start;
+    if (!sure(scene, e.group[i], g.snap(s))) continue;
     const x1 = g.x1(s), y1 = g.y1(s), x2 = g.x2(s), y2 = g.y2(s);
     let th = Math.atan2(y2 - y1, x2 - x1);
     if (th < 0) th += Math.PI;

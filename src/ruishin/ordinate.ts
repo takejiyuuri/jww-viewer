@@ -393,6 +393,14 @@ export function markBroken(chains: Chain[], lost: ArrayLike<number>): void {
     for (let i = 0; i + 4 < lost.length; i += 5) {
       if (lost[i + 4] !== c.group) continue;
       const x1 = lost[i], y1 = lost[i + 1], x2 = lost[i + 2], y2 = lost[i + 3];
+      // こわれた寸法で片方の端しか分からないもの（もう片方は NaN）：その端が列の端に触れていれば、つながっているとみなす
+      if (Number.isNaN(x2)) {
+        if (Math.abs(x1 * c.nx + y1 * c.ny - c.offset) > OFFSET_TOL) continue;
+        const t = x1 * c.ux + y1 * c.uy;
+        if (Math.abs(t - lo) <= JOIN_TOL) at.add(lo);
+        else if (Math.abs(t - hi) <= JOIN_TOL) at.add(hi);
+        continue;
+      }
       const len = Math.hypot(x2 - x1, y2 - y1);
       if (!(len > JOIN_TOL)) continue;
       // 向きが同じか（法線方向の成分がほぼ無い）、寸法線の位置が同じか
