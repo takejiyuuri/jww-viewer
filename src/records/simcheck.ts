@@ -4,7 +4,7 @@
  */
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { emptyDoc, newUid, type RecordDoc, type SavedRecord } from './doc.ts';
-import { FileRecordStore, HEAD_MAX, encodeFile, nativeFiles } from './filestore.ts';
+import { FileRecordStore, HEAD_MAX, decodeFile, encodeFile, nativeFiles } from './filestore.ts';
 import { CHUNK, drawingId, sha256 } from './identity.ts';
 import { RecordKeeper } from './keeper.ts';
 import type { RecordsPanel } from './panel.ts';
@@ -98,6 +98,39 @@ async function kill(): Promise<void> {
   }
 }
 
+const DEL_ID = 'f6'.repeat(32);
+/**
+ * 200 件の図面で、いちばん古い 1 件を消して新しい 1 件を足すことを続ける。n 回目のあとは番号 n+1〜n+200。
+ * 書き終えた回数より前の番号が起動し直したときにあれば、消した記録が戻ったことになる（外から強制終了される）
+ */
+async function killDelete(): Promise<void> {
+  const store = new FileRecordStore(await nativeFiles());
+  const r = await store.load(DEL_ID);
+  const acks = await Filesystem.readFile({ ...docs, path: 'recsim-delacks.txt' }).then((x) => String(x.data).trim().split('\n').map(Number), () => [0]);
+  const acked = Math.max(...acks.filter((n) => Number.isFinite(n)));
+  const nos = (d: RecordDoc): [number, number, number] => [d.records.length, d.records[0].no, d.records.at(-1)!.no];
+  // 起動してそろえたあと、2 つのファイルのどちらにも、消した記録（いまの先頭より前の番号）が残っていないか
+  let stale = 0;
+  if (r.kind === 'ok') {
+    const ops = await nativeFiles();
+    for (const s of ['a', 'b']) {
+      const t = await ops.read(`${DEL_ID}.${s}.json`).catch(() => '');
+      const f = decodeFile(t, DEL_ID);
+      if (f.kind === 'ok' && f.doc.records.some((x) => x.no < r.doc.records[0].no)) stale++;
+    }
+  }
+  await Filesystem.appendFile({ ...docs, path: 'recsim-dellaunches.txt', data: `${JSON.stringify({ kind: r.kind, recovered: r.kind === 'ok' && r.recovered, nos: r.kind === 'ok' ? nos(r.doc) : null, acked, stale })}\n` });
+  let d = r.kind === 'ok' ? r.doc : docOf(DEL_ID, 200);
+  if (r.kind !== 'ok') await store.save(d, { put: new Set(), del: new Set() });
+  for (;;) {
+    const gone = d.records[0];
+    const x = rec(d.records.at(-1)!.no + 1);
+    d = { ...d, records: [...d.records.slice(1), x], nextNo: x.no + 1, savedAt: Date.now() };
+    await store.save(d, { put: new Set([x.uid]), del: new Set([gone.uid]) });
+    await Filesystem.appendFile({ ...docs, path: 'recsim-delacks.txt', data: `${gone.no}\n` });
+  }
+}
+
 /** フォルダに書けないようにされた状態での保存（外側が書けないようにしてから起動する） */
 async function denied(): Promise<unknown> {
   const states: string[] = [];
@@ -114,6 +147,7 @@ async function denied(): Promise<unknown> {
   // 外側が書けるように戻すのを待って、書き直す
   for (let i = 0; i < 60 && keeper.state(KILL_ID) !== 'saved'; i++) { await wait(500); await keeper.flush(); }
   const last = await new FileRecordStore(await nativeFiles()).load(KILL_ID);
+  // ここの 201 件は「保存の仕組み」だけの確認。画面で新しく記録できるのは 200 件まで（RECORDS_MAX は画面の側で見る）
   return { '書けないとき': state, '前の記録': again.kind === 'ok' ? again.doc.records.length : again.kind, '戻したあと': keeper.state(KILL_ID), '件数': last.kind === 'ok' ? last.doc.records.length : last.kind, states };
 }
 
@@ -145,6 +179,7 @@ export async function runSimCheck(app: SimApp, panel: RecordsPanel): Promise<voi
   if (!mode) return;
   try {
     if (mode === 'kill') await kill();
+    else if (mode === 'killdel') await killDelete();
     else await put(mode, mode === 'env' ? await env() : mode === 'denied' ? await denied() : await ui(app, panel, mode === 'ui1'));
   } catch (e) {
     await put(mode, { error: String(e), stack: e instanceof Error ? e.stack : null });

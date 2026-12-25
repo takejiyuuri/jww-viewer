@@ -78,8 +78,34 @@
 }
 @media (orientation: landscape) and (max-height: 500px) {
   #records-panel.rec-plus { overflow: hidden; }
+  /* 高さが足りないので、見出しと余白を詰めて一覧に回す */
+  #records-panel.rec-plus .sheet-head { padding-top: 6px; padding-bottom: 6px; }
+  #records-panel.rec-plus .sheet-body { padding-top: 2px; }
 }
 @media (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
   #records-panel.rec-plus .sheet-head { padding-left: 12px; padding-right: 12px; gap: 6px; }
   #records-panel.rec-plus .sheet-head strong { font-size: 13px; }
 }
+
+/* 残した記録の一覧：図面の名前の次に、計測した年月日・時刻と代表的な記録の名前 */
+.rec-doc-when { display: block; font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.rec-doc-label { font-weight: 700; }
+.rec-kept { margin: 14px 0 4px; font-size: 12px; line-height: 1.55; }
+
+/* 横向きの iPhone で名前を入れるとき：キーボードの上の低いすき間に、入れる欄と「決定」が収まるようにする */
+@media (orientation: landscape) and (max-height: 500px) {
+  #rec-name-dialog .dialog {
+    top: calc(var(--safe-top) + 4px); width: min(560px, calc(100% - 24px)); padding: 8px 12px;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 6px; align-items: center;
+  }
+  #rec-name-dialog .dialog-title { grid-column: 1 / -1; margin: 0; font-size: 14px; }
+  #rec-name-dialog .dialog > .sub { display: none; }
+  #rec-name-dialog .dialog-input { margin: 0; min-height: 44px; }
+  #rec-name-dialog .dialog-actions { margin: 0; }
+  #rec-name-dialog .rec-name-chips { grid-row: 4; grid-column: 1 / -1; margin: 0; flex-wrap: nowrap; overflow-x: auto; }
+  #rec-name-dialog .rec-name-chips .chip { flex: none; }
+}
+
+/* 片手で押し間違えないよう、消す・名前・コピーは指で押しやすい大きさ（44px）にする */
+#records-panel.rec-plus .rec-act { width: 44px; height: 44px; min-width: 44px; padding: 0; }
+#rec-copy, #rec-badges, #rec-clear, #records-panel.rec-plus .rec-doc-acts .chip, #records-panel.rec-plus [data-undo], #rec-alert [data-retry] { min-height: 44px; }

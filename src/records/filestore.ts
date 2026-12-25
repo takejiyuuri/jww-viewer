@@ -11,7 +11,7 @@
  * 文字はすべて ASCII にする（日本語は \uXXXX）。見出しだけを先頭から読んでも、文字の途中で切れて読めなくなることがない
  */
 import { fnv1a } from '../storage.ts';
-import { emptyDoc, parseDoc, type DocSummary, type RecordDoc } from './doc.ts';
+import { digest, emptyDoc, parseDoc, type DocSummary, type RecordDoc } from './doc.ts';
 import type { Change, LoadResult, RecordStore } from './store.ts';
 
 /** ファイルの読み書き（検査で差し替えられるように分けておく） */
@@ -27,8 +27,8 @@ export interface FileOps {
 }
 
 const MAGIC = 'MHREC1 ';
-/** 見出しの長さの上限（名前は長くても 255 バイトほどなので、\uXXXX にしても収まる） */
-export const HEAD_MAX = 4096;
+/** 見出しの長さの上限（図面の名前 255 字・鍵 300 字・記録の名前 20 字 × 2 を \uXXXX にしても収まる） */
+export const HEAD_MAX = 8192;
 const SLOTS = ['a', 'b'] as const;
 type Slot = typeof SLOTS[number];
 
@@ -44,6 +44,8 @@ interface Head {
   recent: string | null;
   savedAt: number;
   count: number;
+  lastAt: number;
+  label: string;
 }
 
 const ascii = (s: string): string => s.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -53,7 +55,7 @@ export function encodeFile(doc: RecordDoc, seq: number): string {
   const body = ascii(JSON.stringify(doc));
   const head: Head = {
     seq, len: body.length, sum: sumOf(body), name: doc.name.slice(0, 255), size: doc.size, recent: doc.recent?.slice(0, 300) ?? null,
-    savedAt: doc.savedAt, count: doc.records.length,
+    savedAt: doc.savedAt, count: doc.records.length, ...digest(doc.records),
   };
   return `${MAGIC}${ascii(JSON.stringify(head))}\n${body}`;
 }
@@ -122,6 +124,12 @@ export class FileRecordStore implements RecordStore {
     }
     const best = states[ok[0]] as Extract<SlotState, { kind: 'ok' }>;
     this.live.set(id, { slot: ok[0], seq: best.seq });
+    // 前回、書いている途中で終わっていたら、もう片方も今の中身にそろえておく。
+    // とくに「消した」の 1 つ目だけが入って終わったとき、古い側に残っている消した記録が、あとで戻ってくることがないように
+    // （そろえられなくても、今の側はそのままなので読み出しは成功。次に書くときにそろう）
+    const now = new Set(best.doc.records.map((r) => r.uid));
+    const old = ok[1] ? states[ok[1]] as Extract<SlotState, { kind: 'ok' }> : null;
+    if (bad.length > 0 || old?.doc.records.some((r) => !now.has(r.uid))) await this.put(best.doc).catch(() => {});
     return { kind: 'ok', doc: best.doc, recovered: bad.length > 0, dropped: best.dropped };
   }
 
@@ -163,20 +171,23 @@ export class FileRecordStore implements RecordStore {
       const b = best.get(m[1]);
       if (!b || h.head.seq > b.seq) best.set(m[1], { seq: h.head.seq, head: h.head });
     }
-    return Array.from(best, ([id, { head }]) => ({ id, name: head.name, size: head.size, recent: head.recent, savedAt: head.savedAt, count: head.count }))
+    return Array.from(best, ([id, { head }]) => ({
+      id, name: head.name, size: head.size, recent: head.recent, savedAt: head.savedAt, count: head.count, lastAt: head.lastAt, label: head.label,
+    }))
       .filter((d) => d.count > 0)
-      .sort((a, b) => b.savedAt - a.savedAt);
+      .sort((a, b) => b.lastAt - a.lastAt);
   }
 
   async remove(id: string): Promise<void> {
     const r = this.live.has(id) ? null : await this.load(id);
-    if (r?.kind === 'none') return;
     // 先に「空」を新しい側へ書く。そのあと片方だけ消えて終わっても、消した記録は戻ってこない
     if (r === null || r.kind === 'ok') await this.put({ ...emptyDoc(id, '', 0, null), savedAt: Date.now() });
     const now = this.live.get(id);
     const old: Slot | null = now ? (now.slot === 'a' ? 'b' : 'a') : null;
     const names = new Set((await this.ops.list()).map((f) => f.name));
     for (const s of old ? [old, now!.slot] : SLOTS) if (names.has(this.file(id, s))) await this.ops.remove(this.file(id, s));
+    // こわれて取っておいたものも、図面ごと消すときはいっしょに消す
+    for (const n of names) if (n.startsWith('broken-') && n.includes(id)) await this.ops.remove(n);
     this.live.delete(id);
   }
 }

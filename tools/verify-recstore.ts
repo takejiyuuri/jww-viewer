@@ -10,7 +10,7 @@ import { CHUNK, drawingId, sha256 } from '../src/records/identity.ts';
 import { FileRecordStore, HEAD_MAX, encodeFile, type FileOps } from '../src/records/filestore.ts';
 import { RecordKeeper } from '../src/records/keeper.ts';
 import type { RecordStore } from '../src/records/store.ts';
-import { formatLength } from '../src/measure/measure.ts';
+import { formatArea, formatLength, formatVolume, measureArea, measureLengths } from '../src/measure/measure.ts';
 
 let failures = 0;
 let checks = 0;
@@ -76,6 +76,11 @@ const docOf = (records: SavedRecord[], over: Partial<RecordDoc> = {}): RecordDoc
   ok(json(m.records.map((r) => r.no)) === '[1,3,4,2]' || json(m.records.map((r) => r.no).sort()) === '[1,2,3,4]', '合わせても番号は重ならない', m.records.map((r) => r.no));
 
   // 合計は丸める前の値を足す：333.4 ×3 = 1000.2 → 1,000（丸めた 333 ×3 = 999 にはしない）
+  // D-225 の 6：画面案の 33.351 ＋ 33.784 ＝ 67.134。丸め前は 33.350625 ＋ 33.78375 ＝ 67.134375
+  const seen = sumRecords([5775 * 5775, 5850 * 5775].map((raw) => ({ mode: 'area' as const, raw })));
+  ok(formatArea(5775 * 5775) === '33.351 m²' && formatArea(5850 * 5775) === '33.784 m²' && seen.sums[0].text === '67.134 m²' && seen.sums[0].rounded, '画面案の合計は、丸め前の値の合計として正しい', seen);
+  ok(!sumRecords([{ mode: 'area', raw: 24e6 }, { mode: 'area', raw: 36e6 }]).sums[0].rounded, '表示の値を足した数と同じなら、断り書きは出さない');
+
   const s = sumRecords([333.4, 333.4, 333.4].map((raw) => ({ mode: 'length' as const, raw })).concat([]));
   ok(s.sums.length === 1 && s.sums[0].text === formatLength(1000.2), '合計は丸める前の値から', s);
   const mix = sumRecords([{ mode: 'length', raw: 10 }, { mode: 'area', raw: 2e6 }, { mode: 'volume', raw: 3e9 }, { mode: 'angle', raw: 45 }, { mode: 'angle', raw: 90 }]);
@@ -97,6 +102,72 @@ const docOf = (records: SavedRecord[], over: Partial<RecordDoc> = {}): RecordDoc
   ok(Math.abs(q.offset - (-q.uy * q.origin!.x + q.ux * q.origin!.y)) < 1e-8 && Math.abs(q.spans[0].a - (q.ux * q.origin!.x + q.uy * q.origin!.y)) < 1e-8, '起点の覚えも、線の位置・端・起点がそろって動く', q);
   ok(newOrigins([{ ...o, seq: -3 }], [o]).length === 0 && newOrigins([{ ...o, offset: 1 }], [o]).length === 1, '順番だけ違う起点の覚えは同じとみなす');
   done('中身の確かめ・合計・座標');
+}
+
+// ---------- 1. 合計の独立計算 ----------
+{
+  // 点を 1/1024 mm の格子に置くと、面積も体積も整数だけで誤差なく出せる。アプリの計算（measure.ts → sumRecords）とは別に、
+  // 大きな整数（BigInt）で面積を求めて足し、最後に四捨五入した文と比べる。
+  // 距離は平方根が入るので、3:4:5 の形（長さが割り切れる）だけを使う
+  const G = 1024;
+  const rnd = (n: number): number => Math.floor(Math.random() * n);
+  /** num / den を小数 digits 桁へ四捨五入した文。ちょうど真ん中（…5）なら null（どちらにも丸まりうるので比べない） */
+  const round = (num: bigint, den: bigint, digits: number): string | null => {
+    const m = num * 10n ** BigInt(digits);
+    const [q, r] = [m / den, m % den];
+    if (r * 2n === den) return null;
+    const t = String(r * 2n > den ? q + 1n : q).padStart(digits + 1, '0');
+    return `${t.slice(0, -digits)}.${t.slice(-digits)}`;
+  };
+  let ties = 0, notes = 0;
+  const shownSum = (list: string[]): bigint => list.reduce((s, t) => s + BigInt(t.split(' ')[0].replace('.', '')), 0n);
+  const N = 3000;
+  for (let i = 0; i < N; i++) {
+    const n = 2 + rnd(12);
+    const scale = [1, 20, 50, 100, 200][rnd(5)];
+    const area: Array<{ mode: 'area'; raw: number }> = [], vol: Array<{ mode: 'volume'; raw: number }> = [], len: Array<{ mode: 'length'; raw: number }> = [];
+    let exactArea = 0n, exactVol = 0n, exactLen = 0n;
+    for (let k = 0; k < n; k++) {
+      // 原点のまわりを角度の順に回る形（辺が交わらない）
+      const c = 3 + rnd(6);
+      const pts = Array.from({ length: c }, (_, j) => {
+        const a = (2 * Math.PI * (j + Math.random() * 0.8)) / c, r = G * (30 + rnd(120)) + rnd(G);
+        return [Math.round(r * Math.cos(a)), Math.round(r * Math.sin(a))];
+      });
+      let twice = 0n;
+      pts.forEach(([x, y], j) => { const [p, q] = pts[(j + 1) % c]; twice += BigInt(x) * BigInt(q) - BigInt(p) * BigInt(y); });
+      if (twice < 0n) twice = -twice;
+      const sq = twice * BigInt(scale) ** 2n; // 2 × 1024² 倍の mm²
+      const pt = ([x, y]: number[]) => ({ x: x / G, y: y / G, glayer: 0, kind: 'free' as const, scale });
+      const a = measureArea(pts.map(pt), scale, true).area;
+      const h = 100 * (1 + rnd(40));
+      area.push({ mode: 'area', raw: a });
+      vol.push({ mode: 'volume', raw: a * h });
+      exactArea += sq;
+      exactVol += sq * BigInt(h);
+      const u = 1000 + rnd(40 * G);
+      len.push({ mode: 'length', raw: measureLengths([pt([0, 0]), pt([3 * u, 4 * u])], scale, true).total });
+      exactLen += BigInt(5 * u * scale);
+    }
+    const g2 = 2n * BigInt(G) ** 2n;
+    for (const [list, want, unit, fmt] of [
+      [area, round(exactArea, g2 * 10n ** 6n, 3), 'm²', formatArea], [vol, round(exactVol, g2 * 10n ** 9n, 3), 'm³', formatVolume],
+      [len, exactLen >= BigInt(G) * 1000n ? round(exactLen, BigInt(G) * 1000n, 3) : undefined, 'm', formatLength],
+    ] as const) {
+      if (want === undefined) continue;
+      if (want === null) { ties++; continue; }
+      const { sums: [got] } = sumRecords(list);
+      if (!got.text.endsWith(` ${unit}`)) continue; // 小さくて mm・cm³ で出るもの
+      ok(got.text === `${want} ${unit}`, `独立計算と合計が同じ（${unit}）`, { got: got.text, want });
+      const each = list.map((r) => fmt(r.raw));
+      if (each.every((t) => t.endsWith(` ${unit}`))) {
+        const differs = shownSum(each) !== BigInt(want.replace('.', ''));
+        ok(got.rounded === differs, '断り書きは、表示の値を足した数と最後の桁が違うときだけ出る', { each, got });
+        if (differs) notes++;
+      }
+    }
+  }
+  done(`合計の独立計算：${N} 組 × 距離・面積・体積（ちょうど真ん中で比べなかったもの ${ties}、断り書きが出たもの ${notes}）`);
 }
 
 // ---------- 2. iPhone 版の置き場 ----------
@@ -229,6 +300,58 @@ async function reload(disk: Disk): Promise<{ kind: string; shape: string }> {
   }
   done(`iPhone 版：${acts.length} 通りの操作 × 書き込みの全部の位置で強制終了（${kills} 回）、空き不足も`);
 
+  // D-225 の 1：消す途中で強制終了 → 起動 → 新しい側がこわれる、の順でも、消した記録が古い側から戻らないか。
+  // 起動し直したときに古い側をそろえる書き込みの途中でもう一度強制終了する場合も見る
+  let cases = 0, gone = 0;
+  for (const [name, next, change] of acts.slice(2)) {
+    const after = next ? shape(next) : '[]';
+    for (const rounds of [1, 2]) {
+      const base = new Disk();
+      const s0 = new FileRecordStore(base);
+      await s0.load(ID);
+      for (let i = 0; i < rounds; i++) await s0.save(start, none);
+      const run = async (disk: Disk): Promise<void> => {
+        const s = new FileRecordStore(disk);
+        await s.load(ID);
+        disk.used = 0;
+        if (next) await s.save(next, change); else await s.remove(ID);
+      };
+      const full = base.reboot();
+      await run(full);
+      for (let b = 0; b <= full.used; b += b < 40 || full.used - b < 40 ? 1 : 3) {
+        const disk = base.reboot();
+        disk.budget = b;
+        await run(disk).catch((e) => { if (!(e instanceof Killed)) throw e; });
+        const left = disk.reboot();
+        const probe = left.reboot();
+        const first = await reload(probe);
+        if (first.shape !== after) continue; // 消す前の中身に戻った（消したことになっていない）
+        gone++;
+        // 起動してそろえたあとは、どちらの側がこわれても、消した記録は出てこない
+        for (const slot of ['a', 'b']) {
+          const c = probe.reboot();
+          if (!c.files.has(`${ID}.${slot}.json`)) continue;
+          c.files.set(`${ID}.${slot}.json`, 'MHREC1 {"se');
+          const r = await reload(c);
+          ok(r.shape === after || r.kind === 'broken', `${name}：${b} で強制終了 → 起動 → ${slot} がこわれても、消した記録は戻らない`, r);
+          cases++;
+        }
+        // そろえる書き込みの途中でもう一度強制終了しても、次の起動で戻らない
+        const heal = probe.used;
+        for (let k = 0; k <= heal; k += 1 + Math.floor(heal / 12)) {
+          const c = left.reboot();
+          c.budget = k;
+          await new FileRecordStore(c).load(ID).catch((e) => { if (!(e instanceof Killed)) throw e; });
+          const r = await reload(c.reboot());
+          ok(r.shape === after, `${name}：${b} で強制終了 → 起動の途中 ${k} でまた強制終了しても、消した記録は戻らない`, r);
+          cases++;
+        }
+      }
+    }
+  }
+  ok(gone > 100, '消したあとの状態で止まった場合を十分に見ている', gone);
+  done(`iPhone 版：消す途中の強制終了のあと、消した記録が古いファイルから戻らない（${cases} 通り）`);
+
   // 消した記録は、新しい側があとでこわれても戻ってこない
   const d = new Disk();
   const s = new FileRecordStore(d);
@@ -248,6 +371,9 @@ async function reload(disk: Disk): Promise<{ kind: string; shape: string }> {
   ok((await s2.load(ID)).kind === 'broken' && Array.from(c.files.keys()).filter((k) => k.startsWith('broken-')).length === 2, '両方こわれたら broken、こわれたものは取っておく', Array.from(c.files.keys()));
   await s2.save(docOf([rec(1)]), none);
   ok((await reload(c)).kind === 'ok', 'そのあと新しい記録は残せる');
+  // こわれて取っておいたものも、図面ごと消せば残らない
+  await s2.remove(ID);
+  ok(c.files.size === 0, '図面ごと消すと、こわれて取っておいたファイルも残らない', Array.from(c.files.keys()));
   // 新しい版の中身には触らない
   const n = d.reboot();
   n.files.set(`${ID}.a.json`, 'MHREC2 {}');
@@ -264,8 +390,8 @@ async function reload(disk: Disk): Promise<{ kind: string; shape: string }> {
   l.files.set(`${other}.a.json`, encodeFile({ ...docOf([rec(1), rec(2)]), id: other, name: '長い名前'.repeat(80), savedAt: 1766700000000 }, 1));
   l.files.set(`${other}.b.json`, encodeFile({ ...docOf([rec(1)]), id: other }, 2).slice(0, -5));
   const list = await new FileRecordStore(l).list();
-  ok(list.length === 2 && list[0].id === other && list[0].count === 2 && list[1].name === '１階平面図😀.jww' && list[1].count === 1, '一覧は新しい順。途中で切れた側は数えない', list);
-  ok(encodeFile({ ...docOf([]), name: '長'.repeat(300), recent: '鍵'.repeat(400) }, 1).indexOf('\n') < HEAD_MAX, '見出しは決めた長さに収まる');
+  ok(list.length === 2 && list[0].id === other && list[0].count === 2 && list[1].name === '１階平面図😀.jww' && list[1].count === 1 && list[0].lastAt > 0 && list[0].label === '距離 1,234 mm ほか', '一覧は新しい順。途中で切れた側は数えない', list);
+  ok(encodeFile({ ...docOf([]), name: '長'.repeat(300), recent: '鍵'.repeat(400), records: ['名', '前'].map((x, i) => rec(i + 1, { name: '😀'.repeat(19) + x })) }, 1).indexOf('\n') < HEAD_MAX, '見出しは決めた長さに収まる');
   done('iPhone 版：こわれたファイル・新しい版・一覧');
 }
 
@@ -339,6 +465,24 @@ async function reload(disk: Disk): Promise<{ kind: string; shape: string }> {
   ok(again.kind === 'ok' && shape(again.doc) === shape(docOf([old[1], a3])), '残せていない分を持ったまま開き直しても、いまの中身になる', again);
   await k.flush();
   ok((await reload(s.disk.reboot())).shape === shape(docOf([old[1], a3])), '端末もいまの中身になる');
+  // 200 件の図面に、読み終える前の 1 件が合わさって 201 件になっても、どれも消さずに残す（上限は新しく記録するときだけ）
+  {
+    const full = Array.from({ length: RECORDS_MAX }, (_, i) => rec(i + 1));
+    const big = new Slow(new Disk());
+    await big.load(ID);
+    await big.save(docOf(full), none);
+    const t = new Slow(big.disk.reboot());
+    t.delay = 5;
+    const kk = new RecordKeeper(t, () => {});
+    const wait1 = kk.load(ID);
+    const extra = rec(1);
+    kk.save(docOf([extra]), [extra.uid]);
+    const got = await wait1;
+    await kk.flush();
+    const back = await new FileRecordStore(t.disk.reboot()).load(ID);
+    ok(got.kind === 'ok' && got.doc.records.length === RECORDS_MAX + 1 && back.kind === 'ok' && back.doc.records.length === RECORDS_MAX + 1
+      && full.every((r) => back.doc.records.some((q) => q.uid === r.uid)), '上限を超えて合わさっても、前の 200 件は 1 件も消えない');
+  }
   // 書いているあいだに続けて変わっても、最後の中身が入る
   s = await seeded();
   s.delay = 3;

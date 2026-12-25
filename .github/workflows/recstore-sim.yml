@@ -52,4 +52,4 @@ jobs:
       - run: npm ci
       - run: npx playwright install webkit
       - run: node tools/verify-recstore.ts
-      - run: E2E_BROWSER=webkit node tools/e2e-recstore.mjs 基本 一覧 起点とDXF 二つの窓 強制終了 上限
+      - run: E2E_BROWSER=webkit node tools/e2e-recstore.mjs 基本 一覧 起点とDXF 二つの窓 強制終了 削除中の強制終了 上限 小さい画面

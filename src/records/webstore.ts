@@ -6,14 +6,15 @@
  * - 1 回の保存は 1 つのまとまり（トランザクション）：全部入るか、何も変わらないか
  * - 別のデータベースにするのは、今のデータベース（jww-viewer）の版を上げると、古い版の Web 版が開けなくなるため
  */
-import { DOC_VERSION, parseDoc, type DocSummary, type RecordDoc, type SavedRecord } from './doc.ts';
+import { DOC_VERSION, digest, parseDoc, type DocSummary, type RecordDoc, type SavedRecord } from './doc.ts';
 import type { Change, LoadResult, RecordStore } from './store.ts';
 
 const DB = 'jww-records';
 const DOCS = 'docs';
 const RECORDS = 'records';
 
-type Head = Omit<RecordDoc, 'records'>;
+/** 見出し。一覧に出す日時と名前は、保存のたびに、残っている記録の全部から作り直す */
+type Head = Omit<RecordDoc, 'records'> & { lastAt: number; label: string };
 interface Row {
   doc: string;
   uid: string;
@@ -86,10 +87,12 @@ export class WebRecordStore implements RecordStore {
     await run('readwrite', async (docs, records) => {
       const old = await ask(docs.get(doc.id)) as Head | undefined;
       if (old && old.v > DOC_VERSION) throw new Error('newer');
-      // 番号の続きは、ほかの窓が進めていたらそれに合わせる
-      docs.put({ ...head, nextNo: Math.max(head.nextNo, list.length > 0 ? old?.nextNo ?? 1 : 1) } satisfies Head);
       for (const uid of change.del) records.delete([doc.id, uid]);
       for (const r of list) if (change.put.has(r.uid)) records.put({ doc: doc.id, uid: r.uid, record: r } satisfies Row);
+      // ほかの窓が足した・消した分も入れた、いまの全部
+      const all = (await ask(records.getAll(rangeOf(doc.id))) as Row[]).map((r) => r.record);
+      // 番号の続きは、ほかの窓が進めていたらそれに合わせる
+      docs.put({ ...head, nextNo: Math.max(head.nextNo, list.length > 0 ? old?.nextNo ?? 1 : 1), ...digest(all) } satisfies Head);
     });
   }
 
@@ -97,9 +100,9 @@ export class WebRecordStore implements RecordStore {
     return run('readonly', async (docs, records) => {
       const heads = await ask(docs.getAll()) as Head[];
       const counts = await Promise.all(heads.map((h) => ask(records.count(rangeOf(h.id)))));
-      return heads.map((h, i) => ({ id: h.id, name: h.name, size: h.size, recent: h.recent, savedAt: h.savedAt, count: counts[i] }))
+      return heads.map((h, i) => ({ id: h.id, name: h.name, size: h.size, recent: h.recent, savedAt: h.savedAt, count: counts[i], lastAt: h.lastAt, label: h.label }))
         .filter((d) => d.count > 0)
-        .sort((a, b) => b.savedAt - a.savedAt);
+        .sort((a, b) => b.lastAt - a.lastAt);
     });
   }
 

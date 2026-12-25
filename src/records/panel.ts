@@ -7,7 +7,7 @@ import type { MeasureMode, MeasurePoint } from '../measure/measure.ts';
 import type { OriginMemory } from '../ruishin/memory.ts';
 import { isNative } from '../native.ts';
 import {
-  NAME_MAX, RECORDS_MAX, cleanName, emptyDoc, mergeRecords, newOrigins, newUid, shiftOrigins, shiftPoints, sumRecords,
+  MODE_NAME, NAME_MAX, RECORDS_MAX, cleanName, emptyDoc, mergeRecords, newOrigins, newUid, shiftOrigins, shiftPoints, sumRecords,
   type DocSummary, type RecordDoc, type SavedRecord,
 } from './doc.ts';
 import { drawingId } from './identity.ts';
@@ -48,9 +48,11 @@ export interface PanelHost {
   addOrigins(list: OriginMemory[]): void;
   /** 開いたときに寄せた量（JWW は今は寄せていないので undefined） */
   shift(): [number, number] | undefined;
-  /** DXF の単位と縮尺（DXF でなければ null） */
-  dxf(): { unit: number | null; scale: number } | null;
+  /** DXF の単位と縮尺（DXF でなければ null）。chosen：今回この図面を開いてから、利用者が自分で選んだ */
+  dxf(): { unit: number | null; scale: number; chosen: boolean } | null;
   setDxf(unit: number | null, scale: number): void;
+  /** 単位と縮尺の言い方（「m・1/100」） */
+  dxfLabel(unit: number | null, scale: number): string;
   /** その点が、いま表示している図形の上にあるか */
   shown(points: MeasurePoint[][]): boolean[];
   /** 丸める前の値 */
@@ -66,18 +68,29 @@ export interface PanelHost {
   recentKeys(): string[];
 }
 
-const MODE_NAME: Record<MeasureMode, string> = { length: '距離', area: '面積', volume: '体積', angle: '角度' };
-
 const el = (id: string): HTMLElement => document.getElementById(id)!;
 const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const pad = (n: number): string => String(n).padStart(2, '0');
 
-/** 時刻。きょうの記録は時刻だけ、前の日の記録は日付も */
+/** 年月日と時刻 */
+function dateTime(t: number): string {
+  const d = new Date(t);
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${pad(d.getMinutes())}`;
+}
+
+/** 時刻。きょうの記録は時刻だけ、前の日の記録は日付も、前の年なら年も */
 function when(t: number): string {
   const d = new Date(t);
-  const hm = `${d.getHours()}:${pad(d.getMinutes())}`;
-  return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+  const now = new Date();
+  const full = dateTime(t);
+  if (d.getFullYear() !== now.getFullYear()) return full;
+  return d.toDateString() === now.toDateString() ? full.slice(full.indexOf(' ') + 1) : full.slice(full.indexOf('/') + 1);
 }
+
+/** 記録がどこまで残るか（言い切らない） */
+const KEPT = isNative
+  ? '記録は、この iPhone・iPad のアプリの中に残ります。アプリを消すと記録も消えます。大事な値は「コピー」で控えてください'
+  : '記録は、このブラウザの中だけに残ります。ブラウザのデータを消したとき、Safari で 7 日ほど使わなかったとき、空きが足りないときなどに、消えることがあります。大事な値は「コピー」で控えてください';
 
 function circled(n: number): string {
   if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
@@ -117,6 +130,8 @@ export class RecordsPanel {
   private naming: string | null = null;
   /** 端末に残っている起点と DXF の縮尺（変わったときだけ書く） */
   private keptView = '';
+  /** 一覧にいま出しているもの（記録・残した図面の一覧・1 枚の中身） */
+  private page = '';
 
   constructor(host: PanelHost, store?: RecordStore) {
     this.host = host;
@@ -124,8 +139,9 @@ export class RecordsPanel {
       this.store = store ?? (isNative ? new FileRecordStore(await nativeFiles()) : new WebRecordStore());
       this.keeper = new RecordKeeper(this.store, (id, state) => {
         if (id === this.cur?.id) this.render();
+        this.mark();
         // 別の図面へ移ったあとで残せなかったとき。書けるまで持ち続けて、アプリに戻ったときなどに書き直す
-        else if (state === 'failed') this.host.hint('前の図面の計測の記録を、まだ端末に残せていません（空き容量をご確認ください）', 8000);
+        if (id !== this.cur?.id && (state === 'failed' || state === 'unread') && this.keeper!.dirty(id)) this.host.hint('前の図面の計測の記録を、まだ端末に残せていません（空き容量をご確認ください）', 8000);
       });
     })();
     this.build();
@@ -157,6 +173,7 @@ export class RecordsPanel {
     if (!this.cur || seq !== this.opened) return;
     const cur = this.cur;
     let r;
+    let clash = false;
     try {
       r = await this.keeper!.load(cur.id);
     } catch {
@@ -169,12 +186,13 @@ export class RecordsPanel {
     } else if (r.kind === 'broken') {
       this.host.hint('この図面の前の記録はこわれていて読めませんでした。新しい記録はこれまでどおり残します', 8000);
     } else if (r.kind === 'ok') {
-      this.restore(r.doc, r.recovered);
+      clash = this.restore(r.doc, r.recovered);
     }
     // 読むあいだに起点・縮尺を変えていたら（戻した分は別として）ここで残す
     const now = this.view();
-    this.keptView = r.kind === 'none' || r.kind === 'broken' ? before : now;
-    if (this.keptView !== now) this.changed([]);
+    // DXF の単位・縮尺を、読むあいだに利用者が選んでいたら、戻さずに、選んだほうを残す
+    this.keptView = r.kind === 'none' || r.kind === 'broken' || clash ? before : now;
+    if (this.keptView !== now || clash) this.changed([]);
     const list = await this.store!.list().catch(() => []);
     if (seq !== this.opened) return;
     this.others = list.filter((d) => d.id !== cur.id && d.name === cur.name).length;
@@ -184,9 +202,21 @@ export class RecordsPanel {
     this.render();
   }
 
-  private restore(doc: RecordDoc, recovered: boolean): void {
+  /** 前の記録・起点・DXF の単位と縮尺を戻して知らせる。単位・縮尺が今回選んだものと違い、戻さなかったら true */
+  private restore(doc: RecordDoc, recovered: boolean): boolean {
     const h = this.host;
-    if (h.dxf() && doc.dxfScale !== null) h.setDxf(doc.dxfUnit, doc.dxfScale);
+    const dxf = h.dxf();
+    let clash = false;
+    let dxfPart = '';
+    if (dxf && doc.dxfScale !== null) {
+      const label = h.dxfLabel(doc.dxfUnit, doc.dxfScale);
+      const differs = dxf.unit !== doc.dxfUnit || dxf.scale !== doc.dxfScale;
+      // 今回、利用者が自分で選んだものは変えない
+      clash = differs && dxf.chosen;
+      if (differs && !clash) h.setDxf(doc.dxfUnit, doc.dxfScale);
+      // 図面の指定のまま（単位を選ばず 1/1）なら、わざわざ知らせない
+      if (!clash && (differs || doc.dxfUnit !== null || doc.dxfScale !== 1)) dxfPart = `計測の単位・縮尺（${label}）`;
+    }
     const shift = h.shift();
     const live = doc.records.map((r): LiveRecord => ({ ...r, points: shiftPoints(r.points, shift, -1) }));
     const ok = h.shown(live.map((r) => r.points));
@@ -202,10 +232,13 @@ export class RecordsPanel {
     const here = new Set(fresh.map((r) => r.uid));
     const back = live.filter((r) => !here.has(r.uid)).length;
     if (extra > 0) this.changed(m.records.slice(live.length).map((r) => r.uid));
-    const parts = [back > 0 ? `前回の計測の記録 ${back} 件` : '', moved > 0 ? '動かした起点' : ''].filter((t) => t);
-    if (parts.length > 0) {
-      h.hint(`${parts.join('と')}を戻しました${recovered ? '（前回、保存の途中で終わったため、最後の 1 回の変更は入っていないことがあります）' : ''}`, recovered ? 8000 : 4000);
+    const parts = [back > 0 ? `前回の計測の記録 ${back} 件` : '', moved > 0 ? '動かした起点' : '', dxfPart].filter((t) => t);
+    const kept = clash ? `単位・縮尺は、いま選んだ ${h.dxfLabel(dxf!.unit, dxf!.scale)} のままです（前回は ${h.dxfLabel(doc.dxfUnit, doc.dxfScale!)}）` : '';
+    if (parts.length > 0 || kept) {
+      const back = parts.length > 0 ? `${parts.join('と')}を戻しました${recovered ? '（前回、保存の途中で終わったため、最後の 1 回の変更は入っていないことがあります）' : ''}` : '';
+      h.hint([back, kept].filter((t) => t).join('。'), recovered || kept ? 8000 : dxfPart ? 6000 : 4000);
     }
+    return clash;
   }
 
   private doc(): RecordDoc | null {
@@ -248,10 +281,17 @@ export class RecordsPanel {
     return JSON.stringify([this.host.origins().map((o) => [o.offset, o.spans.length, o.origin, o.seq]), dxf?.unit ?? null, dxf?.scale ?? null]);
   }
 
-  /** 別の図面を開いても記録が消えないか */
-  safe(): boolean {
+  /**
+   * 別の図面を開いたら、いまの記録はどうなるか。
+   * safe：端末に入っている（読んでいる・書いている途中も、終わりしだい入る）
+   * held：残せていないが、アプリを閉じるまでは覚えていて、書けるようになったら残す
+   * lost：残す先がないので消える
+   */
+  fate(): 'safe' | 'held' | 'lost' {
+    if (this.host.records().length === 0) return 'safe';
     const s = this.cur ? this.keeper?.state(this.cur.id) : undefined;
-    return this.host.records().length === 0 || s === 'saved' || s === 'saving';
+    if (s === 'failed' || s === 'unread') return 'held';
+    return s === 'saved' || s === 'saving' || s === 'loading' ? 'safe' : 'lost';
   }
 
   /** 図面を画面から外した。このあと画面の記録・起点が空になっても、端末に残した分は変えない */
@@ -264,8 +304,8 @@ export class RecordsPanel {
   }
 
   private async retry(): Promise<void> {
-    if (!this.cur || !this.keeper) return;
-    if (this.keeper.state(this.cur.id) === 'unread') await this.open(this.cur.id, this.cur.name, this.cur.size, this.cur.recent);
+    if (!this.keeper) return;
+    if (this.cur && this.keeper.state(this.cur.id) === 'unread') await this.open(this.cur.id, this.cur.name, this.cur.size, this.cur.recent);
     else await this.keeper.flush();
   }
 
@@ -306,11 +346,29 @@ export class RecordsPanel {
     this.offered = null;
   }
 
+  /** 記録を消す。元に戻せるので聞かないが、どこから押しても、この図面の記録が 1 件も残らなくなるときだけは確かめる */
   private remove(uids: ReadonlySet<string>): void {
+    const h = this.host;
+    const list = h.records();
+    const n = list.filter((r) => uids.has(r.uid!)).length;
+    if (n === 0) return;
+    if (n < list.length) {
+      this.drop(uids);
+      return;
+    }
+    h.confirm({
+      title: n === 1 ? `最後の記録（${circled(list[0].no)} ${MODE_NAME[list[0].mode]} ${list[0].value}）を消しますか？` : `この図面の記録（${n} 件）をすべて消しますか？`,
+      text: '一覧を閉じるまでは元に戻せます。閉じると戻せません。ほかの図面の記録は消えません。',
+      ok: '消す',
+    }, () => this.drop(uids));
+  }
+
+  private drop(uids: ReadonlySet<string>): void {
     const h = this.host;
     const list = h.records();
     const gone = list.filter((r) => uids.has(r.uid!));
     if (gone.length === 0) return;
+    this.picked = null;
     this.removed = { list: gone, at: list.indexOf(gone[0]) };
     const rest = list.filter((r) => !uids.has(r.uid!));
     // 元に戻したときに番号が重ならないよう、番号の続きは、一覧を閉じるまで戻さない
@@ -325,24 +383,6 @@ export class RecordsPanel {
     const h = this.host;
     h.setRecords([...h.records(), ...r.list].sort((a, b) => a.no - b.no), h.nextNo());
     this.changed(r.list.map((x) => x.uid!));
-  }
-
-  private clearAll(): void {
-    const h = this.host;
-    const n = h.records().length;
-    if (n === 0) return;
-    h.confirm({
-      title: `この図面の記録（${n} 件）をすべて消しますか？`,
-      text: '端末に残した分も消えます。元に戻せません。ほかの図面の記録は消えません。',
-      ok: '消す',
-    }, () => {
-      const uids = h.records().map((r) => r.uid!);
-      this.removed = null;
-      this.picked = null;
-      h.setRecords([], 1);
-      this.changed([], uids);
-      h.hint('この図面の計測の記録をすべて消しました');
-    });
   }
 
   private rename(uid: string, name: string): void {
@@ -389,7 +429,7 @@ export class RecordsPanel {
     const lines = [`${this.host.drawingName()} 計測の記録`, ...list.map(lineOf)];
     if (withSum) {
       const { sums, angles } = sumRecords(list as SavedRecord[]);
-      if (sums.length > 0) lines.push(`合計　${sums.map((s) => `${MODE_NAME[s.mode]}（${s.count} 件）${s.text}`).join('　')}${angles > 0 ? `　※角度（${angles} 件）は合計しません` : ''}`);
+      if (sums.length > 0) lines.push(`合計　${sums.map((s) => `${MODE_NAME[s.mode]}（${s.count} 件）${s.text}`).join('　')}${angles > 0 ? `　※角度（${angles} 件）は合計しません` : ''}${sums.some((s) => s.rounded) ? '　※合計は丸め前の値で計算' : ''}`);
     }
     return lines.join('\n');
   }
@@ -403,7 +443,8 @@ export class RecordsPanel {
       + '<button id="rec-copy" class="chip small">コピー</button>'
       + '<button id="rec-badges" class="chip small toggle" aria-pressed="true"><span class="tgl" aria-hidden="true"></span>札を表示</button></div></div>'
       + '<div id="rec-alert" class="rec-alert hidden" role="status"></div><div id="rec-list" class="recent-list"></div>'
-      + '<div id="rec-end" class="rec-end"><button id="rec-clear" class="chip small danger">この図面の記録をすべて消す</button></div>';
+      + '<div id="rec-end" class="rec-end"><button id="rec-clear" class="chip small danger">この図面の記録をすべて消す</button></div>'
+      + `<p id="rec-kept" class="sub rec-kept">${KEPT}</p>`;
     // 選んでいるあいだの合計と操作は、親指の届く下の端に置いたままにする（一覧だけが動く）
     panel.insertAdjacentHTML('beforeend', '<div id="rec-foot" class="rec-foot hidden"><div id="rec-sum" class="rec-sum" aria-live="polite"></div>'
       + '<div class="rec-foot-acts"><button id="rec-pick-copy" class="pill">コピー</button><button id="rec-pick-del" class="pill danger-fill">消す</button></div></div>');
@@ -434,16 +475,14 @@ export class RecordsPanel {
       this.host.copy(this.copyText(list, false), `${list.length} 件の記録をコピーしました`);
     });
     on('rec-badges', () => this.host.toggleBadges());
-    on('rec-clear', () => this.clearAll());
+    on('rec-clear', () => this.remove(new Set(this.host.records().map((r) => r.uid!))));
     on('rec-pick-copy', () => {
       const list = this.host.records().filter((r) => this.picked?.has(r.uid!));
       if (list.length > 0) this.host.copy(this.copyText(list, true), `${list.length} 件と合計をコピーしました`);
     });
     on('rec-pick-del', () => {
       const uids = this.picked;
-      if (!uids || uids.size === 0) return;
-      this.picked = null;
-      this.remove(uids);
+      if (uids && uids.size > 0) this.remove(uids);
     });
     on('rec-named-btn', () => { if (this.offered) this.openName(this.offered); });
     on('rec-name-ok', () => this.closeName(true));
@@ -545,9 +584,14 @@ export class RecordsPanel {
     const list = this.host.records();
     const view = this.saved ? 'saved' : this.picked ? 'pick' : 'list';
     el('records-panel').dataset.view = view;
+    // 一覧の中身が入れ替わったら、いちばん上から見せる（選び始め・やめたときは、見ていた所のまま）
+    const page = this.saved ? `saved ${this.saved.doc?.id ?? ''}` : 'list';
+    if (page !== this.page) el('records-panel').querySelector('.sheet-body')!.scrollTop = 0;
+    this.page = page;
     el('rec-tools').classList.toggle('hidden', view !== 'list');
     sum.classList.toggle('hidden', view !== 'pick');
     el('rec-end').classList.toggle('hidden', view !== 'list' || list.length === 0);
+    el('rec-kept').classList.toggle('hidden', view === 'pick' || (view === 'list' ? list.length === 0 : this.saved!.doc !== null || this.saved!.list.length === 0));
     el('rec-pick').classList.toggle('hidden', view === 'saved' || list.length === 0);
     el('rec-pick').textContent = view !== 'pick' ? '選ぶ' : this.picked!.size === list.length ? 'すべて外す' : 'すべて選ぶ';
     el('rec-close').textContent = view === 'pick' ? 'やめる' : view === 'saved' ? '戻る' : '閉じる';
@@ -557,7 +601,7 @@ export class RecordsPanel {
       return;
     }
     if (view === 'list') el('rec-title').textContent = '計測の記録';
-    el('rec-sub').textContent = list.length === 0 ? '' : `${list.length} 件${!this.cur ? '・別の図面を開くと消えます' : this.safe() ? '・この端末に残ります' : ''}`;
+    el('rec-sub').textContent = list.length === 0 ? '' : `${list.length} 件${list.length >= this.max ? `（上限 ${this.max} 件）` : ''}${!this.cur ? '・別の図面を開くと消えます' : this.fate() === 'safe' ? `・この${isNative ? '端末' : 'ブラウザ'}に残ります` : ''}`;
     const badges = el('rec-badges');
     badges.setAttribute('aria-pressed', String(this.host.badges()));
     badges.classList.toggle('on', this.host.badges());
@@ -577,6 +621,7 @@ export class RecordsPanel {
     const { sums, angles } = sumRecords(list as SavedRecord[]);
     const parts = sums.map((s) => `<span class="rec-sum-item">${MODE_NAME[s.mode]}<span class="rec-sum-n">（${s.count}）</span><b>${s.text}</b></span>`);
     if (angles > 0) parts.push(`<span class="rec-sum-item sub">角度（${angles}）は合計なし</span>`);
+    if (sums.some((s) => s.rounded)) parts.push('<span class="rec-sum-item sub">合計は丸め前の値で計算</span>');
     el('rec-title').textContent = list.length === 0 ? '記録を選ぶ' : `${list.length} 件を選択`;
     el('rec-sum').innerHTML = list.length === 0 ? '<span class="sub">押した記録を合計・コピー・消去できます</span>' : parts.join('');
     for (const id of ['rec-pick-copy', 'rec-pick-del']) (el(id) as HTMLButtonElement).disabled = list.length === 0;
@@ -585,18 +630,23 @@ export class RecordsPanel {
   /** 上のバーの「記録 N」に、残せていないときだけ印を付ける */
   mark(): void {
     const s = this.cur ? this.keeper?.state(this.cur.id) : undefined;
-    const bad = this.host.records().length > 0 && (s === 'failed' || s === 'unread' || s === 'blocked');
+    // 消したことを残せていないときも（消した記録が次に戻ってくるので）知らせる。1 件も無くても、そのあいだだけボタンを出す
+    const n = this.host.records().length;
+    const bad = (this.keeper?.heldOthers(this.cur?.id ?? null) ?? false)
+      || ((n > 0 || (this.cur !== null && (this.keeper?.dirty(this.cur.id) ?? false))) && (s === 'failed' || s === 'unread' || s === 'blocked'));
     el('btn-records').classList.toggle('rec-bad', bad);
+    el('btn-records').classList.toggle('hidden', n === 0 && !bad);
   }
 
   private renderAlert(saved: boolean): void {
     const box = el('rec-alert');
     const s = this.cur ? this.keeper?.state(this.cur.id) : undefined;
-    const text = saved ? '' : s === 'failed' ? '⚠ 端末に残せていません（空き容量をご確認ください）。アプリを閉じるまでは使えます'
+    const others = this.keeper?.heldOthers(this.cur?.id ?? null) ? '⚠ 前に開いた図面の計測の記録を、まだ端末に残せていません（空き容量をご確認ください）。アプリを閉じるまでは覚えています' : '';
+    const text = saved ? others : s === 'failed' ? '⚠ 最後の変更を端末に残せていません（空き容量をご確認ください）。このままアプリを閉じると、前に残した内容に戻ります'
       : s === 'unread' ? '⚠ 前の記録を読み出せませんでした。前の記録は消していません'
-        : s === 'blocked' ? '⚠ 新しい版のアプリで残した記録があるため、この版では残せません' : '';
+        : s === 'blocked' ? '⚠ 新しい版のアプリで残した記録があるため、この版では残せません' : others;
     box.classList.toggle('hidden', text === '');
-    box.innerHTML = text === '' ? '' : `<span>${text}</span>${s === 'blocked' ? '' : '<button class="chip small" data-retry>もう一度</button>'}`;
+    box.innerHTML = text === '' ? '' : `<span>${text}</span>${s === 'blocked' && text !== others ? '' : '<button class="chip small" data-retry>もう一度</button>'}`;
   }
 
   // ---------- 残した計測の記録（図面ごと） ----------
@@ -658,18 +708,18 @@ export class RecordsPanel {
       const now = d.id === this.cur?.id;
       const canOpen = !now && d.recent !== null && recent.has(d.recent);
       el('rec-list').innerHTML = `<div class="rec-doc-acts"><button class="chip small" data-copy-doc>コピー</button>${canOpen ? `<button class="chip small" data-recent="${esc(d.recent!)}">この図面を開く</button>` : ''}`
-        + `<span class="sub">${now ? '表示中の図面' : canOpen ? '' : '図面は端末に残っていません。同じ図面を開くと、図面の上に戻ります'}</span></div>`
+        + `<span class="sub">${now ? '表示中の図面' : canOpen ? '' : '図面は端末に残っていません。同じ図面を開くと、図面の上に戻ります'}</span><span class="sub">図面の大きさ ${d.size >= 1048576 ? `${(d.size / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(d.size / 1024))}KB`}</span></div>`
         + d.records.map((r) => `<div class="recent-row record-row"><div class="recent-open"><span class="recent-name"><span class="record-no">${circled(r.no)}</span>${r.name ? `<span class="rec-name">${esc(r.name)}</span>` : ''}<span class="rec-value">${MODE_NAME[r.mode]} ${esc(r.value)}</span></span><span class="recent-meta">${esc([r.detail, r.mode === 'angle' ? '' : r.scaleText, when(r.time)].filter((x) => x).join('・'))}</span></div></div>`).join('');
       return;
     }
     el('rec-title').textContent = '残した計測の記録';
-    const size = (b: number): string => (b >= 1048576 ? `${(b / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`);
     const names = new Map<string, number>();
     for (const d of s.list) names.set(d.name, (names.get(d.name) ?? 0) + 1);
     el('rec-list').innerHTML = s.list.length === 0 ? '<p class="sub">残した記録はありません</p>' : s.list.map((d) => {
       const now = d.id === this.cur?.id;
-      const meta = [`${d.count} 件`, when(d.savedAt), size(d.size), now ? '表示中' : '', names.get(d.name)! > 1 ? '同じ名前で中身が違う図面あり' : ''].filter((x) => x);
-      return `<div class="recent-row${now ? ' current' : ''}"><button class="recent-open" data-drawing="${d.id}"><span class="recent-name">${esc(d.name)}</span><span class="recent-meta">${esc(meta.join('・'))}</span></button>`
+      const meta = [`${d.count} 件`, now ? '表示中' : '', names.get(d.name)! > 1 ? '同じ名前の別の図面あり' : ''].filter((x) => x);
+      return `<div class="recent-row${now ? ' current' : ''}"><button class="recent-open" data-drawing="${d.id}"><span class="recent-name">${esc(d.name)}</span>`
+        + `<span class="rec-doc-when">${dateTime(d.lastAt)}　<span class="rec-doc-label">${esc(d.label)}</span></span><span class="recent-meta">${esc(meta.join('・'))}</span></button>`
         + `<button class="icon-btn recent-remove rec-act" data-drop="${d.id}" aria-label="${esc(d.name)} の記録を消す">×</button></div>`;
     }).join('');
   }

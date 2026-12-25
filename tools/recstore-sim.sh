@@ -61,6 +61,18 @@ done
 P=$(launch kill); sleep 3; stop "$P"
 cp "$DOCS/recsim-launches.txt" "$OUT/"
 
+echo "== killdel x $KILLS"
+N0=0
+for i in $(seq "$KILLS"); do
+  P=$(launch killdel)
+  for _ in $(seq 100); do N=$(wc -l < "$DOCS/recsim-dellaunches.txt" 2>/dev/null || echo 0); [ "$N" -gt "$N0" ] && break; sleep 0.1; done
+  N0=$N
+  sleep "0.$((RANDOM % 10))$((RANDOM % 10))"
+  kill -9 "$P"; sleep 0.4
+done
+P=$(launch killdel); sleep 3; stop "$P"
+cp "$DOCS/recsim-dellaunches.txt" "$OUT/"
+
 echo "== denied"
 chmod a-w "$REC" "$REC"/*
 P=$(launch denied); result denied-wait 60
@@ -93,8 +105,13 @@ rec = sum(x['recovered'] for x in L)
 print(f'強制終了 {len(L) - 1} 回／止めた瞬間に途中で切れていたファイル {torn}／1 つ前へ戻した起動 {rec}／最後の回数 {L[-1]["seq"]}')
 check('強制終了のあと、毎回 200 件そろって読める', all(x['kind'] == 'ok' and x['count'] == 200 and x['dropped'] == 0 for x in L[1:]), [x for x in L[1:] if x['kind'] != 'ok' or x['count'] != 200][:5])
 check('書き終えたものは 1 回も失わない', all(x['seq'] >= x['acked'] for x in L[1:]), [x for x in L if x['seq'] < x['acked']][:5])
+D = [json.loads(x) for x in open(f'{o}/recsim-dellaunches.txt') if x.strip()]
+print(f'消しながらの強制終了 {len(D) - 1} 回／1 つ前へ戻した起動 {sum(x["recovered"] for x in D)}／最後に消し終えた番号 {D[-1]["acked"]}')
+check('消し続けて強制終了しても、毎回 200 件そろう', all(x['kind'] == 'ok' and x['nos'][0] == 200 and x['nos'][2] - x['nos'][1] == 199 for x in D[1:]), D[-5:])
+check('消し終えた記録は 1 回も戻らない', len(D) > 30 and D[-1]['acked'] > 100 and all(x['nos'][1] > x['acked'] for x in D[1:]), [x for x in D[1:] if x['nos'] and x['nos'][1] <= x['acked']][:5])
+check('起動したあと、2 つのファイルのどちらにも消した記録が残っていない', all(x['stale'] == 0 for x in D), [x for x in D if x['stale']][:5])
 d = j('denied'); print(json.dumps(d, ensure_ascii=False))
-check('書けないときは失敗と分かり、前の 200 件が残り、書けるようになれば 201 件入る', d.get('書けないとき') == 'failed' and d.get('前の記録') == 200 and d.get('戻したあと') == 'saved' and d.get('件数') == 201, d)
+check('書けないときは失敗と分かり、前の 200 件が残り、書けるようになれば入る（保存の仕組みだけの確認で 201 件。画面の上限 200 件とは別）', d.get('書けないとき') == 'failed' and d.get('前の記録') == 200 and d.get('戻したあと') == 'saved' and d.get('件数') == 201, d)
 print('NG', bad) if bad else print('全部 OK')
 sys.exit(1 if bad else 0)
 PY

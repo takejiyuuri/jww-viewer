@@ -801,6 +801,8 @@ export class App {
   /** DXF で選んだ単位（$INSUNITS の番号。null なら図面の指定）と縮尺の分母。図面ごとに覚える */
   private dxfUnit: number | null = null;
   private dxfScale = 1;
+  /** 今回この図面を開いてから、単位・縮尺を利用者が選んだ（記録を端末に残す試作だけで使う） */
+  private dxfChosen = false;
   /** 「全体」を押す前の表示。「前の範囲」で戻す */
   private viewBeforeFit: View | null = null;
   /** 「全体」を押す前に見えていた範囲（図面座標）。全体を見ているあいだ、図面の上に囲って見せる */
@@ -1040,12 +1042,14 @@ export class App {
         this.requestDraw(true);
       },
       shift: () => this.scene?.origin,
-      dxf: () => (this.info?.format === 'dxf' ? { unit: this.dxfUnit, scale: this.dxfScale } : null),
+      dxf: () => (this.info?.format === 'dxf' ? { unit: this.dxfUnit, scale: this.dxfScale, chosen: this.dxfChosen } : null),
+      dxfLabel: (unit, scale) => `${unit === null ? '単位は図面の指定' : DXF_UNITS.find((u) => u.code === unit)?.name ?? '単位なし'}・1/${scale}`,
       setDxf: (unit, scale) => {
         if (!this.scene || !this.info || (unit === this.dxfUnit && scale === this.dxfScale)) return;
         this.dxfUnit = unit;
         this.dxfScale = scale;
         this.applyDxfScale(this.scene, this.info);
+        this.saveViewState();
         this.updateReadout();
         this.buildInfoPanel();
       },
@@ -2239,7 +2243,7 @@ export class App {
     // 計測の記録はその図面のものなので、別の図面では消す（同じ図面を開き直したときも、縮尺などが変わりうるので消す）
     let droppedRecords = this.records.length;
     // 記録を端末に残す試作：ここから先で記録・起点を空にするのは、画面から外すだけ（端末に残した分は変えない）
-    const recordsSafe = this.recPlus?.safe() ?? false;
+    const recordsFate = this.recPlus?.fate() ?? 'lost';
     this.recPlus?.leave();
     // 前の図面を出し直せなかったときの控えは、同じ図面なら下で当て直し、ほかの図面なら消えたものとして数える
     const kept = this.kept;
@@ -2269,6 +2273,7 @@ export class App {
     this.layers.flat = info.layerMode === 'flat';
     delete el('layer-list').dataset.filter;
     el('btn-layer-jw').textContent = info.format === 'jww' ? 'Jw_cad の状態' : '元の図面の状態';
+    this.dxfChosen = false;
     this.dxfUnit = sameDrawing && info.format === 'dxf' ? saved.dxfUnit ?? null : null;
     this.dxfScale = sameDrawing && info.format === 'dxf' ? saved.dxfScale ?? 1 : 1;
     if (info.format === 'dxf') this.applyDxfScale(scene, info);
@@ -2327,7 +2332,10 @@ export class App {
     if (hiddenLayers > 0) notes.push(`${hiddenLayers} 個のレイヤが非表示です`);
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);
     // 渡された図面（共有・ドラッグ）では開く前に聞けないので、前の図面の記録が消えたことをここで知らせる
-    if (droppedRecords > 0 && !recordsSafe) notes.push(`前の図面の計測の記録（${droppedRecords} 件）は消えました`);
+    if (droppedRecords > 0 && recordsFate !== 'safe') {
+      notes.push(recordsFate === 'lost' ? `前の図面の計測の記録（${droppedRecords} 件）は消えました`
+        : `前の図面の計測の記録（${droppedRecords} 件）は、まだ端末に残せていません（アプリを閉じるまでは覚えています）`);
+    }
     if (this.noKNote) {
       // 段階 A-3（M）：K が使えなかったので、K の予定なし（1.5.0 と同じ量まで）で読み直した
       notes.push('この端末では大きな図面の描き方が使えなかったので、扱える量まで読み直しました');
@@ -4681,8 +4689,17 @@ export class App {
   whenDiscardOk(then: () => void): void {
     const n = this.records.length;
     // 記録が端末に入っていれば、別の図面を開いても消えないので聞かない
-    if (n === 0 || this.recPlus?.safe()) {
+    const fate = this.recPlus?.fate() ?? 'lost';
+    if (n === 0 || fate === 'safe') {
       then();
+      return;
+    }
+    if (fate === 'held') {
+      this.askConfirm({
+        title: `計測の記録（${n} 件）を、まだ端末に残せていません`,
+        text: '別の図面を開いても、アプリを閉じるまでは覚えていて、残せるようになったら残します。先に残すには、空き容量を確かめて「記録」の「もう一度」を押してください。',
+        ok: '図面を開く',
+      }, then);
       return;
     }
     this.askConfirm({
@@ -6474,6 +6491,7 @@ export class App {
       const scene = this.scene;
       const current = this.info;
       if (!scene || !current) return;
+      this.dxfChosen = true;
       this.dxfUnit = Number(el<HTMLSelectElement>('dxf-unit').value);
       this.dxfScale = Number(el<HTMLSelectElement>('dxf-scale').value) || 1;
       this.applyDxfScale(scene, current);

@@ -12,7 +12,7 @@ import type { OriginMemory } from '../ruishin/memory.ts';
 export const DOC_VERSION = 1;
 /** 名前の長さの上限（文字の数。D-209 の暫定） */
 export const NAME_MAX = 20;
-/** 1 図面に残せる記録の数（D-209 の暫定） */
+/** 1 図面に残せる記録の数（D-225 の暫定上限）。画面で新しく記録するときだけに使い、読み出し・合わせるときに減らすことはしない */
 export const RECORDS_MAX = 200;
 
 /** 記録の点。座標は、図面を開いたときに寄せた分を戻した「元の図面の座標」で持つ（寄せ方が変わっても同じ所に戻るように） */
@@ -78,14 +78,24 @@ export interface DocSummary {
   recent: string | null;
   savedAt: number;
   count: number;
+  /** 最後に計測した日時（記録がなければ 0）と、代表的な記録の名前。同じ名前の図面を見分けるために出す */
+  lastAt: number;
+  label: string;
 }
+
+export const MODE_NAME: Record<MeasureMode, string> = { length: '距離', area: '面積', volume: '体積', angle: '角度' };
 
 export function emptyDoc(id: string, name: string, size: number, recent: string | null): RecordDoc {
   return { v: DOC_VERSION, id, name, size, recent, savedAt: 0, nextNo: 1, dxfUnit: null, dxfScale: null, records: [], origins: [] };
 }
 
-export function summaryOf(d: RecordDoc): DocSummary {
-  return { id: d.id, name: d.name, size: d.size, recent: d.recent, savedAt: d.savedAt, count: d.records.length };
+/** 残した記録の一覧で図面を見分ける手がかり：最後に計測した日時と、新しい順に 2 つまでの名前（名前がなければ最後の値） */
+export function digest(records: ReadonlyArray<Pick<SavedRecord, 'name' | 'mode' | 'value' | 'time'>>): { lastAt: number; label: string } {
+  if (records.length === 0) return { lastAt: 0, label: '' };
+  const list = records.slice().sort((a, b) => b.time - a.time);
+  const names = Array.from(new Set(list.map((r) => r.name).filter((n) => n !== '')));
+  const shown = names.length > 0 ? names.slice(0, 2).join('、') : `${MODE_NAME[list[0].mode]} ${list[0].value}`;
+  return { lastAt: list[0].time, label: `${shown}${(names.length > 0 ? names.length > 2 : list.length > 1) ? ' ほか' : ''}` };
 }
 
 /** 記録 1 件の見分けを作る */
@@ -186,7 +196,13 @@ export interface Sum {
   count: number;
   raw: number;
   text: string;
+  /** 一覧に出ている（丸めた）値を足した数とは、最後の桁が合わない */
+  rounded: boolean;
 }
+
+const UNIT: Record<string, number> = { mm: 1, m: 1e3, 'mm²': 1, 'm²': 1e6, 'cm³': 1e3, 'm³': 1e9 };
+/** 画面に出す形の値（「33.351 m²」）を mm・mm²・mm³ に戻す */
+const shownRaw = (text: string): number => Number(text.slice(0, text.indexOf(' '))) * UNIT[text.slice(text.indexOf(' ') + 1)];
 
 /** 種類別の合計。丸める前の値を足し、最後に記録と同じ桁で書く。角度は合計せず、数だけ返す */
 export function sumRecords(list: ReadonlyArray<Pick<SavedRecord, 'mode' | 'raw'>>): { sums: Sum[]; angles: number } {
@@ -196,7 +212,8 @@ export function sumRecords(list: ReadonlyArray<Pick<SavedRecord, 'mode' | 'raw'>
     const of = list.filter((r) => r.mode === mode);
     if (of.length === 0) continue;
     const raw = of.reduce((s, r) => s + r.raw, 0);
-    sums.push({ mode, count: of.length, raw, text: format[mode](raw) });
+    const text = format[mode](raw);
+    sums.push({ mode, count: of.length, raw, text, rounded: format[mode](of.reduce((s, r) => s + shownRaw(format[mode](r.raw)), 0)) !== text });
   }
   return { sums, angles: list.filter((r) => r.mode === 'angle').length };
 }

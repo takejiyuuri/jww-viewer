@@ -118,6 +118,11 @@ export class RecordKeeper {
     return this.jobs.has(id);
   }
 
+  /** id のほかに、残せないまま持っている図面があるか（別の図面へ移ったあとも、書けるまで知らせておくため） */
+  heldOthers(id: string | null): boolean {
+    return Array.from(this.jobs.keys()).some((k) => k !== id && (this.states.get(k) === 'failed' || this.states.get(k) === 'unread'));
+  }
+
   private kick(): void {
     if (this.jobs.size > 0) this.running ??= this.run().finally(() => { this.running = null; });
   }
