@@ -61,6 +61,15 @@ const holdFile = (name) => page.evaluate((n) => {
   };
 }, name);
 const unholdFile = () => page.evaluate(() => { if (window.__origFileAB) File.prototype.arrayBuffer = window.__origFileAB; });
+/** 図面の解析（ワーカーへの受け渡し）を止める。window.__releaseParse() で渡す。読み込みは始まったまま、終わりも失敗もしない */
+const holdParse = () => page.evaluate(() => {
+  const proto = Worker.prototype;
+  if (!window.__origPost) window.__origPost = proto.postMessage;
+  const orig = window.__origPost;
+  window.__heldPosts = [];
+  proto.postMessage = function (...a) { window.__heldPosts.push(() => orig.apply(this, a)); };
+  window.__releaseParse = () => { proto.postMessage = orig; const h = window.__heldPosts; window.__heldPosts = []; for (const f of h) f(); return h.length; };
+});
 /** 端末の写しの読み出しを止める（key が無ければ全部）。window.__releaseGet() で届ける。数も数える */
 const holdGet = () => page.evaluate(() => {
   const proto = IDBObjectStore.prototype;
@@ -243,16 +252,21 @@ await page.evaluate(() => localStorage.setItem('jww-viewer:dev-stage5', JSON.str
   await settled(nameA);
   await countLoads();
   await holdFile(nameB);
+  // 開けないファイルの解析は、次の図面を選び終えるまで止めておく（止めないと、パソコンが混んでいるときに、選ぶより先に解析が失敗して
+  // 前の図面の出し直しまで終わり、確かめたい順番〈解析の途中で選ぶ〉にならない。2026-12-25）。出し直しが先に始まる順番は 6 で見ている
+  await holdParse();
   await page.setInputFiles('#file', broken);
-  await page.waitForFunction(() => window.__loads.length > 0, null, { timeout: 10000 });
+  await page.waitForFunction(() => window.__loads.length > 0 && window.__heldPosts.length > 0, null, { timeout: 10000 });
   await page.setInputFiles('#file', fileB);
   await page.waitForFunction(() => typeof window.__releaseFile === 'function', null, { timeout: 10000 });
+  await page.evaluate(() => window.__releaseParse());
   // 開けないファイルの解析が失敗し終わるまで待つ（ここで前の図面の出し直しを預ける）
   await page.waitForTimeout(1500);
   const mid = await state();
   const st1 = await stages();
-  // 選んだのが出し直しより先なら預ける（restore-later）。出し直しが先に始まっていれば、選んだ時点でやめる（どちらも出し直しは終わらない）
-  check('7a 選んだ図面の読み出し中は、前の図面を出し直さず、読み込み中のまま', (st1.includes('restore-later') || st1.includes('restore')) && !st1.includes('restore-ok') && mid.loading && !mid.scene,
+  // 選んだのが先なので、出し直しは始めずに預ける（restore-later）。記録は前の項目の分も残っているので、開けないファイルを開いた所から見る
+  const cur = st1.slice(st1.lastIndexOf('open'));
+  check('7a 選んだ図面の読み出し中は、前の図面を出し直さず、読み込み中のまま', cur.includes('restore-later') && !cur.includes('restore') && !cur.includes('restore-ok') && mid.loading && !mid.scene,
     { loading: mid.loading, scene: mid.scene, st: st1.slice(-10) });
   await page.evaluate(() => window.__releaseFile());
   const ok = await settled(nameB);
