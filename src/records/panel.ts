@@ -90,7 +90,7 @@ function when(t: number): string {
 /** 記録がどこまで残るか（言い切らない） */
 const KEPT = isNative
   ? '記録は、この iPhone・iPad のアプリの中に残ります。アプリを消すと記録も消えます。大事な値は「コピー」で控えてください'
-  : '記録は、このブラウザの中だけに残ります。ブラウザのデータを消したとき、Safari で 7 日ほど使わなかったとき、空きが足りないときなどに、消えることがあります。大事な値は「コピー」で控えてください';
+  : '記録は、このブラウザの中だけに残ります。ブラウザのデータを消したとき、長期間利用しなかったとき、空き容量が不足したときなどに、消えることがあります。大事な値は『コピー』で控えてください';
 
 function circled(n: number): string {
   if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
@@ -235,7 +235,7 @@ export class RecordsPanel {
     const parts = [back > 0 ? `前回の計測の記録 ${back} 件` : '', moved > 0 ? '動かした起点' : '', dxfPart].filter((t) => t);
     const kept = clash ? `単位・縮尺は、いま選んだ ${h.dxfLabel(dxf!.unit, dxf!.scale)} のままです（前回は ${h.dxfLabel(doc.dxfUnit, doc.dxfScale!)}）` : '';
     if (parts.length > 0 || kept) {
-      const back = parts.length > 0 ? `${parts.join('と')}を戻しました${recovered ? '（前回、保存の途中で終わったため、最後の 1 回の変更は入っていないことがあります）' : ''}` : '';
+      const back = parts.length > 0 ? `${parts.join('と')}を戻しました${recovered ? '（前回、保存の途中で終わったため、最後の 1 回の変更が入っていないことや、消した記録が戻っていることがあります）' : ''}` : '';
       h.hint([back, kept].filter((t) => t).join('。'), recovered || kept ? 8000 : dxfPart ? 6000 : 4000);
     }
     return clash;

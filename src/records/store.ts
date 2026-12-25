@@ -9,8 +9,11 @@ export interface Change {
 export type LoadResult =
   /** まだ残していない */
   | { kind: 'none' }
-  /** recovered：最後の保存の途中で終わっていたので、その 1 つ前の内容を戻した。dropped：読めなかった記録の数 */
-  | { kind: 'ok'; doc: RecordDoc; recovered: boolean; dropped: number }
+  /**
+   * recovered：最後の保存が読めない（途中で終わった・こわれた）ので、その 1 つ前の内容を戻した。dropped：読めなかった記録の数。
+   * stale：消した記録のうち、古い側のファイルにまだ残っているもの（そろえようとして書けなかった）。書けるまで「残せた」としない
+   */
+  | { kind: 'ok'; doc: RecordDoc; recovered: boolean; dropped: number; stale?: string[] }
   /** 新しい版のアプリが書いたもの。読まないし、上書きもしない */
   | { kind: 'newer' }
   /** こわれていて読めない（こわれたものは消さずに別の名前で取っておく） */
@@ -22,7 +25,7 @@ export type LoadResult =
  */
 export interface RecordStore {
   load(id: string): Promise<LoadResult>;
-  /** doc を残す。戻ったら端末に入っている */
+  /** doc を残す。戻ったら端末に入っている（消したときは、消した記録がどこにも残っていない） */
   save(doc: RecordDoc, change: Change): Promise<void>;
   list(): Promise<DocSummary[]>;
   /** 図面 1 枚分の記録をすべて消す */

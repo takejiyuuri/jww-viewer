@@ -204,7 +204,27 @@ const UNIT: Record<string, number> = { mm: 1, m: 1e3, 'mm²': 1, 'm²': 1e6, 'cm
 /** 画面に出す形の値（「33.351 m²」）を mm・mm²・mm³ に戻す */
 const shownRaw = (text: string): number => Number(text.slice(0, text.indexOf(' '))) * UNIT[text.slice(text.indexOf(' ') + 1)];
 
-/** 種類別の合計。丸める前の値を足し、最後に記録と同じ桁で書く。角度は合計せず、数だけ返す */
+/**
+ * 合計の丸め方（D-225 の審査の 5）：表示する最後の桁の 1 つ下で四捨五入し、ちょうど中間（…5）は必ず切り上げる。
+ *
+ * toFixed をそのまま使わないのは、1.2345 のような小数が 2 進数では中間よりわずかに小さい・大きいことがあり、
+ * 同じ「ちょうど中間」でも、値によって切り捨てたり切り上げたりするため。
+ * mm・mm²・mm³ のまま、表示の最後の桁を 1 とする数に直してから丸める。足し算の計算誤差（値の約 20 兆分の 1 まで）で
+ * 中間のすぐ下になったものも中間とみなす（足す順番で合計が変わらないように）。
+ * 値は [小さい単位の最後の桁, 単位を切り替える境目, 大きい単位の最後の桁]
+ */
+const STEP: Record<Sum['mode'], readonly [number, number, number]> = { length: [0.1, 1e3, 1], area: [0.1, 1e4, 1e3], volume: [100, 1e7, 1e6] };
+const halfUp = (raw: number, step: number): number => Math.floor((raw / step) * (1 + 2 ** -44) + 0.5) * step;
+export function roundTotal(mode: Sum['mode'], raw: number): number {
+  const [small, border, big] = STEP[mode];
+  const s = halfUp(raw, small);
+  return s >= border ? halfUp(raw, big) : s;
+}
+
+/**
+ * 種類別の合計。丸める前の値を足し、最後に 1 回だけ、記録と同じ桁に丸める（roundTotal）。
+ * 1 件だけのときは、その記録に出ている値のまま。角度は合計せず、数だけ返す
+ */
 export function sumRecords(list: ReadonlyArray<Pick<SavedRecord, 'mode' | 'raw'>>): { sums: Sum[]; angles: number } {
   const format = { length: formatLength, area: formatArea, volume: formatVolume };
   const sums: Sum[] = [];
@@ -212,8 +232,8 @@ export function sumRecords(list: ReadonlyArray<Pick<SavedRecord, 'mode' | 'raw'>
     const of = list.filter((r) => r.mode === mode);
     if (of.length === 0) continue;
     const raw = of.reduce((s, r) => s + r.raw, 0);
-    const text = format[mode](raw);
-    sums.push({ mode, count: of.length, raw, text, rounded: format[mode](of.reduce((s, r) => s + shownRaw(format[mode](r.raw)), 0)) !== text });
+    const text = format[mode](of.length === 1 ? raw : roundTotal(mode, raw));
+    sums.push({ mode, count: of.length, raw, text, rounded: of.length > 1 && format[mode](roundTotal(mode, of.reduce((s, r) => s + shownRaw(format[mode](r.raw)), 0))) !== text });
   }
   return { sums, angles: list.filter((r) => r.mode === 'angle').length };
 }

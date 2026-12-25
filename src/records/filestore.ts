@@ -126,11 +126,14 @@ export class FileRecordStore implements RecordStore {
     this.live.set(id, { slot: ok[0], seq: best.seq });
     // 前回、書いている途中で終わっていたら、もう片方も今の中身にそろえておく。
     // とくに「消した」の 1 つ目だけが入って終わったとき、古い側に残っている消した記録が、あとで戻ってくることがないように
-    // （そろえられなくても、今の側はそのままなので読み出しは成功。次に書くときにそろう）
+    // （そろえられなくても、今の側はそのままなので読み出しは成功。消した記録が残っていれば stale で伝え、呼ぶ側が書き直す）
     const now = new Set(best.doc.records.map((r) => r.uid));
     const old = ok[1] ? states[ok[1]] as Extract<SlotState, { kind: 'ok' }> : null;
-    if (bad.length > 0 || old?.doc.records.some((r) => !now.has(r.uid))) await this.put(best.doc).catch(() => {});
-    return { kind: 'ok', doc: best.doc, recovered: bad.length > 0, dropped: best.dropped };
+    const stale = old ? old.doc.records.map((r) => r.uid).filter((u) => !now.has(u)) : [];
+    // 2 回目より後なら両方あるはず。片方が無くなっていたら、こわれていたときと同じに扱う（図面ごと消す途中なら記録は 0 件）
+    const lost = bad.length > 0 || (ok.length === 1 && best.seq > 1 && best.doc.records.length > 0);
+    const healed = lost || stale.length > 0 ? await this.put(best.doc).then(() => true, () => false) : true;
+    return { kind: 'ok', doc: best.doc, recovered: lost, dropped: best.dropped, ...(healed || stale.length === 0 ? {} : { stale }) };
   }
 
   async save(doc: RecordDoc, change: Change): Promise<void> {
@@ -144,7 +147,8 @@ export class FileRecordStore implements RecordStore {
       }
     }
     await this.put(doc);
-    // 消した記録が 1 つ前の側に残らないよう、消したときはもう片方も書く（1 つ目が入ったことを確かめたあとなので、途中で終わってもよい）
+    // 消した記録が 1 つ前の側に残らないよう、消したときはもう片方も書く（1 つ目が入ったことを確かめたあとなので、途中で終わってもよい）。
+    // 2 つとも書いて読み直しが合うまで戻らない＝片方だけでは「残せた」にならない（D-225 の審査の 2）
     if (change.del.size > 0) await this.put(doc);
   }
 

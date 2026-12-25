@@ -79,6 +79,12 @@ export class RecordKeeper {
       this.set(id, 'unread', e);
       throw e;
     }
+    // 消した記録が古い側のファイルに残ったままなら、消し終えていない。書けていない分として持ち、書き直す
+    if (r.kind === 'ok' && r.stale) {
+      const j = this.jobs.get(id) ?? { doc: r.doc, change: { put: new Set<string>(), del: new Set<string>() } };
+      add(j.change.del, r.stale, j.change.put);
+      this.jobs.set(id, j);
+    }
     const job = this.jobs.get(id);
     if (r.kind === 'newer') this.jobs.delete(id);
     else if (r.kind === 'ok' && job) {

@@ -168,6 +168,8 @@ const groups = {
     await record(page, [[0, 0], [80, 0], [80, 120], [0, 120]], 'area');
     await record(page, [[0, 0], [80, 0], [80, 120]], 'angle');
     await openList(page);
+    check('どこまで残るかの説明が、決まった文のとおりに出る（D-225 の審査の 3）', (await page.textContent('#rec-kept'))
+      === '記録は、このブラウザの中だけに残ります。ブラウザのデータを消したとき、長期間利用しなかったとき、空き容量が不足したときなどに、消えることがあります。大事な値は『コピー』で控えてください', await page.textContent('#rec-kept'));
     // 選んで合計
     await page.click('#rec-pick');
     for (let i = 0; i < 4; i++) await page.click(`#rec-list [data-pick] >> nth=${i}`);
