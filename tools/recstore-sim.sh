@@ -1,0 +1,117 @@
+#!/bin/bash
+# 計測の記録を残す試作を、iPhone シミュレータの中の本物のファイルで確かめる（.github/workflows/recstore-sim.yml が動かす）。
+# 先に VITE_RECSTORE=on VITE_RECSIM=on の Web を入れた App.app をシミュレータ向けに作っておくこと。
+# 出力：recsim/ に結果の JSON と画面の写し
+set -uo pipefail
+BUNDLE=io.github.takejiyuuri.mitehakaru
+APP=${SIM_APP:-build/derived/Build/Products/Debug-iphonesimulator/App.app}
+OUT=${SIM_OUT:-recsim}
+KILLS=${SIM_KILLS:-40}
+mkdir -p "$OUT"
+UDID=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+best = None
+for rt, devs in json.load(sys.stdin)["devices"].items():
+    if "iOS" not in rt: continue
+    ver = [int(x) for x in rt.rsplit("iOS-", 1)[-1].split("-") if x.isdigit()]
+    for d in devs:
+        if d["name"].startswith("iPhone") and (best is None or ver > best[0]): best = (ver, d["udid"], d["name"], rt)
+print(best[1]); print(best[2:], file=sys.stderr)')
+[ -z "$UDID" ] && { echo "シミュレータが見つかりません"; exit 1; }
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" "$APP"
+DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
+DOCS="$DATA/Documents"; REC="$DATA/Library/MeasureRecords"
+mkdir -p "$DOCS"
+
+launch() { printf '%s' "$1" > "$DOCS/recsim-mode.txt"; xcrun simctl launch "$UDID" "$BUNDLE" | awk '{print $NF}'; }
+stop() { kill -9 "$1" 2>/dev/null; sleep 0.3; }
+# 結果のファイルができるまで待つ（$2 秒まで）
+result() { for _ in $(seq "$2"); do [ -s "$DOCS/recsim-$1.json" ] && return 0; sleep 1; done; echo "== $1 の結果が来ません"; xcrun simctl io "$UDID" screenshot "$OUT/_$1.png"; return 1; }
+
+echo "== env"
+P=$(launch env); result env 180; stop "$P"
+
+echo "== ui"
+P=$(launch ui1); result ui1 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/ui1.png"; stop "$P"
+P=$(launch ui2); result ui2 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/ui2.png"; stop "$P"
+
+echo "== kill x $KILLS"
+N0=0
+for i in $(seq "$KILLS"); do
+  P=$(launch kill)
+  # 書き始める（起動の記録が 1 行増える）まで待ち、そこから 0〜0.9 秒後に強制終了
+  for _ in $(seq 100); do N=$(wc -l < "$DOCS/recsim-launches.txt" 2>/dev/null || echo 0); [ "$N" -gt "$N0" ] && break; sleep 0.1; done
+  N0=$N
+  sleep "0.$((RANDOM % 10))$((RANDOM % 10))"
+  kill -9 "$P"
+  # 止めた瞬間のファイル（途中で切れているか）を数えておく
+  for f in "$REC"/e5*.json; do python3 - "$f" "$i" >> "$OUT/kill-files.txt" <<'PY'
+import json, sys
+t = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+try:
+    h, b = t.split('\n', 1); h = json.loads(h[7:]); torn = len(b) != h['len']
+except Exception: torn = True
+print(sys.argv[2], sys.argv[1][-6:], 'torn' if torn else 'whole', len(t))
+PY
+  done
+  sleep 0.4
+done
+P=$(launch kill); sleep 3; stop "$P"
+cp "$DOCS/recsim-launches.txt" "$OUT/"
+
+echo "== killdel x $KILLS"
+N0=0
+for i in $(seq "$KILLS"); do
+  P=$(launch killdel)
+  for _ in $(seq 100); do N=$(wc -l < "$DOCS/recsim-dellaunches.txt" 2>/dev/null || echo 0); [ "$N" -gt "$N0" ] && break; sleep 0.1; done
+  N0=$N
+  sleep "0.$((RANDOM % 10))$((RANDOM % 10))"
+  kill -9 "$P"; sleep 0.4
+done
+P=$(launch killdel); sleep 3; stop "$P"
+cp "$DOCS/recsim-dellaunches.txt" "$OUT/"
+
+echo "== denied"
+chmod a-w "$REC" "$REC"/*
+P=$(launch denied); result denied-wait 60
+chmod u+w "$REC" "$REC"/*
+result denied 60; stop "$P"
+
+cp "$DOCS"/recsim-*.json "$OUT/"
+xcrun simctl shutdown "$UDID" || true
+python3 - "$OUT" <<'PY'
+import json, os, sys
+o = sys.argv[1]
+def j(n):
+    try: return json.load(open(f'{o}/recsim-{n}.json'))
+    except Exception as e: return {'error': str(e)}
+bad = 0
+def check(name, ok, info=''):
+    global bad
+    bad += not ok
+    print('ok:' if ok else 'NG:', name, '' if ok else info)
+e = j('env'); print(json.dumps(e, ensure_ascii=False, indent=1))
+check('端末の仕組みの指紋が使え、自前の計算と同じ', e.get('subtle') is True and e.get('端末と自前で同じ') is True, e)
+check('50・200・1000 件とも、書いて読むと同じ', all(e.get(f'{n}件', {}).get('同じ中身') for n in (50, 200, 1000)))
+check('見出しだけの部分読みができる', e.get('部分読み') is True)
+check('図面ごとに消すと、ファイルも残らない', e.get('消したあとのファイル') == [], e.get('消したあとのファイル'))
+a, b = j('ui1'), j('ui2'); print(json.dumps([a, b], ensure_ascii=False))
+check('画面で 3 件記録し、強制終了して起動し直しても、同じ図面で 3 件戻る', len(a.get('records', [])) == 3 and a['records'] == b.get('records') and '3 件を戻しました' in b.get('hint', ''), b)
+L = [json.loads(x) for x in open(f'{o}/recsim-launches.txt') if x.strip()]
+torn = sum('torn' in x for x in open(f'{o}/kill-files.txt'))
+rec = sum(x['recovered'] for x in L)
+print(f'強制終了 {len(L) - 1} 回／止めた瞬間に途中で切れていたファイル {torn}／1 つ前へ戻した起動 {rec}／最後の回数 {L[-1]["seq"]}')
+check('強制終了のあと、毎回 200 件そろって読める', all(x['kind'] == 'ok' and x['count'] == 200 and x['dropped'] == 0 for x in L[1:]), [x for x in L[1:] if x['kind'] != 'ok' or x['count'] != 200][:5])
+check('書き終えたものは 1 回も失わない', all(x['seq'] >= x['acked'] for x in L[1:]), [x for x in L if x['seq'] < x['acked']][:5])
+D = [json.loads(x) for x in open(f'{o}/recsim-dellaunches.txt') if x.strip()]
+print(f'消しながらの強制終了 {len(D) - 1} 回／1 つ前へ戻した起動 {sum(x["recovered"] for x in D)}／最後に消し終えた番号 {D[-1]["acked"]}')
+check('消し続けて強制終了しても、毎回 200 件そろう', all(x['kind'] == 'ok' and x['nos'][0] == 200 and x['nos'][2] - x['nos'][1] == 199 for x in D[1:]), D[-5:])
+check('消し終えた記録は 1 回も戻らない', len(D) > 30 and D[-1]['acked'] > 100 and all(x['nos'][1] > x['acked'] for x in D[1:]), [x for x in D[1:] if x['nos'] and x['nos'][1] <= x['acked']][:5])
+check('起動したあと、2 つのファイルのどちらにも消した記録が残っていない', all(x['stale'] == 0 for x in D), [x for x in D if x['stale']][:5])
+d = j('denied'); print(json.dumps(d, ensure_ascii=False))
+check('書けないときは失敗と分かり、前の 200 件が残り、書けるようになれば入る（保存の仕組みだけの確認で 201 件。画面の上限 200 件とは別）', d.get('書けないとき') == 'failed' and d.get('前の記録') == 200 and d.get('戻したあと') == 'saved' and d.get('件数') == 201, d)
+print('NG', bad) if bad else print('全部 OK')
+sys.exit(1 if bad else 0)
+PY
