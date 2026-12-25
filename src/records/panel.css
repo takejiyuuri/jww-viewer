@@ -1,0 +1,60 @@
+/* 計測の記録を残す試作の見た目（既定は切。panel.ts と一緒に読み込む） */
+#records-panel.rec-plus .hidden,
+.rec-plus.hidden { display: none; }
+
+/* 選んでいるあいだは合計と操作の段が増えるので、小さい画面でも 3 行は見えるように少し高くする */
+#records-panel.rec-plus[data-view="pick"] { max-height: 62%; }
+#records-panel.rec-plus[data-view="saved"] { max-height: 70%; }
+#records-panel.rec-plus .sheet-body { flex: 1 1 auto; min-height: 0; padding-top: 10px; }
+#records-panel.rec-plus .sheet-head { gap: 10px; }
+#records-panel.rec-plus .sheet-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#records-panel.rec-plus .sheet-head-end { flex: none; }
+#records-panel.rec-plus .sheet-head-end .chip { margin-left: 0; white-space: nowrap; }
+#rec-badges[aria-pressed="true"] { border-color: var(--record); color: var(--record); }
+#rec-badges[aria-pressed="true"] .tgl { background: var(--record); }
+
+.rec-name { font-weight: 700; margin-right: 8px; }
+.rec-act .ico { width: 18px; height: 18px; color: var(--dim); }
+
+/* 選ぶ行：行のどこを押しても選べる */
+.rec-pick-row {
+  appearance: none; width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg);
+  font: inherit; text-align: left; padding: 0; min-height: 52px; gap: 12px;
+}
+.rec-pick-row .recent-open { pointer-events: none; }
+.rec-check { flex: none; width: 24px; height: 24px; border-radius: 7px; border: 2px solid var(--dim); box-sizing: border-box; position: relative; }
+.rec-pick-row.on .rec-check { background: var(--accent); border-color: var(--accent); }
+.rec-pick-row.on .rec-check::after {
+  content: ""; position: absolute; left: 6px; top: 1px; width: 6px; height: 12px; box-sizing: content-box;
+  border: solid #0b0c10; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
+}
+
+/* 下の端の合計と操作 */
+.rec-foot { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 16px 10px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); }
+.rec-sum { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 13px; line-height: 1.4; }
+.rec-sum-n { color: var(--dim); font-size: 12px; }
+.rec-sum-item b { font-size: 17px; color: var(--accent); font-variant-numeric: tabular-nums; margin-left: 2px; }
+.rec-sum-item.sub { font-size: 12px; }
+.rec-foot-acts { flex: none; display: flex; gap: 14px; }
+.rec-foot-acts .pill { min-height: 44px; padding: 0 16px; }
+
+.rec-end { display: flex; justify-content: center; padding: 16px 0 6px; margin-top: 10px; }
+.rec-alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; margin-bottom: 8px; border-radius: 12px; font-size: 13px; line-height: 1.45; color: #ffd166; background: rgba(255, 209, 102, 0.12); }
+.rec-alert .chip { flex: none; }
+#btn-records.rec-bad::after { content: " ⚠"; color: #ffd166; }
+
+/* 記録した直後の段（「元に戻す」と同じ高さ・同じ位置） */
+.readout .rec-named-row, .readout.undoing .rec-named-row { display: none; }
+.readout.rec-named .rec-named-row { display: flex; }
+.readout.rec-named .readout-top { display: none; }
+
+.rec-name-input input { text-align: left; }
+.rec-name-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rec-name-chips:empty { display: none; }
+
+.rec-saved {
+  appearance: none; width: 100%; display: flex; justify-content: space-between; align-items: center; min-height: 48px; margin-top: 14px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, 0.04); color: var(--fg); font: inherit; font-size: 14px;
+}
+.rec-saved.hidden { display: none; }
+.rec-doc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }

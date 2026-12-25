@@ -26,6 +26,9 @@ import { entBlock, entText } from './render/entities.ts';
 import { segsOf } from './render/segs.ts';
 import { fetchSample } from './sample.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
+import { REC_STORE } from './records/index.ts';
+import type { RecordsPanel } from './records/panel.ts';
+import type { SimApp } from './records/simcheck.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
 } from './render/theme.ts';
@@ -158,6 +161,10 @@ interface MeasureRecord {
    * 値と内訳は一覧とコピーに残すが、図面の上には出さず（札・形を描かない）、押しても図面を動かさない（誤った位置・図形へつなぎ直さない）
    */
   outside?: boolean;
+  /** 記録を端末に残す試作（records/、既定は切）だけで使う：1 件ずつの見分け・名前・丸める前の値 */
+  uid?: string;
+  name?: string;
+  raw?: number;
 }
 
 /** 覚えておける記録の数 */
@@ -674,6 +681,8 @@ export class App {
   allStopped = false;
   /** 次に記録するときの番号 */
   private nextRecordNo = 1;
+  /** 記録を端末に残す試作（既定は切。入のときだけ読み込む） */
+  private recPlus: RecordsPanel | null = null;
   /** 押して見せている記録の番号。null なら無し */
   private focusNo: number | null = null;
   /** 図面に記録の札を出す */
@@ -950,6 +959,7 @@ export class App {
    * そうでなければ前回の図面を出し直す。以後に渡された図面も開けるようにしておく
    */
   private async start(): Promise<void> {
+    if (REC_STORE) await this.loadRecPlus();
     void this.refreshRecent();
     // ページを閉じる・読み込み直すときは、開いている途中でも落ちたのではないので印を消す（落ちたときはこれが届かない）。
     // この起動で何も開いていなければ、前に落ちたときの印はそのまま残す
@@ -1003,6 +1013,65 @@ export class App {
       // 受け取れなくても起動は続ける
     }
     if (!launched && !launchFailed) await this.restoreLast();
+  }
+
+  /** 記録を端末に残す試作（既定は切）を読み込み、画面の側の受け渡しをつなぐ */
+  private async loadRecPlus(): Promise<void> {
+    // ここで切り分けておくと、切のビルドに records/ の中身が入らない
+    if (!REC_STORE) return;
+    const { RecordsPanel: Panel } = await import('./records/panel.ts');
+    this.recPlus = new Panel({
+      records: () => this.records,
+      setRecords: (list, nextNo) => {
+        this.records = list;
+        this.nextRecordNo = nextNo;
+        if (!list.some((r) => r.no === this.focusNo)) this.focusNo = null;
+        this.updateRecordsUi();
+      },
+      nextNo: () => this.nextRecordNo,
+      focusNo: () => this.focusNo,
+      origins: () => this.originMems,
+      addOrigins: (list) => {
+        // この起動で作る覚えは 1 から数えるので、0 以下なら必ず古いものになる
+        const old = list.slice().sort((a, b) => a.seq - b.seq).map((m, i) => ({ ...m, seq: i + 1 - list.length }));
+        this.originMems = [...old, ...this.originMems];
+        this.origins = this.resolvedOrigins();
+        this.updateRuishinPanel();
+        this.requestDraw(true);
+      },
+      shift: () => this.scene?.origin,
+      dxf: () => (this.info?.format === 'dxf' ? { unit: this.dxfUnit, scale: this.dxfScale } : null),
+      setDxf: (unit, scale) => {
+        if (!this.scene || !this.info || (unit === this.dxfUnit && scale === this.dxfScale)) return;
+        this.dxfUnit = unit;
+        this.dxfScale = scale;
+        this.applyDxfScale(this.scene, this.info);
+        this.updateReadout();
+        this.buildInfoPanel();
+      },
+      shown: (points) => (this.snapIndex ? this.carriedPointsShown(this.snapIndex, points) : points.map(() => true)),
+      raw: (r) => {
+        if (r.mode === 'length') return measureLengths(r.points, r.scale, r.fixedScale).total;
+        if (r.mode === 'angle') return measureAngles(r.points).at(-1) ?? 0;
+        const a = measureArea(r.points, r.scale, r.fixedScale).area;
+        return r.mode === 'volume' ? a * r.height : a;
+      },
+      drawingName: () => this.info?.name ?? '',
+      badges: () => this.showBadges,
+      toggleBadges: () => this.toggleBadges(),
+      focus: (no) => this.focusRecord(no, true),
+      copy: (text, message) => this.copyText(text, message),
+      hint: (text, ms) => this.hint(text, ms),
+      confirm: (text, action) => this.askConfirm(text, action),
+      openSheet: (id) => this.openSheet(id),
+      openRecent: (key) => this.openRecent(key),
+      recentKeys: () => this.recent.map((r) => r.key),
+    });
+    // シミュレータの中の検査（tools/recstore-sim.sh）のビルドだけ
+    if (import.meta.env.VITE_RECSIM === 'on') {
+      const { runSimCheck } = await import('./records/simcheck.ts');
+      void runSimCheck(this as unknown as SimApp, this.recPlus);
+    }
   }
 
   /** 最近開いた図面の一覧を読み直す（開いていれば一覧の表示も） */
@@ -1249,6 +1318,8 @@ export class App {
       await p;
       return gone();
     };
+    // 記録を端末に残す試作（既定は切）：図面の中身の指紋。中身を解析の作業場へ渡すと読めなくなるので、その前に取り終える
+    const recId = this.recPlus?.identify(buffer, () => this.active !== me) ?? null;
     // G改：前の図面のデータを先に手放す（開けなかったら、端末の写しから出し直す）
     if (s5.release) await this.releaseFor(size, s5.releaseMinBytes);
     if (this.active !== me || cancelledHere()) return;
@@ -1269,6 +1340,11 @@ export class App {
       if (cancelledHere()) return;
     }
     if (await pause('before-parse')) return;
+    let docId: string | null = null;
+    if (recId) {
+      docId = await recId;
+      if (gone()) return;
+    }
     this.setLoadingText(LOADING_TEXT.parse);
     // M（段階 A-3）：確かめ用の比べる検査の読み込みと、K が使えなかった図面の読み直しは、K の予定なし（線分 500 万本まで）
     const res = await this.parse(buffer, name, format, persist && !token, s5, noK || !!check);
@@ -1326,6 +1402,7 @@ export class App {
       return;
     }
     el('loading').classList.add('hidden');
+    void this.recPlus?.open(docId, name, size, persist || this.recent.some((r) => r.key === key) ? key : null);
     // 前の図面にはもう戻らないので、控えも手放す
     this.released = null;
     this.shownKey = key;
@@ -1696,6 +1773,7 @@ export class App {
       chains: this.chains, chainKey: this.chainKey, origins: this.origins, originPast: this.originPast, originFuture: this.originFuture,
       originMems: this.originMems, ruishinOn: this.ruishinOn, activeChain: this.activeChain,
     };
+    this.recPlus?.leave();
     this.released = null;
     this.shownKey = null;
     this.shownSize = 0;
@@ -2160,6 +2238,9 @@ export class App {
     this.layers.useCounts(scene.layerCounts);
     // 計測の記録はその図面のものなので、別の図面では消す（同じ図面を開き直したときも、縮尺などが変わりうるので消す）
     let droppedRecords = this.records.length;
+    // 記録を端末に残す試作：ここから先で記録・起点を空にするのは、画面から外すだけ（端末に残した分は変えない）
+    const recordsSafe = this.recPlus?.safe() ?? false;
+    this.recPlus?.leave();
     // 前の図面を出し直せなかったときの控えは、同じ図面なら下で当て直し、ほかの図面なら消えたものとして数える
     const kept = this.kept;
     this.kept = null;
@@ -2246,7 +2327,7 @@ export class App {
     if (hiddenLayers > 0) notes.push(`${hiddenLayers} 個のレイヤが非表示です`);
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);
     // 渡された図面（共有・ドラッグ）では開く前に聞けないので、前の図面の記録が消えたことをここで知らせる
-    if (droppedRecords > 0) notes.push(`前の図面の計測の記録（${droppedRecords} 件）は消えました`);
+    if (droppedRecords > 0 && !recordsSafe) notes.push(`前の図面の計測の記録（${droppedRecords} 件）は消えました`);
     if (this.noKNote) {
       // 段階 A-3（M）：K が使えなかったので、K の予定なし（1.5.0 と同じ量まで）で読み直した
       notes.push('この端末では大きな図面の描き方が使えなかったので、扱える量まで読み直しました');
@@ -3754,6 +3835,7 @@ export class App {
     this.pruneOriginMems();
     this.origins = this.resolvedOrigins();
     this.updateRuishinPanel();
+    this.recPlus?.touched();
   }
 
   /** 列の寸法 1 本ずつの見分け（両端・レイヤ・線色・寸法値の文字。同じ位置に別のレイヤの寸法が重なっていても取り違えない） */
@@ -3791,6 +3873,7 @@ export class App {
    * 1 列だけ変わったときはその列の id を返す（隠れている列だけが変わったときは 0 列）
    */
   private reapplyOrigins(): { changed: number; id: number } {
+    this.recPlus?.touched();
     const before = this.origins;
     this.origins = this.resolvedOrigins();
     let changed = 0, id = -1;
@@ -4085,6 +4168,7 @@ export class App {
    * fromButton は戻す・消去で点を減らしたとき（点がなくなっても値の段を少しのあいだ残す）
    */
   private updateReadout(fromButton = false): void {
+    this.recPlus?.endOffer();
     const value = el('readout-value');
     value.style.fontSize = '';
     this.fillReadout(fromButton);
@@ -4433,8 +4517,9 @@ export class App {
   private recordMeasure(): void {
     const texts = this.resultTexts();
     if (!texts) return;
-    if (this.records.length >= MAX_RECORDS) {
-      this.hint(`記録は ${MAX_RECORDS} 件までです。「記録」の一覧から要らないものを消してください`);
+    const max = this.recPlus?.max ?? MAX_RECORDS;
+    if (this.records.length >= max) {
+      this.hint(`記録は ${max} 件までです。「記録」の一覧から要らないものを消してください`);
       return;
     }
     const no = this.nextRecordNo++;
@@ -4451,11 +4536,20 @@ export class App {
       height: p.height,
       time: Date.now(),
     });
+    const added = this.records[this.records.length - 1];
     this.points = [];
     this.syncAutoScale();
     this.updateReadout(true);
     this.updateRecordsUi();
-    this.hint(`${circled(no)} を記録しました`);
+    if (this.recPlus) this.recPlus.added(added);
+    else this.hint(`${circled(no)} を記録しました`);
+  }
+
+  /** 図面に出す記録の札の表示を入れる・切る */
+  private toggleBadges(): void {
+    this.showBadges = !this.showBadges;
+    this.updateRecordsUi();
+    this.hint(this.showBadges ? '図面に記録の札を出します' : '記録の札を隠しました（一覧で押した記録は出します）');
   }
 
   /** 上のバーの「記録 N」と、開いていれば記録の一覧を、いまの記録に合わせる */
@@ -4484,6 +4578,10 @@ export class App {
 
   /** 記録の一覧（開いているときだけ書き直す） */
   private renderRecords(): void {
+    if (this.recPlus) {
+      this.recPlus.render();
+      return;
+    }
     if (el('records-panel').classList.contains('hidden')) return;
     const n = this.records.length;
     el('records-summary').textContent = n === 0 ? '' : `${n} 件・別の図面を開くと消えます`;
@@ -4582,7 +4680,8 @@ export class App {
    */
   whenDiscardOk(then: () => void): void {
     const n = this.records.length;
-    if (n === 0) {
+    // 記録が端末に入っていれば、別の図面を開いても消えないので聞かない
+    if (n === 0 || this.recPlus?.safe()) {
       then();
       return;
     }
@@ -5491,6 +5590,7 @@ export class App {
     }
     el('btn-open').setAttribute('aria-expanded', String(id === 'files-panel'));
     el('btn-records').setAttribute('aria-expanded', String(id === 'records-panel'));
+    if (id !== 'records-panel') this.recPlus?.closed();
     el('btn-missing').setAttribute('aria-expanded', String(id === 'missing-panel'));
     // レイヤ・表示のパネルは、前に指で変えた大きさ（なければ既定の大きさ）で出す
     if (id === 'layer-panel' || id === 'display-panel') this.fitSizedPanel(id);
@@ -5541,6 +5641,7 @@ export class App {
   }
 
   private renderRecent(): void {
+    void this.recPlus?.renderEntry();
     const list = el('recent-list');
     const current = this.info?.name ?? null;
     const pad = (n: number): string => String(n).padStart(2, '0');
@@ -5754,11 +5855,7 @@ export class App {
     });
     el('btn-records-close').addEventListener('click', () => this.openSheet(null));
     el('btn-records-copy').addEventListener('click', () => this.copyRecords());
-    el('btn-records-badges').addEventListener('click', () => {
-      this.showBadges = !this.showBadges;
-      this.updateRecordsUi();
-      this.hint(this.showBadges ? '図面に記録の札を出します' : '記録の札を隠しました（一覧で押した記録は出します）');
-    });
+    el('btn-records-badges').addEventListener('click', () => this.toggleBadges());
     el('btn-records-clear').addEventListener('click', () => this.clearRecords());
     el('records-list').addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
@@ -6381,6 +6478,7 @@ export class App {
       this.dxfScale = Number(el<HTMLSelectElement>('dxf-scale').value) || 1;
       this.applyDxfScale(scene, current);
       this.saveViewState();
+      this.recPlus?.touched();
       this.updateReadout();
       this.buildInfoPanel();
       this.requestDraw();
