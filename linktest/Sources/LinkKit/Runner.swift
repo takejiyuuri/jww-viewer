@@ -415,7 +415,8 @@ actor LinkRunner {
             reply.journal = journal
             reply.ok = true
         case "begin":
-            if block == nil, guest == nil, pending == nil {
+            // 同じ相手がアプリを開き直して、もう一度始めてきたときも受ける
+            if block == nil, guest == nil || guestFrom == c.from, pending == nil {
                 guest = c.block ?? "?"
                 guestFrom = c.from
                 guestManual = nil

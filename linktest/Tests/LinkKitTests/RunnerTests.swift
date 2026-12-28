@@ -32,9 +32,9 @@ final class RunnerTests: XCTestCase {
             c.pace = 0.02
             tune(&c)
             let r = LinkRunner(config: c)
-            await r.setHandlers(onUpdate: { [unowned self] s in self.update(id, s) }, onAd: { [unowned self] a in
-                self.locked { self.ads[id] = a }
-                self.push()
+            await r.setHandlers(onUpdate: { [weak self] s in self?.update(id, s) }, onAd: { [weak self] a in
+                self?.locked { self?.ads[id] = a }
+                self?.push()
             })
             try await r.start()
             let port = await r.port
@@ -44,8 +44,10 @@ final class RunnerTests: XCTestCase {
 
         func remove(_ id: String) async {
             let r = locked { runners.removeValue(forKey: id) }
-            locked { ads[id] = nil; ports[id] = nil; snaps[id] = nil }
+            // 閉じたアプリからは、もう何も届かない
+            await r?.setHandlers(onUpdate: { _ in }, onAd: { _ in })
             await r?.stop()
+            locked { ads[id] = nil; ports[id] = nil; snaps[id] = nil }
             push()
         }
 
@@ -74,6 +76,8 @@ final class RunnerTests: XCTestCase {
                 Task { await r.setPeers(peers) }
             }
         }
+
+        func stopAll() async { for id in locked({ Array(runners.keys) }) { await remove(id) } }
 
         func env(_ e: LinkEnv) async { for r in locked({ Array(runners.values) }) { await r.setEnv(e) } }
 
@@ -120,6 +124,7 @@ final class RunnerTests: XCTestCase {
 
     func testThreeDevicesRunWholePlan() async throws {
         let hub = Hub(), ids = ["a", "b", "c"]
+        addTeardownBlock { await hub.stopAll() }
         for id in ids { try await hub.add(id, base: tmp()) }
         let wifi = LinkEnv(infra: true, cell: true)
         for (cond, env) in [(LinkCond.infra, wifi), (.cell, LinkEnv(infra: false, cell: true)), (.none, LinkEnv(infra: false, cell: false))] {
@@ -152,6 +157,7 @@ final class RunnerTests: XCTestCase {
 
     func testContinuesAfterAppIsClosed() async throws {
         let hub = Hub(), ids = ["a", "b"]
+        addTeardownBlock { await hub.stopAll() }
         for id in ids { try await hub.add(id, base: tmp()) }
         await hub.env(LinkEnv(infra: true, cell: false))
         // 途中まで進んだところで、片方のアプリを閉じる
@@ -176,6 +182,7 @@ final class RunnerTests: XCTestCase {
 
     func testManualTests() async throws {
         let hub = Hub(), ids = ["a", "b"]
+        addTeardownBlock { await hub.stopAll() }
         hub.tune = { $0.scale = 0.02; $0.auto = false }
         for id in ids { try await hub.add(id, base: tmp()) }
         await hub.env(LinkEnv(infra: true, cell: false))

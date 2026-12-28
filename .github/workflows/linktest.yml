@@ -35,3 +35,68 @@ jobs:
         working-directory: linktest
         run: |
           grep -E "Executed|passed \(|failed \(|error:|MB/秒|続きから：|小さい送信" test.log | tail -80 || true
+
+  app:
+    name: アプリの組み立てとシミュレーター
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      BUNDLE: io.github.takejiyuuri.mitehakaru.linktest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 設計図が最新か
+        working-directory: linktest
+        run: |
+          python3 tools/make-xcodeproj.py
+          git diff --exit-code -- LinkTest.xcodeproj
+      - name: シミュレーター向けに組み立てる（署名なし）
+        working-directory: linktest
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project LinkTest.xcodeproj -scheme LinkTest -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 \
+            || { grep -E "error|rror:" build-sim.log | head -60; exit 1; }
+          tail -3 build-sim.log
+      - name: 実機向けに組み立てる（署名なし・製品と同じ設定）
+        working-directory: linktest
+        run: |
+          set -o pipefail
+          xcodebuild -project LinkTest.xcodeproj -scheme LinkTest -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build > build-ios.log 2>&1 \
+            || { grep -E "error|rror:" build-ios.log | head -60; exit 1; }
+          tail -3 build-ios.log
+          grep -E "warning: " build-ios.log | sed 's/^.*linktest\///' | sort | uniq -c | sort -rn | head -20 || true
+      - name: シミュレーターを起こす
+        run: |
+          DEV=$(xcrun simctl list devices available | grep -E "^ +iPhone" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl list devices available | grep -E "^ +iPhone" | head -3
+          echo "DEV=$DEV" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEV"
+          xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl install "$DEV" linktest/build/derived/Build/Products/Debug-iphonesimulator/LinkTest.app
+      - name: シミュレーターで通し検査（アプリの中で 2 台ぶんを動かす）
+        run: |
+          perl -e 'alarm 300; exec @ARGV' xcrun simctl launch --console "$DEV" "$BUNDLE" -selftest > selftest.log 2>&1 || true
+          grep -E "SELFTEST" -A 12 selftest.log || tail -40 selftest.log
+          grep -q "SELFTEST OK" selftest.log
+      - name: 画面を撮る
+        if: always()
+        run: |
+          shot() {
+            xcrun simctl io "$DEV" screenshot "$1.png" >/dev/null 2>&1
+            sips -s format jpeg -s formatOptions 55 -Z 1000 "$1.png" --out "$1.jpg" >/dev/null
+            echo "::group::画面 $1"
+            echo "SHOT-BEGIN $1"
+            base64 -i "$1.jpg" | fold -w 4000
+            echo "SHOT-END $1"
+            echo "::endgroup::"
+          }
+          xcrun simctl terminate "$DEV" "$BUNDLE" 2>/dev/null || true
+          xcrun simctl launch "$DEV" "$BUNDLE"
+          sleep 6
+          shot intro
+          xcrun simctl terminate "$DEV" "$BUNDLE" || true
+          xcrun simctl launch "$DEV" "$BUNDLE" -demo
+          sleep 8
+          shot main
