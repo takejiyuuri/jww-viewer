@@ -55,9 +55,8 @@ final class RunnerTests: XCTestCase {
             var answer: Bool?
             locked {
                 snaps[id] = s
-                // 同時に進んでいる自動の試験のまとまりの数
-                let keys = Set(snaps.values.compactMap { $0.running }.filter { !$0.hasPrefix("manual") })
-                mostAtOnce = max(mostAtOnce, keys.count)
+                // 同時に「送る側」として試験を進めている端末の数
+                mostAtOnce = max(mostAtOnce, snaps.values.filter { $0.sending != nil }.count)
                 if let d = s.digits { shown[id] = d; answer = answers[id] }
             }
             if let answer, let r = locked({ runners[id] }) { Task { await r.answer(answer) } }

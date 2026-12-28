@@ -70,6 +70,8 @@ actor LinkRunner {
         /// 人が操作する試験の案内
         var guide: String?
         var running: String?
+        /// 自分が送る側として進めているまとまり
+        var sending: String?
         var log: [String] = []
     }
 
@@ -370,6 +372,7 @@ actor LinkRunner {
         s.digits = askDigits
         s.guide = pending.map { $0.test.guide }
         s.running = block?.key ?? guest ?? pending.map { "manual|\($0.test.rawValue)" }
+        s.sending = block?.key
         s.log = log
         onUpdate(s)
     }
@@ -567,6 +570,9 @@ actor LinkRunner {
                 publish()
             }
         }
+        // 先に自分のしるしを外してから、相手に終わりを知らせる（相手がすぐ次を始めても受けられるように）
+        block = nil
+        refresh()
         var e = LinkCtl(op: "end", from: id)
         e.block = b.key
         e.journal = journal

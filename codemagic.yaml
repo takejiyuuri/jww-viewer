@@ -110,3 +110,38 @@ workflows:
         # 社外のテスターにも配るときだけ、App Store Connect の TestFlight → テスト情報（説明・連絡先など）を入れてから
         # true にして beta_groups を足す（社外向けは毎回 Beta App Review の審査がある）
         submit_to_testflight: false
+
+  # ---- 3. 直接通信の先行検証（1.7.0 段階 C）の確認用アプリを TestFlight へ送る ----
+  # 本体とは別のアプリ（識別名も別）。この枝（feature/170-linktest）にだけある設定で、上の 2 つは変えていない。
+  # 配るのは TestFlight の内部（オーナー）だけ。署名付きビルドは失敗も含めて最大 3 回（D-239）。
+  linktest-testflight:
+    name: 通信テスト（確認用の別アプリ）→ TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    integrations:
+      app_store_connect: codemagic-asc
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: io.github.takejiyuuri.mitehakaru.linktest
+      vars:
+        XCODE_PROJECT: linktest/LinkTest.xcodeproj
+        XCODE_SCHEME: LinkTest
+      xcode: latest
+    scripts:
+      - name: 署名の設定を Xcode プロジェクトに入れる
+        script: xcode-project use-profiles
+      - name: ipa を作る
+        script: |
+          # 新しいアプリなので、Codemagic の通し番号をそのままビルド番号に使う
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-xcargs "COMPILER_INDEX_STORE_ENABLE=NO CURRENT_PROJECT_VERSION=${BUILD_NUMBER:-1}"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
