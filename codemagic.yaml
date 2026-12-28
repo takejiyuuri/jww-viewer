@@ -133,7 +133,8 @@ workflows:
       xcode: latest
     scripts:
       - name: 署名の設定を Xcode プロジェクトに入れる
-        script: xcode-project use-profiles
+        # 確認用アプリのプロジェクトだけに入れる（本体の ios/App には触れない）
+        script: xcode-project use-profiles --project "$XCODE_PROJECT"
       - name: ipa を作る
         script: |
           # 新しいアプリなので、Codemagic の通し番号をそのままビルド番号に使う
