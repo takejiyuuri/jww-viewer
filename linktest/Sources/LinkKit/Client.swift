@@ -38,6 +38,10 @@ final class LinkClient {
         var wrongKey = false
         /// 暗号の窓口が開いたら、何も送らずに終わる
         var connectOnly = false
+        /// 区切りを 1 つ送るごとに待つ秒数（人が操作する試験で、送信を長引かせる）
+        var pace: TimeInterval = 0
+        /// 続きから送るための鍵が決まったとき（途中でアプリが終了しても続けられるように、すぐ保存する）
+        var onKey: (Data) -> Void = { _ in }
     }
 
     struct Outcome {
@@ -89,6 +93,7 @@ final class LinkClient {
             guard theirs == Data([1]) else { throw LinkError.refused("数字が合わない") }
         }
         out.resumeKey = s.resume
+        if resumeKey == nil { options.onKey(s.resume) }
         let tPair = LinkNet.nowMs()
 
         let ready = try await ch.expect(.ready, timeout: options.timeout).json(LinkReady.self)
@@ -141,6 +146,7 @@ final class LinkClient {
                     peak = max(peak, LinkMemory.footprint())
                     options.onProgress(have.reduce(0, +) + out.sent, total)
                 }
+                if options.pace > 0 { try await Task.sleep(nanoseconds: UInt64(options.pace * 1_000_000_000)) }
                 if out.sent == options.cutAfter {
                     d.cancel()
                     ch.cancel()

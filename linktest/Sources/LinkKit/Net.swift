@@ -203,6 +203,17 @@ final class LinkInbox<T> {
     private let lock = NSLock()
     private var items: [T] = []
     private var waiter: ((Result<T, Error>) -> Void)?
+    private var failure: Error?
+
+    /// もう届かないと分かったとき（待っている人を起こす）
+    func fail(_ e: Error) {
+        lock.lock()
+        failure = e
+        let w = waiter
+        waiter = nil
+        lock.unlock()
+        w?(.failure(e))
+    }
 
     func offer(_ v: T) {
         lock.lock()
@@ -223,6 +234,11 @@ final class LinkInbox<T> {
                 let v = items.removeFirst()
                 lock.unlock()
                 k.resume(returning: v)
+                return
+            }
+            if let failure {
+                lock.unlock()
+                k.resume(throwing: failure)
                 return
             }
             let once = LinkOnce()
@@ -248,11 +264,11 @@ final class LinkInbox<T> {
 final class LinkListener {
     let listener: NWListener
     var onState: (String) -> Void = { _ in }
-    private let handler: (NWConnection) -> Void
+    private let handler: @Sendable (NWConnection) -> Void
 
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
-    init(params: NWParameters, service: NWListener.Service?, handler: @escaping (NWConnection) -> Void) throws {
+    init(params: NWParameters, service: NWListener.Service?, handler: @escaping @Sendable (NWConnection) -> Void) throws {
         listener = try NWListener(using: params)
         listener.service = service
         self.handler = handler
@@ -303,12 +319,25 @@ final class LinkBrowser {
     private var browser: NWBrowser?
     var onChange: ([Peer]) -> Void = { _ in }
     var onState: (String) -> Void = { _ in }
+    /// 「ローカルネットワーク」の許可が無いと分かったとき true、探せるようになったとき false
+    var onDenied: (Bool) -> Void = { _ in }
 
     func start() {
         let p = NWParameters()
         p.includePeerToPeer = true
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: LinkProto.pairService, domain: nil), using: p)
-        b.stateUpdateHandler = { [weak self] s in self?.onState("\(s)") }
+        b.stateUpdateHandler = { [weak self] s in
+            self?.onState("\(s)")
+            switch s {
+            case .waiting(let e), .failed(let e):
+                // -65570：この端末の設定で、近くの端末を探すことが許されていない
+                if case .dns(let code) = e, code == -65570 { self?.onDenied(true) }
+            case .ready:
+                self?.onDenied(false)
+            default:
+                break
+            }
+        }
         b.browseResultsChangedHandler = { [weak self] results, _ in
             var peers: [Peer] = []
             for r in results {

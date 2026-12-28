@@ -156,10 +156,13 @@ struct LinkRecord: Codable, Equatable {
 struct LinkJournal: Codable, Equatable {
     var devices: [String: LinkDevice] = [:]
     var records: [String: LinkRecord] = [:]
+    /// 「やり直す」を押した時刻（まとまりごと）。これより前の記録は、終わった数に入れない
+    var redo: [String: Date] = [:]
 
     /// 足し合わせ。同じ名前の記録は新しいほうを残す。順番を変えても、何度やっても同じ結果になる
     mutating func merge(_ other: LinkJournal) {
         for (k, d) in other.devices { devices[k] = d }
+        for (k, t) in other.redo { redo[k] = max(redo[k] ?? t, t) }
         for (k, r) in other.records {
             if let mine = records[k], (mine.at, tie(mine)) >= (r.at, tie(r)) { continue }
             records[k] = r
@@ -172,18 +175,31 @@ struct LinkJournal: Codable, Equatable {
     var revision: String {
         let lines = records.values.sorted { $0.id < $1.id }.map { "\($0.id)|\($0.ok)|\($0.at.timeIntervalSince1970)|\(tie($0))" }
             + devices.values.sorted { $0.id < $1.id }.map { "\($0.id)|\($0.model)|\($0.os)" }
+            + redo.sorted { $0.key < $1.key }.map { "\($0.key)|\($0.value.timeIntervalSince1970)" }
         return Data(sha(utf8(lines.joined(separator: "\n"))).prefix(6)).hex
+    }
+
+    /// その回の記録（「やり直す」より前のものは無いものとして扱う）
+    func current(_ b: LinkBlock, _ id: String) -> LinkRecord? {
+        guard let r = records[id] else { return nil }
+        if let t = redo[b.key], r.at <= t { return nil }
+        return r
     }
 
     /// そのまとまりの試験が、全部の回について記録ずみか
     func finished(_ b: LinkBlock) -> Bool {
-        LinkPlan.steps(b.cond).allSatisfy { s in (1...s.count).allSatisfy { records[LinkPlan.recordID(b, s, $0)] != nil } }
+        LinkPlan.steps(b.cond).allSatisfy { s in (1...s.count).allSatisfy { current(b, LinkPlan.recordID(b, s, $0)) != nil } }
     }
 
-    func progress(_ b: LinkBlock) -> (done: Int, all: Int) {
-        var done = 0, all = 0
-        for s in LinkPlan.steps(b.cond) { for n in 1...s.count { all += 1; if records[LinkPlan.recordID(b, s, n)] != nil { done += 1 } } }
-        return (done, all)
+    func progress(_ b: LinkBlock) -> (done: Int, failed: Int, all: Int) {
+        var done = 0, failed = 0, all = 0
+        for s in LinkPlan.steps(b.cond) {
+            for n in 1...s.count {
+                all += 1
+                if let r = current(b, LinkPlan.recordID(b, s, n)) { done += 1; if !r.ok { failed += 1 } }
+            }
+        }
+        return (done, failed, all)
     }
 
     static func load(_ url: URL) -> LinkJournal {
@@ -201,18 +217,20 @@ struct LinkAd: Equatable {
     /// その端末が次に始めたいまとまりの順番の値（無ければ nil）
     var next: String?
     var revision: String
+    var model = ""
+    var os = ""
 
     var txt: [String: String] {
-        ["id": id, "infra": env.infra ? "1" : "0", "cell": env.cell ? "1" : "0", "busy": busy ? "1" : "0", "next": next ?? "", "rev": revision]
+        ["model": model, "os": os, "id": id, "infra": env.infra ? "1" : "0", "cell": env.cell ? "1" : "0", "busy": busy ? "1" : "0", "next": next ?? "", "rev": revision]
     }
 
-    init(id: String, env: LinkEnv, busy: Bool, next: String?, revision: String) {
-        self.id = id; self.env = env; self.busy = busy; self.next = next; self.revision = revision
+    init(id: String, env: LinkEnv, busy: Bool, next: String?, revision: String, model: String = "", os: String = "") {
+        self.id = id; self.env = env; self.busy = busy; self.next = next; self.revision = revision; self.model = model; self.os = os
     }
 
     init?(txt: [String: String]) {
         guard let id = txt["id"], !id.isEmpty else { return nil }
-        self.init(id: id, env: LinkEnv(infra: txt["infra"] == "1", cell: txt["cell"] == "1"), busy: txt["busy"] == "1", next: txt["next"].flatMap { $0.isEmpty ? nil : $0 }, revision: txt["rev"] ?? "")
+        self.init(id: id, env: LinkEnv(infra: txt["infra"] == "1", cell: txt["cell"] == "1"), busy: txt["busy"] == "1", next: txt["next"].flatMap { $0.isEmpty ? nil : $0 }, revision: txt["rev"] ?? "", model: txt["model"] ?? "", os: txt["os"] ?? "")
     }
 }
 

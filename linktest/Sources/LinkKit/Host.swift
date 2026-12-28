@@ -24,7 +24,7 @@ final class LinkHost {
         /// 空いている容量（バイト）
         var freeSpace: () -> UInt64 = { .max }
         var gateRule = LinkGate.Rule()
-        /// 試験の間は、1 回終わるたびに受け付けを開き直す（人が「受け取る」を押し直すかわり）
+        /// 試験の間は、1 回終わるたびに受け付けを開き直す（人が「受け取る」を押し直すかわり）。あとから setReopen で変えられる
         var reopen = false
         /// 試験の進行のやりとり（製品には無い）
         var onCtl: ((Data) async -> Data)?
@@ -41,6 +41,7 @@ final class LinkHost {
     private let lock = NSLock()
     private var gate: LinkGate
     private var busy = false
+    private var reopen = false
     private var listener: LinkListener?
     private(set) var port: UInt16 = 0
 
@@ -48,6 +49,12 @@ final class LinkHost {
         self.receiver = receiver
         self.options = options
         gate = LinkGate(rule: options.gateRule)
+        reopen = options.reopen
+    }
+
+    func setReopen(_ on: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        reopen = on
     }
 
     private func service() -> NWListener.Service? {
@@ -99,6 +106,11 @@ final class LinkHost {
         return true
     }
 
+    private func releaseBusy() {
+        lock.lock(); defer { lock.unlock() }
+        busy = false
+    }
+
     private func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func refuse(_ ch: LinkChannel, _ why: String) async -> LinkError {
@@ -123,8 +135,8 @@ final class LinkHost {
             guard takeBusy() else { throw await refuse(ch, "使用中") }
             defer {
                 receiver.close()
-                lock.lock(); busy = false; lock.unlock()
-                if options.reopen { openGate() }
+                releaseBusy()
+                if gated({ _ in reopen }) { openGate() }
             }
             let v = try await session(ch, hello)
             options.onEvent("終わり", v)
@@ -179,6 +191,8 @@ final class LinkHost {
         try await dl.start()
         defer { dl.cancel() }
         try await ch.send(LinkFrame(.ready, json: LinkReady(sid: s.sid, port: Int(dl.port))))
+        // 送る側がやめた（確かめの窓口を閉じた）ら、待つのをやめる
+        Task { _ = try? await ch.receive(timeout: 3600); inbox.fail(LinkError.closed("相手がやめた")) }
         let until = now() + options.timeout
         var data: LinkChannel?
         while data == nil {
