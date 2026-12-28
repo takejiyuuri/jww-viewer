@@ -134,19 +134,35 @@ final class AppModel: ObservableObject {
         return "端末 \(id.prefix(4))"
     }
 
+    /// いまの 3 台の通信のようすで、その条件の試験を進められるか
+    private func runnable(_ c: LinkCond) -> Bool {
+        var envs = [device.id: snap.env]
+        for p in snap.peers { envs[p.id] = p.env }
+        return snap.blocks.contains { b in
+            guard b.cond == c, b.done < b.all, let x = envs[b.from], let y = envs[b.to] else { return false }
+            return LinkCond(x, y) == c
+        }
+    }
+
     /// 次に人がすること
     var next: String {
         if snap.denied { return "この端末の「設定」で、近くの端末を探すことを許可してください（下のボタン）。" }
         if snap.peers.count < 2 { return "3 台ともこのアプリを開いて、近くに置いてください。いま見えている相手：\(snap.peers.count) 台" }
+        if let c = [LinkCond.infra, .cell, .none].first(where: { runnable($0) }) {
+            return "このまま置いておいてください。自動で進みます。（いまの条件：\(c.title)）"
+        }
         let left: (LinkCond) -> Bool = { c in self.snap.blocks.contains { $0.cond == c && $0.done < $0.all } }
-        if left(.infra) {
-            return snap.env.infra ? "このまま置いておいてください。自動で進みます。" : "3 台とも、家の Wi-Fi につないでください。"
+        let anyInfra = snap.env.infra || snap.peers.contains { $0.env.infra }
+        let anyCell = snap.env.cell || snap.peers.contains { $0.env.cell }
+        if left(.infra) { return "3 台とも、家の Wi-Fi につないでください。" }
+        if left(.cell) || left(.none), anyInfra {
+            return "次は、3 台とも Wi-Fi のルーターから切ってください（手順書の「2回目」）。"
         }
-        if left(.cell) {
-            return snap.env.infra ? "家の Wi-Fi の試験は終わりました。次は、3 台とも Wi-Fi のルーターから切ってください（手順書の「2 つ目の条件」）。" : "このまま置いておいてください。自動で進みます。"
+        if left(.none), anyCell {
+            return "次は、iPhone の「モバイルデータ通信」も切ってください（手順書の「3回目」）。"
         }
-        if left(.none) {
-            return snap.env.cell || snap.peers.contains { $0.env.cell } ? "次は、iPhone の「モバイルデータ通信」も切ってください（手順書の「3 つ目の条件」）。" : "このまま置いておいてください。自動で進みます。"
+        if left(.infra) || left(.cell) || left(.none) {
+            return "いまの 3 台でできる自動の試験は終わりました。下の「人が操作する試験」と「結果」へ進んでください。"
         }
         return "自動の試験は全部終わりました。下の「人が操作する試験」と「結果」へ進んでください。"
     }

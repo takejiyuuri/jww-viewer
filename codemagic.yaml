@@ -127,6 +127,9 @@ workflows:
       vars:
         XCODE_PROJECT: linktest/LinkTest.xcodeproj
         XCODE_SCHEME: LinkTest
+        # 「内部の試験だけ」の印を付けて送る。この印の付いたビルドは、社外のテスターや App Store には出せない
+        # https://help.codemagic.io/articles/4364435118-how-do-i-upload-ios-builds-to-testflight-for-internal-testing-only
+        XCODE_PROJECT_CUSTOM_EXPORT_OPTIONS: '{"testFlightInternalTestingOnly": true}'
       xcode: latest
     scripts:
       - name: 署名の設定を Xcode プロジェクトに入れる

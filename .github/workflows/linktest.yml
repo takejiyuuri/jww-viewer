@@ -67,6 +67,25 @@ jobs:
             || { grep -E "error|rror:" build-ios.log | head -60; exit 1; }
           tail -3 build-ios.log
           grep -E "warning: " build-ios.log | sed 's/^.*linktest\///' | sort | uniq -c | sort -rn | head -20 || true
+      - name: 送信で断られやすい所を先に確かめる（識別名・アイコン・画面の向き・プライバシーの申告）
+        working-directory: linktest
+        run: |
+          APP=build/derived/Build/Products/Release-iphoneos/LinkTest.app
+          P="$APP/Info.plist"
+          pl() { /usr/libexec/PlistBuddy -c "Print :$1" "$P"; }
+          test "$(pl CFBundleIdentifier)" = "$BUNDLE"
+          echo "版 $(pl CFBundleShortVersionString)（$(pl CFBundleVersion)）・iOS $(pl MinimumOSVersion) 以降"
+          test "$(pl CFBundleIconName)" = AppIcon
+          pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon60x60
+          pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon76x76
+          test -f "$APP/Assets.car"
+          test "$(pl UISupportedInterfaceOrientations~ipad | grep -c UIInterfaceOrientation)" = 4
+          pl UILaunchScreen >/dev/null
+          test "$(pl ITSAppUsesNonExemptEncryption)" = false
+          pl NSLocalNetworkUsageDescription
+          test "$(pl NSBonjourServices | grep -c _mhk-lt)" = 2
+          plutil -lint "$APP/PrivacyInfo.xcprivacy"
+          echo "確かめた項目はすべてそろっています"
       - name: シミュレーターを起こす
         run: |
           DEV=$(xcrun simctl list devices available | grep -E "^ +iPhone" | head -1 | grep -oE "[0-9A-F-]{36}")

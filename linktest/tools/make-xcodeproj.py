@@ -32,12 +32,14 @@ w("/* Begin PBXBuildFile section */")
 for g, f in sources:
     w(f"\t\t{uid('build', g, f)} /* {f} in Sources */ = {{isa = PBXBuildFile; fileRef = {uid('file', g, f)} /* {f} */; }};")
 w(f"\t\t{uid('build', 'assets')} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {uid('file', 'assets')} /* Assets.xcassets */; }};")
+w(f"\t\t{uid('build', 'privacy')} /* PrivacyInfo.xcprivacy in Resources */ = {{isa = PBXBuildFile; fileRef = {uid('file', 'privacy')} /* PrivacyInfo.xcprivacy */; }};")
 w("/* End PBXBuildFile section */\n")
 
 w("/* Begin PBXFileReference section */")
 for g, f in sources:
     w(f"\t\t{uid('file', g, f)} /* {f} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {f}; sourceTree = \"<group>\"; }};")
 w(f"\t\t{uid('file', 'assets')} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = \"<group>\"; }};")
+w(f"\t\t{uid('file', 'privacy')} /* PrivacyInfo.xcprivacy */ = {{isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = \"<group>\"; }};")
 w(f"\t\t{uid('file', 'plist')} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = \"<group>\"; }};")
 w(f"\t\t{uid('product')} /* {NAME}.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = {NAME}.app; sourceTree = BUILT_PRODUCTS_DIR; }};")
 w("/* End PBXFileReference section */\n")
@@ -52,7 +54,7 @@ w(f"\t\t{uid('group', 'products')} /* Products */ = {{\n\t\t\tisa = PBXGroup;\n\
 for g, fs in groups:
     kids = "".join(f"\t\t\t\t{uid('file', g, f)} /* {f} */,\n" for f in fs)
     if g == "App":
-        kids += f"\t\t\t\t{uid('file', 'assets')} /* Assets.xcassets */,\n\t\t\t\t{uid('file', 'plist')} /* Info.plist */,\n"
+        kids += f"\t\t\t\t{uid('file', 'assets')} /* Assets.xcassets */,\n\t\t\t\t{uid('file', 'plist')} /* Info.plist */,\n\t\t\t\t{uid('file', 'privacy')} /* PrivacyInfo.xcprivacy */,\n"
     label = os.path.basename(g)
     extra = f"\t\t\tname = {label};\n" if label != g else ""
     w(f"\t\t{uid('group', g)} /* {label} */ = {{\n\t\t\tisa = PBXGroup;\n\t\t\tchildren = (\n{kids}\t\t\t);\n{extra}\t\t\tpath = \"{g}\";\n\t\t\tsourceTree = \"<group>\";\n\t\t}};")
@@ -110,7 +112,7 @@ w(f"""\t\t{uid('project')} /* Project object */ = {{
 w("/* End PBXProject section */\n")
 
 w("/* Begin PBXResourcesBuildPhase section */")
-w(f"\t\t{uid('phase', 'resources')} /* Resources */ = {{\n\t\t\tisa = PBXResourcesBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t\t{uid('build', 'assets')} /* Assets.xcassets in Resources */,\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t}};")
+w(f"\t\t{uid('phase', 'resources')} /* Resources */ = {{\n\t\t\tisa = PBXResourcesBuildPhase;\n\t\t\tbuildActionMask = 2147483647;\n\t\t\tfiles = (\n\t\t\t\t{uid('build', 'assets')} /* Assets.xcassets in Resources */,\n\t\t\t\t{uid('build', 'privacy')} /* PrivacyInfo.xcprivacy in Resources */,\n\t\t\t);\n\t\t\trunOnlyForDeploymentPostprocessing = 0;\n\t\t}};")
 w("/* End PBXResourcesBuildPhase section */\n")
 
 w("/* Begin PBXSourcesBuildPhase section */")
