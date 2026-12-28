@@ -1,0 +1,37 @@
+# 直接通信の先行検証（1.7.0 段階 C）の部品の自動検査。
+# 確認用の別アプリ（linktest/）だけを見る。本体のアプリ・Web 版・公開には関わらない。秘密の値は使わない。
+name: linktest
+
+on:
+  push:
+    branches: ['feature/170-linktest']
+    paths: ['linktest/**', '.github/workflows/linktest.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linktest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kit:
+    name: 部品の検査（Mac）
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 道具の版
+        run: |
+          sw_vers
+          swift --version
+      - name: 決まりと通信の検査
+        working-directory: linktest
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log
+      - name: 結果のまとめ
+        if: always()
+        working-directory: linktest
+        run: |
+          grep -E "Executed|passed \(|failed \(|error:|MB/秒|続きから：|小さい送信" test.log | tail -80 || true

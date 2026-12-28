@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+build/
+test.log
+Package.resolved
