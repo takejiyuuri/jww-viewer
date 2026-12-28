@@ -72,20 +72,30 @@ jobs:
         run: |
           APP=build/derived/Build/Products/Release-iphoneos/LinkTest.app
           P="$APP/Info.plist"
-          pl() { /usr/libexec/PlistBuddy -c "Print :$1" "$P"; }
-          test "$(pl CFBundleIdentifier)" = "$BUNDLE"
+          pl() { /usr/libexec/PlistBuddy -c "Print :$1" "$P" 2>/dev/null; }
+          bad=0
+          need() { if eval "$2"; then echo "○ $1"; else echo "× $1"; bad=1; fi; }
           echo "版 $(pl CFBundleShortVersionString)（$(pl CFBundleVersion)）・iOS $(pl MinimumOSVersion) 以降"
-          test "$(pl CFBundleIconName)" = AppIcon
-          pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon60x60
-          pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon76x76
-          test -f "$APP/Assets.car"
-          test "$(pl UISupportedInterfaceOrientations~ipad | grep -c UIInterfaceOrientation)" = 4
-          pl UILaunchScreen >/dev/null
-          test "$(pl ITSAppUsesNonExemptEncryption)" = false
-          pl NSLocalNetworkUsageDescription
-          test "$(pl NSBonjourServices | grep -c _mhk-lt)" = 2
-          plutil -lint "$APP/PrivacyInfo.xcprivacy"
-          echo "確かめた項目はすべてそろっています"
+          need "識別名" '[ "$(pl CFBundleIdentifier)" = "$BUNDLE" ]'
+          need "アイコンの名前" '[ "$(pl CFBundleIconName)" = AppIcon ]'
+          need "iPhone のアイコン" 'pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon60x60'
+          need "iPad のアイコン" 'pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon76x76'
+          need "アイコンの入れ物" '[ -f "$APP/Assets.car" ]'
+          need "iPad の画面の向き 4 つ" '[ "$(pl UISupportedInterfaceOrientations~ipad | grep -c UIInterfaceOrientation)" = 4 ]'
+          need "起動の画面" 'pl UILaunchScreen >/dev/null'
+          need "暗号の申告" '[ "$(pl ITSAppUsesNonExemptEncryption)" = false ]'
+          need "近くの端末を探す理由の文" '[ -n "$(pl NSLocalNetworkUsageDescription)" ]'
+          need "窓口の名前 2 つ" '[ "$(pl NSBonjourServices | grep -c _mhk-lt)" = 2 ]'
+          need "プライバシーの申告" 'plutil -lint "$APP/PrivacyInfo.xcprivacy" >/dev/null'
+          if [ "$bad" = 1 ]; then
+            echo "::group::調べるための記録"
+            ls -la "$APP"
+            plutil -p "$P"
+            grep -nE "actool|CompileAssetCatalog|AppIcon|assetcatalog_generated_info|warning: .*[Ii]con" build-ios.log | cut -c1-600 | head -40
+            find build/derived -name "assetcatalog_generated_info.plist" -path "*Release-iphoneos*" -exec plutil -p {} \;
+            echo "::endgroup::"
+            exit 1
+          fi
       - name: シミュレーターを起こす
         run: |
           DEV=$(xcrun simctl list devices available | grep -E "^ +iPhone" | head -1 | grep -oE "[0-9A-F-]{36}")

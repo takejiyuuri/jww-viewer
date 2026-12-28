@@ -103,6 +103,8 @@ actor LinkRunner {
 
     // 試験中のしるし。block は自分が送る側のまとまり、guest は相手が始めたまとまり
     private var block: LinkBlock?
+    /// 相手が「始めてよい」と答えたあとだけ true（自分が送る側として、本当に試験を進めている）
+    private var accepted = false
     private var guest: String?
     private var guestFrom: String?
     private var guestManual: LinkManual?
@@ -372,7 +374,7 @@ actor LinkRunner {
         s.digits = askDigits
         s.guide = pending.map { $0.test.guide }
         s.running = block?.key ?? guest ?? pending.map { "manual|\($0.test.rawValue)" }
-        s.sending = block?.key
+        s.sending = accepted ? block?.key : nil
         s.log = log
         onUpdate(s)
     }
@@ -444,7 +446,8 @@ actor LinkRunner {
         case "end":
             if let j = c.journal { journal.merge(j); save() }
             reply.journal = journal
-            if guestFrom == c.from { endGuest() }
+            // 遅れて届いた前の試験の「終わり」で、いまの試験のしるしを外さない
+            if guestFrom == c.from, c.block == nil || c.block == guest { endGuest() }
             reply.ok = true
         case "set":
             if guestFrom == c.from, let a = c.arg {
@@ -532,6 +535,7 @@ actor LinkRunner {
         refresh()
         defer {
             block = nil
+            accepted = false
             set("待っています", "")
         }
         var c = LinkCtl(op: "begin", from: id)
@@ -542,6 +546,7 @@ actor LinkRunner {
             return
         }
         peerBoot = r.arg?["boot"]
+        accepted = true
         note("試験を始めた：\(b.cond.title)・\(name(b.to)) へ")
         var stopped = false
         outer: for s in LinkPlan.steps(b.cond) {
@@ -572,6 +577,7 @@ actor LinkRunner {
         }
         // 先に自分のしるしを外してから、相手に終わりを知らせる（相手がすぐ次を始めても受けられるように）
         block = nil
+        accepted = false
         refresh()
         var e = LinkCtl(op: "end", from: id)
         e.block = b.key
@@ -773,6 +779,8 @@ actor LinkRunner {
         guard pending == nil else { return }
         pending = Pending(test: t, peer: peer, started: Date())
         savePending()
+        status = "「\(t.title)」を始めます"
+        detail = ""
         note("「\(t.title)」を始めた：\(name(peer)) と")
         refresh()
     }
@@ -791,6 +799,7 @@ actor LinkRunner {
             v["切れた回数"] = String(p.interruptions)
             v["開き直した回数"] = String(p.relaunches)
             v["裏に回った回数"] = String(p.background)
+            if !p.notes.isEmpty { v["経過"] = p.notes.suffix(12).joined(separator: " → ") }
             journal.records[rid] = LinkRecord(id: rid, ok: ok, at: Date(), v: v)
             save()
             note("「\(p.test.title)」：\(ok ? "できました" : "うまくいきませんでした")（\(v["理由"] ?? v["結果"] ?? "")）")
@@ -799,10 +808,12 @@ actor LinkRunner {
         }
         pending = nil
         savePending()
+        set(ok == nil ? (v["理由"] ?? "") : (ok! ? "「\(p.test.title)」ができました" : "「\(p.test.title)」はうまくいきませんでした"), "")
         var e = LinkCtl(op: "end", from: id)
+        e.block = "manual|\(p.test.rawValue)"
         e.journal = journal
         if let peer = peers[p.peer], let r = try? await send(peer, e), let j = r.journal { journal.merge(j); save() }
-        set(ok == nil ? (v["理由"] ?? "") : (ok! ? "「\(p.test.title)」ができました" : "「\(p.test.title)」はうまくいきませんでした"), "")
+        refresh()
     }
 
     private func manualStep() async {
@@ -840,10 +851,12 @@ actor LinkRunner {
                 var key = p.key.flatMap { Data(hex: $0) }
                 if key == nil { p.tid = randomBytes(16).hex; pending = p; savePending() }
                 let o = try offer(mb: 100, tid: Data(hex: p.tid ?? "") ?? randomBytes(16))
+                // この回の知らせだけを受ける（前の試験の遅れた知らせを、次の試験に混ぜない）
+                let mark = p.started
                 let c = client(peer, .standard) {
                     $0.pace = config.pace
-                    $0.onKey = { [weak self] k in Task { await self?.keep(k) } }
-                    $0.onProgress = { [weak self] a, n in Task { await self?.progress(a, n) } }
+                    $0.onKey = { [weak self] k in Task { await self?.keep(mark, k) } }
+                    $0.onProgress = { [weak self] a, n in Task { await self?.progress(mark, a, n) } }
                 }
                 do {
                     let r = try await c.run(to: peer.pair, offer: o, resumeKey: key)
@@ -880,14 +893,14 @@ actor LinkRunner {
         }
     }
 
-    private func keep(_ key: Data) {
-        guard pending != nil else { return }
+    private func keep(_ mark: Date, _ key: Data) {
+        guard pending?.started == mark else { return }
         pending?.key = key.hex
         savePending()
     }
 
-    private func progress(_ a: Int, _ n: Int) {
-        guard let p = pending, n > 0 else { return }
+    private func progress(_ mark: Date, _ a: Int, _ n: Int) {
+        guard let p = pending, p.started == mark, n > 0 else { return }
         detail = "\(p.test.guide)\n（送信 \(a * 100 / n)%）"
         publish()
     }

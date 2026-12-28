@@ -242,7 +242,7 @@ final class RunnerTests: XCTestCase {
         let kr = await record(.killReceiver)
         XCTAssertEqual(kr?.ok, true, "\(String(describing: kr?.v))")
         XCTAssertNotEqual(kr?.v["切れた回数"], "0")
-        XCTAssertNotEqual(kr?.v["続きから"]?.split(separator: ",").first, "0", "続きから送れている")
+        XCTAssertNotEqual(kr?.v["続きから"]?.split(separator: ",").first, "0", "続きから送れている \(String(describing: kr?.v))")
 
         // 送る側のアプリを終了して、開き直す
         await a().startManual(.killSender, peer: "b")
@@ -256,7 +256,7 @@ final class RunnerTests: XCTestCase {
         let ks = await record(.killSender)
         XCTAssertEqual(ks?.ok, true, "\(String(describing: ks?.v))")
         XCTAssertNotEqual(ks?.v["開き直した回数"], "0")
-        XCTAssertNotEqual(ks?.v["続きから"]?.split(separator: ",").first, "0", "続きから送れている")
+        XCTAssertNotEqual(ks?.v["続きから"]?.split(separator: ",").first, "0", "続きから送れている \(String(describing: ks?.v))")
         for id in ids { await hub.remove(id) }
     }
 }
