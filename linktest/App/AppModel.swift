@@ -39,7 +39,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    static func modelCode() -> String {
+    nonisolated static func modelCode() -> String {
         if let sim = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] { return sim }
         var u = utsname()
         uname(&u)
@@ -57,7 +57,10 @@ final class AppModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("linktest", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let r = LinkRunner(config: LinkRunner.Config(device: device, base: base))
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        var config = LinkRunner.Config(device: device, base: base)
+        config.probe = { ["電池 %": String(Int(UIDevice.current.batteryLevel * 100))] }
+        let r = LinkRunner(config: config)
         runner = r
         Task {
             await r.setHandlers(onUpdate: { [weak self] s in Task { @MainActor in self?.snap = s } })
@@ -187,13 +190,14 @@ enum SelfTest {
 
     static func run() async -> String {
         LinkNet.loopbackOnly = true
+        let os = await MainActor.run { UIDevice.current.systemVersion }
         let wire = Wire()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(randomBytes(4).hex)", isDirectory: true)
         do {
             for id in ["a", "b"] {
                 let base = root.appendingPathComponent(id, isDirectory: true)
                 try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-                var c = LinkRunner.Config(device: LinkDevice(id: id, model: AppModel.modelCode(), os: UIDevice.current.systemVersion), base: base)
+                var c = LinkRunner.Config(device: LinkDevice(id: id, model: AppModel.modelCode(), os: os), base: base)
                 c.advertise = false
                 c.scale = 0.02
                 c.chunk = 16 << 10
@@ -232,7 +236,7 @@ enum SelfTest {
             let tls = Set(all.records.values.compactMap { r in r.v["暗号の版"].map { "\($0)/\(r.v["暗号の方式"] ?? "")" } })
             for r in wire.runners.values { await r.stop() }
             try? FileManager.default.removeItem(at: root)
-            if failed.isEmpty { return "SELFTEST OK \(done) 回・暗号 \(tls.sorted().joined(separator: ","))・\(AppModel.modelCode())・iOS \(UIDevice.current.systemVersion)" }
+            if failed.isEmpty { return "SELFTEST OK \(done) 回・暗号 \(tls.sorted().joined(separator: ","))・\(AppModel.modelCode())・iOS \(os)" }
             return "SELFTEST NG \(failed.count) 件\n" + failed.prefix(10).joined(separator: "\n")
         } catch {
             return "SELFTEST NG \(error)"

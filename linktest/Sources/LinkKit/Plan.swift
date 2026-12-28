@@ -219,18 +219,20 @@ struct LinkAd: Equatable {
     var revision: String
     var model = ""
     var os = ""
+    /// アプリを開くたびに変わる値（相手が開き直されたことを見分ける）
+    var boot = ""
 
     var txt: [String: String] {
-        ["model": model, "os": os, "id": id, "infra": env.infra ? "1" : "0", "cell": env.cell ? "1" : "0", "busy": busy ? "1" : "0", "next": next ?? "", "rev": revision]
+        ["boot": boot, "model": model, "os": os, "id": id, "infra": env.infra ? "1" : "0", "cell": env.cell ? "1" : "0", "busy": busy ? "1" : "0", "next": next ?? "", "rev": revision]
     }
 
-    init(id: String, env: LinkEnv, busy: Bool, next: String?, revision: String, model: String = "", os: String = "") {
-        self.id = id; self.env = env; self.busy = busy; self.next = next; self.revision = revision; self.model = model; self.os = os
+    init(id: String, env: LinkEnv, busy: Bool, next: String?, revision: String, model: String = "", os: String = "", boot: String = "") {
+        self.id = id; self.env = env; self.busy = busy; self.next = next; self.revision = revision; self.model = model; self.os = os; self.boot = boot
     }
 
     init?(txt: [String: String]) {
         guard let id = txt["id"], !id.isEmpty else { return nil }
-        self.init(id: id, env: LinkEnv(infra: txt["infra"] == "1", cell: txt["cell"] == "1"), busy: txt["busy"] == "1", next: txt["next"].flatMap { $0.isEmpty ? nil : $0 }, revision: txt["rev"] ?? "", model: txt["model"] ?? "", os: txt["os"] ?? "")
+        self.init(id: id, env: LinkEnv(infra: txt["infra"] == "1", cell: txt["cell"] == "1"), busy: txt["busy"] == "1", next: txt["next"].flatMap { $0.isEmpty ? nil : $0 }, revision: txt["rev"] ?? "", model: txt["model"] ?? "", os: txt["os"] ?? "", boot: txt["boot"] ?? "")
     }
 }
 

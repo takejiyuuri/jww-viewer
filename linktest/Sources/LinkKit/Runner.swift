@@ -38,6 +38,8 @@ actor LinkRunner {
         var staleBusy: TimeInterval = 120
         /// 人が操作する試験をあきらめるまでの秒数
         var manualLimit: TimeInterval = 600
+        /// 1 回ごとの記録に足す、この端末のようす（電池など。アプリが渡す）
+        var probe: () -> [String: String] = { [:] }
     }
 
     struct Peer {
@@ -102,6 +104,9 @@ actor LinkRunner {
     private var guest: String?
     private var guestFrom: String?
     private var guestManual: LinkManual?
+    /// アプリを開くたびに変わる値。相手が開き直されたことを見分ける
+    private let boot = randomBytes(4).hex
+    private var peerBoot: String?
     private var touched = Date()
     private var backoff = Date.distantPast
     private var synced: [String: Date] = [:]
@@ -302,7 +307,7 @@ actor LinkRunner {
 
     private func ad() -> LinkAd {
         let next = (auto && envKnown && pending == nil && !denied) ? LinkTurn.candidate(me: id, env: env, peers: visible, journal: journal)?.rank : nil
-        return LinkAd(id: id, env: env, busy: block != nil || guest != nil || pending != nil, next: next, revision: journal.revision, model: config.device.model, os: config.device.os)
+        return LinkAd(id: id, env: env, busy: block != nil || guest != nil || pending != nil, next: next, revision: journal.revision, model: config.device.model, os: config.device.os, boot: boot)
     }
 
     private var lastAd: LinkAd?
@@ -406,6 +411,7 @@ actor LinkRunner {
         guard let c = try? JSONDecoder().decode(LinkCtl.self, from: d) else { return Data() }
         var reply = LinkCtl(op: c.op, from: id)
         reply.ok = false
+        reply.arg = ["boot": boot]
         touched = Date()
         switch c.op {
         case "ping":
@@ -532,6 +538,7 @@ actor LinkRunner {
             backoff = Date().addingTimeInterval(1 + Double(id.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % 7 }))
             return
         }
+        peerBoot = r.arg?["boot"]
         note("試験を始めた：\(b.cond.title)・\(name(b.to)) へ")
         var stopped = false
         outer: for s in LinkPlan.steps(b.cond) {
@@ -570,10 +577,11 @@ actor LinkRunner {
         note(stopped ? "試験を中断した（続きはあとで自動で進みます）" : "試験が終わった：\(b.cond.title)・\(name(b.to)) へ")
     }
 
+    /// 相手のアプリが、この試験を始めたときのまま動いているか（閉じられた・開き直されたときは false）
     private func reachable(_ pid: String) async -> Bool {
         guard let p = peers[pid] else { return false }
         for _ in 0..<3 {
-            if let r = try? await LinkClient.ctl(to: p.pair, (try? JSONEncoder().encode(LinkCtl(op: "ping", from: id))) ?? Data(), timeout: 5), !r.isEmpty { return true }
+            if let r = try? await send(p, LinkCtl(op: "ping", from: id)) { return r.arg?["boot"] == peerBoot }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
         return false
@@ -584,6 +592,8 @@ actor LinkRunner {
         let until = Date().addingTimeInterval(config.patience)
         while Date() < until {
             if Task.isCancelled { return false }
+            // 相手のアプリが開き直されていたら、いったんやめて、始めの知らせからやり直す
+            if let p = peers[b.to], !p.ad.boot.isEmpty, p.ad.boot != peerBoot { return false }
             if let p = peers[b.to], LinkCond(env, p.ad.env) == b.cond { return true }
             if let p = peers[b.to], LinkCond(env, p.ad.env) != b.cond, LinkCond(env, p.ad.env) != .mixed { return false }
             set("\(name(b.to)) が見えなくなりました。待っています", "")
@@ -745,6 +755,7 @@ actor LinkRunner {
             v["理由"] = "\(error)"
         }
         v["熱"] = LinkTexts.thermal()
+        for (k, x) in config.probe() { v[k] = x }
         return LinkRecord(id: rid, ok: ok, at: Date(), v: v)
     }
 

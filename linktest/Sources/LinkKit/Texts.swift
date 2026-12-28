@@ -142,6 +142,7 @@ enum LinkTexts {
                 if !ways.isEmpty { line += "　［\(ways.sorted().joined(separator: "／"))］" }
                 let tls = Set(good.compactMap { r in r.v["暗号の版"].map { "\($0)/\(r.v["暗号の方式"] ?? "")" } })
                 if !tls.isEmpty, s.kind == .connect { line += "　暗号 \(tls.sorted().joined(separator: ","))" }
+                if s.kind == .send, let a = recs.compactMap({ $0.v["電池 %"].flatMap(Int.init) }).max(), let z = recs.compactMap({ $0.v["電池 %"].flatMap(Int.init) }).min(), a >= 0 { line += "　電池 \(a)→\(z)%" }
                 let heat = Set(recs.compactMap { $0.v["熱"] }).subtracting(["ふつう"])
                 if !heat.isEmpty { line += "　熱：\(heat.sorted().joined(separator: "・"))" }
                 out.append(line)

@@ -100,13 +100,18 @@ final class RunnerTests: XCTestCase {
         return u
     }
 
-    func wait(_ what: String, _ seconds: Double, _ cond: () async -> Bool) async {
+    struct TimedOut: Error, CustomStringConvertible {
+        var description: String
+    }
+
+    /// 時間内に終わらなければ、その検査をそこでやめる
+    func wait(_ what: String, _ seconds: Double, _ cond: () async -> Bool) async throws {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
             if await cond() { return }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        XCTFail("時間内に終わらなかった：\(what)")
+        throw TimedOut(description: "時間内に終わらなかった：\(what)")
     }
 
     func blocks(_ ids: [String], _ cond: LinkCond) -> [LinkBlock] { LinkPlan.order(ids: ids).filter { $0.cond == cond } }
@@ -132,7 +137,7 @@ final class RunnerTests: XCTestCase {
             let bs = blocks(ids, cond)
             XCTAssertEqual(bs.count, 6)
             // 送る側の帳面に、そのまとまりの全部の回が書かれるまで
-            await wait("\(cond)", 240) {
+            try await wait("\(cond)", 240) {
                 let js = await hub.journals()
                 return bs.allSatisfy { b in js.contains { $0.finished(b) } }
             }
@@ -143,7 +148,7 @@ final class RunnerTests: XCTestCase {
             print("条件 \(cond.title)：6 まとまり・\(bs.reduce(0) { $0 + all.progress($1).all }) 回 すべて合格")
         }
         // 3 台の帳面が同じになる（どの端末から書き出しても、全部の結果が入っている）
-        await wait("帳面の足し合わせ", 90) { Set(await hub.journals().map { $0.revision }).count == 1 }
+        try await wait("帳面の足し合わせ", 90) { Set(await hub.journals().map { $0.revision }).count == 1 }
         let js = await hub.journals()
         XCTAssertEqual(js[0].records.count, js[1].records.count)
         XCTAssertTrue(problems(js[0], LinkPlan.order(ids: ids)).isEmpty)
@@ -161,14 +166,14 @@ final class RunnerTests: XCTestCase {
         for id in ids { try await hub.add(id, base: tmp()) }
         await hub.env(LinkEnv(infra: true, cell: false))
         // 途中まで進んだところで、片方のアプリを閉じる
-        await wait("途中まで", 60) { await hub.journals().contains { $0.records.count >= 30 } }
+        try await wait("途中まで", 60) { await hub.journals().contains { $0.records.count >= 30 } }
         let base = hub.locked { hub.bases["b"]! }
         await hub.remove("b")
         try await Task.sleep(nanoseconds: 1_500_000_000)
         try await hub.add("b", base: base)
         await hub.env(LinkEnv(infra: true, cell: false))
         let bs = blocks(ids, .infra)
-        await wait("閉じたあとの続き", 240) {
+        try await wait("閉じたあとの続き", 240) {
             let js = await hub.journals()
             return bs.allSatisfy { b in js.contains { $0.finished(b) } }
         }
@@ -193,12 +198,12 @@ final class RunnerTests: XCTestCase {
             guard let r = d.range(of: "（送信 ") else { return 0 }
             return Int(d[r.upperBound...].prefix { $0.isNumber }) ?? 0
         }
-        await wait("相手が見える", 10) { hub.locked { hub.snaps["a"]?.peers.count == 1 } }
+        try await wait("相手が見える", 10) { hub.locked { hub.snaps["a"]?.peers.count == 1 } }
 
         // 数字が同じ：両方で「同じ」
         hub.locked { hub.answers = ["a": true, "b": true] }
         await a().startManual(.digitsSame, peer: "b")
-        await wait("数字が同じ", 20) { await record(.digitsSame) != nil }
+        try await wait("数字が同じ", 20) { await record(.digitsSame) != nil }
         let same = await record(.digitsSame)
         XCTAssertEqual(same?.ok, true)
         XCTAssertEqual(hub.locked { hub.shown["a"] }, hub.locked { hub.shown["b"] })
@@ -206,35 +211,35 @@ final class RunnerTests: XCTestCase {
         // 数字がちがう：受け取る側には違う数字が出て、「ちがう」を押す
         hub.locked { hub.answers = ["a": true, "b": false]; hub.shown = [:] }
         await a().startManual(.digitsDiff, peer: "b")
-        await wait("数字がちがう", 20) { await record(.digitsDiff) != nil }
+        try await wait("数字がちがう", 20) { await record(.digitsDiff) != nil }
         let diff = await record(.digitsDiff)
         XCTAssertEqual(diff?.ok, true)
         XCTAssertNotEqual(hub.locked { hub.shown["a"] }, hub.locked { hub.shown["b"] })
 
         // 画面を消す：裏に回ったことを見て、最後まで送れたら合格
         await a().startManual(.screenOff, peer: "b")
-        await wait("送信が始まる", 20) { progress() >= 10 }
+        try await wait("送信が始まる", 20) { progress() >= 10 }
         await a().setPhase("裏")
         await a().setPhase("前")
-        await wait("画面を消す", 30) { await record(.screenOff) != nil }
+        try await wait("画面を消す", 30) { await record(.screenOff) != nil }
         let off = await record(.screenOff)
         XCTAssertEqual(off?.ok, true)
 
         // 操作の前に送り終わったときは、記録しない（やり直してもらう）
         await a().startManual(.otherApp, peer: "b")
-        await wait("操作なしで終わる", 30) { hub.locked { hub.snaps["a"]?.status.contains("操作の前に") ?? false } }
+        try await wait("操作なしで終わる", 30) { hub.locked { hub.snaps["a"]?.status.contains("操作の前に") ?? false } }
         let none = await record(.otherApp)
         XCTAssertNil(none)
 
         // 受け取る側のアプリを終了して、開き直す
         await a().startManual(.killReceiver, peer: "b")
-        await wait("送信が進む", 20) { progress() >= 20 }
+        try await wait("送信が進む", 20) { progress() >= 20 }
         let baseB = hub.locked { hub.bases["b"]! }
         await hub.remove("b")
         try await Task.sleep(nanoseconds: 800_000_000)
         try await hub.add("b", base: baseB)
         await hub.env(LinkEnv(infra: true, cell: false))
-        await wait("受け取る側の終了", 40) { await record(.killReceiver) != nil }
+        try await wait("受け取る側の終了", 40) { await record(.killReceiver) != nil }
         let kr = await record(.killReceiver)
         XCTAssertEqual(kr?.ok, true, "\(String(describing: kr?.v))")
         XCTAssertNotEqual(kr?.v["切れた回数"], "0")
@@ -242,13 +247,13 @@ final class RunnerTests: XCTestCase {
 
         // 送る側のアプリを終了して、開き直す
         await a().startManual(.killSender, peer: "b")
-        await wait("送信が進む", 20) { progress() >= 20 }
+        try await wait("送信が進む", 20) { progress() >= 20 }
         let baseA = hub.locked { hub.bases["a"]! }
         await hub.remove("a")
         try await Task.sleep(nanoseconds: 800_000_000)
         try await hub.add("a", base: baseA)
         await hub.env(LinkEnv(infra: true, cell: false))
-        await wait("送る側の終了", 40) { await record(.killSender) != nil }
+        try await wait("送る側の終了", 40) { await record(.killSender) != nil }
         let ks = await record(.killSender)
         XCTAssertEqual(ks?.ok, true, "\(String(describing: ks?.v))")
         XCTAssertNotEqual(ks?.v["開き直した回数"], "0")

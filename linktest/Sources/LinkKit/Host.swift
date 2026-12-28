@@ -43,6 +43,8 @@ final class LinkHost {
     private var busy = false
     private var reopen = false
     private var listener: LinkListener?
+    private var channels: [LinkChannel] = []
+    private var stopped = false
     private(set) var port: UInt16 = 0
 
     init(receiver: LinkReceiver, options: Options = Options()) {
@@ -72,9 +74,29 @@ final class LinkHost {
         port = l.port
     }
 
+    /// 窓口を閉じ、進んでいる通信も切る（アプリが終了したときと同じ）
     func stop() {
         listener?.cancel()
         listener = nil
+        lock.lock()
+        stopped = true
+        let all = channels
+        channels = []
+        lock.unlock()
+        all.forEach { $0.cancel() }
+    }
+
+    private func track(_ ch: LinkChannel) {
+        lock.lock()
+        let dead = stopped
+        if !dead { channels.append(ch) }
+        lock.unlock()
+        if dead { ch.cancel() }
+    }
+
+    private func untrack(_ ch: LinkChannel) {
+        lock.lock(); defer { lock.unlock() }
+        channels.removeAll { $0 === ch }
     }
 
     /// 近くの端末に見せる知らせを書き換える
@@ -120,7 +142,8 @@ final class LinkHost {
 
     private func serve(_ conn: NWConnection) async {
         let ch = LinkChannel(conn)
-        defer { ch.cancel() }
+        track(ch)
+        defer { ch.cancel(); untrack(ch) }
         do {
             try await ch.open(timeout: options.timeout)
             let first = try await ch.receive(timeout: options.timeout)
@@ -201,7 +224,8 @@ final class LinkHost {
             do { try await c.open(timeout: 10); data = c } catch { c.cancel() }
         }
         let d = data!
-        defer { d.cancel() }
+        track(d)
+        defer { d.cancel(); untrack(d) }
         var v = try await receive(d, s, resumeTid)
         v["確かめまで ms"] = String(Int(tPair - t0))
         return v
