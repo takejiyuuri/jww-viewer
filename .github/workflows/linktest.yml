@@ -14,7 +14,8 @@ concurrency:
   group: linktest-${{ github.ref }}
   cancel-in-progress: true
 
-# 不合格だった所だけを流し直すとき：コミットの説明に [app-only]（アプリの組み立てだけ）か [kit-only]（部品の検査だけ）と書く
+# 不合格だった所だけを流し直すとき：コミットの説明に [app-only]（アプリの組み立てだけ）か [kit-only]（部品の検査だけ）と書く。
+# 説明のどこに書いても効くので、両方を書くとどちらも流れない
 jobs:
   kit:
     name: 部品の検査（Mac）
