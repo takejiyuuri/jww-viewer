@@ -1,0 +1,137 @@
+# 直接通信の先行検証（1.7.0 段階 C）の部品の自動検査。
+# 確認用の別アプリ（linktest/）だけを見る。本体のアプリ・Web 版・公開には関わらない。秘密の値は使わない。
+name: linktest
+
+on:
+  push:
+    branches: ['feature/170-linktest']
+    paths: ['linktest/**', '.github/workflows/linktest.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linktest-${{ github.ref }}
+  cancel-in-progress: true
+
+# 不合格だった所だけを流し直すとき：コミットの説明に [app-only]（アプリの組み立てだけ）か [kit-only]（部品の検査だけ）と書く。
+# 説明のどこに書いても効くので、両方を書くとどちらも流れない
+jobs:
+  kit:
+    name: 部品の検査（Mac）
+    if: ${{ !contains(github.event.head_commit.message, '[app-only]') }}
+    # Codemagic の送信用ビルドと同じ世代の Xcode（27）で確かめる。macos-15（Xcode 16.4）では fc95439 まで合格している
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 道具の版
+        run: |
+          sw_vers
+          swift --version
+      - name: 決まりと通信の検査
+        working-directory: linktest
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log
+      - name: 結果のまとめ
+        if: always()
+        working-directory: linktest
+        run: |
+          grep -E "Executed|passed \(|failed \(|error:|MB/秒|続きから：|小さい送信" test.log | tail -80 || true
+
+  app:
+    name: アプリの組み立てとシミュレーター
+    if: ${{ !contains(github.event.head_commit.message, '[kit-only]') }}
+    # Codemagic の送信用ビルドと同じ世代の Xcode（27）で確かめる。macos-15（Xcode 16.4）では fc95439 まで合格している
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      BUNDLE: io.github.takejiyuuri.mitehakaru.linktest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 設計図が最新か
+        working-directory: linktest
+        run: |
+          python3 tools/make-xcodeproj.py
+          git diff --exit-code -- LinkTest.xcodeproj
+      - name: シミュレーター向けに組み立てる（署名なし）
+        working-directory: linktest
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project LinkTest.xcodeproj -scheme LinkTest -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 \
+            || { grep -E "error|rror:" build-sim.log | head -60; exit 1; }
+          tail -3 build-sim.log
+      - name: 実機向けに組み立てる（署名なし・製品と同じ設定）
+        working-directory: linktest
+        run: |
+          set -o pipefail
+          xcodebuild -project LinkTest.xcodeproj -scheme LinkTest -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build > build-ios.log 2>&1 \
+            || { grep -E "error|rror:" build-ios.log | head -60; exit 1; }
+          tail -3 build-ios.log
+          grep -E "warning: " build-ios.log | sed 's/^.*linktest\///' | sort | uniq -c | sort -rn | head -20 || true
+      - name: 送信で断られやすい所を先に確かめる（識別名・アイコン・画面の向き・プライバシーの申告）
+        working-directory: linktest
+        run: |
+          APP=build/derived/Build/Products/Release-iphoneos/LinkTest.app
+          P="$APP/Info.plist"
+          pl() { /usr/libexec/PlistBuddy -c "Print :$1" "$P" 2>/dev/null; }
+          bad=0
+          need() { if eval "$2"; then echo "○ $1"; else echo "× $1"; bad=1; fi; }
+          echo "版 $(pl CFBundleShortVersionString)（$(pl CFBundleVersion)）・iOS $(pl MinimumOSVersion) 以降"
+          need "識別名" '[ "$(pl CFBundleIdentifier)" = "$BUNDLE" ]'
+          need "アイコンの名前" '[ "$(pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName)" = AppIcon ]'
+          need "iPhone のアイコン" 'pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon60x60'
+          need "iPad のアイコン" 'pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon76x76 && [ "$(pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconName)" = AppIcon ]'
+          need "アイコンの入れ物" '[ -f "$APP/Assets.car" ]'
+          need "iPad の画面の向き 4 つ" '[ "$(pl UISupportedInterfaceOrientations~ipad | grep -c UIInterfaceOrientation)" = 4 ]'
+          need "起動の画面" 'pl UILaunchScreen >/dev/null'
+          need "暗号の申告" '[ "$(pl ITSAppUsesNonExemptEncryption)" = false ]'
+          need "近くの端末を探す理由の文" '[ -n "$(pl NSLocalNetworkUsageDescription)" ]'
+          need "窓口の名前 2 つ" '[ "$(pl NSBonjourServices | grep -c _mhk-lt)" = 2 ]'
+          need "プライバシーの申告" 'plutil -lint "$APP/PrivacyInfo.xcprivacy" >/dev/null'
+          if [ "$bad" = 1 ]; then
+            echo "::group::調べるための記録"
+            ls -la "$APP"
+            plutil -p "$P"
+            grep -nE "actool|CompileAssetCatalog|AppIcon|assetcatalog_generated_info|warning: .*[Ii]con" build-ios.log | cut -c1-600 | head -40
+            find build/derived -name "assetcatalog_generated_info.plist" -path "*Release-iphoneos*" -exec plutil -p {} \;
+            echo "::endgroup::"
+            exit 1
+          fi
+      - name: シミュレーターを起こす
+        run: |
+          DEV=$(xcrun simctl list devices available | grep -E "^ +iPhone" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl list devices available | grep -E "^ +iPhone" | head -3
+          echo "DEV=$DEV" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEV"
+          xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl install "$DEV" linktest/build/derived/Build/Products/Debug-iphonesimulator/LinkTest.app
+      - name: シミュレーターで通し検査（アプリの中で 2 台ぶんを動かす）
+        run: |
+          perl -e 'alarm 300; exec @ARGV' xcrun simctl launch --console "$DEV" "$BUNDLE" -selftest > selftest.log 2>&1 || true
+          grep -E "SELFTEST" -A 12 selftest.log || tail -40 selftest.log
+          grep -q "SELFTEST OK" selftest.log
+      - name: 画面を撮る
+        if: always()
+        run: |
+          shot() {
+            xcrun simctl io "$DEV" screenshot "$1.png" >/dev/null 2>&1
+            sips -s format jpeg -s formatOptions 55 -Z 1000 "$1.png" --out "$1.jpg" >/dev/null
+            echo "::group::画面 $1"
+            echo "SHOT-BEGIN $1"
+            base64 -i "$1.jpg" | fold -w 4000
+            echo "SHOT-END $1"
+            echo "::endgroup::"
+          }
+          xcrun simctl terminate "$DEV" "$BUNDLE" 2>/dev/null || true
+          xcrun simctl launch "$DEV" "$BUNDLE"
+          sleep 6
+          shot intro
+          xcrun simctl terminate "$DEV" "$BUNDLE" || true
+          xcrun simctl launch "$DEV" "$BUNDLE" -demo
+          sleep 8
+          shot main

@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+build/
+test.log
+Package.resolved
+
+# アプリのアイコン（上の階の決まりで画像は入れないことになっているので、ここだけ入れる）
+!App/Assets.xcassets/**/*.png
