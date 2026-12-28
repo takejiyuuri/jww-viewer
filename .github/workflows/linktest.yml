@@ -14,9 +14,11 @@ concurrency:
   group: linktest-${{ github.ref }}
   cancel-in-progress: true
 
+# 不合格だった所だけを流し直すとき：コミットの説明に [app-only]（アプリの組み立てだけ）か [kit-only]（部品の検査だけ）と書く
 jobs:
   kit:
     name: 部品の検査（Mac）
+    if: ${{ !contains(github.event.head_commit.message, '[app-only]') }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -38,6 +40,7 @@ jobs:
 
   app:
     name: アプリの組み立てとシミュレーター
+    if: ${{ !contains(github.event.head_commit.message, '[kit-only]') }}
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -77,9 +80,9 @@ jobs:
           need() { if eval "$2"; then echo "○ $1"; else echo "× $1"; bad=1; fi; }
           echo "版 $(pl CFBundleShortVersionString)（$(pl CFBundleVersion)）・iOS $(pl MinimumOSVersion) 以降"
           need "識別名" '[ "$(pl CFBundleIdentifier)" = "$BUNDLE" ]'
-          need "アイコンの名前" '[ "$(pl CFBundleIconName)" = AppIcon ]'
+          need "アイコンの名前" '[ "$(pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName)" = AppIcon ]'
           need "iPhone のアイコン" 'pl CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon60x60'
-          need "iPad のアイコン" 'pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon76x76'
+          need "iPad のアイコン" 'pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconFiles | grep -q AppIcon76x76 && [ "$(pl CFBundleIcons~ipad:CFBundlePrimaryIcon:CFBundleIconName)" = AppIcon ]'
           need "アイコンの入れ物" '[ -f "$APP/Assets.car" ]'
           need "iPad の画面の向き 4 つ" '[ "$(pl UISupportedInterfaceOrientations~ipad | grep -c UIInterfaceOrientation)" = 4 ]'
           need "起動の画面" 'pl UILaunchScreen >/dev/null'
