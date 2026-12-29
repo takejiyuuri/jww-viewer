@@ -759,8 +759,10 @@ const groups = {
           await drop(page, await pack(longA, list, { from: LONG }));
           await waitText(page, `新しく入る　4件`);
           await look('1取り込む前');
+          // 黒い背景のときに見せた記録が残っているので、いま入れた記録（いちばん新しい 4 件の初め）を見せるまで待つ
+          const n = await page.evaluate(() => window.__jww.records.length);
           await act(page, 'take');
-          await page.waitForFunction(() => window.__jww.focusNo !== null);
+          await page.waitForFunction((n) => { const a = window.__jww; return a.records.length === n + 4 && a.focusNo === a.records[n].no && !document.querySelector('.rec-view').classList.contains('hidden'); }, n);
           await openList(page);
           await page.waitForTimeout(80);
           await look('2一覧');
