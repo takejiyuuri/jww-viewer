@@ -54,7 +54,7 @@ export interface ShareFiles {
   share(uri: string): Promise<void>;
 }
 
-async function files(): Promise<ShareFiles> {
+export async function shareFiles(): Promise<ShareFiles> {
   const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
   const directory = Directory.Cache;
   return {
@@ -75,7 +75,7 @@ async function files(): Promise<ShareFiles> {
 export async function clearShared(ops?: ShareFiles): Promise<void> {
   if (!isNative && !ops) return;
   // 無ければ失敗するが、それでよい
-  await (ops ?? await files()).clear().catch(() => {});
+  await (ops ?? await shareFiles()).clear().catch(() => {});
 }
 
 function base64(b: Uint8Array): string {
@@ -86,7 +86,7 @@ function base64(b: Uint8Array): string {
 
 /** iPhone・iPad の共有の画面を出す。ファイルは少しずつ書く。progress は書き終えた割合 */
 export async function nativeShare(data: Blob, name: string, progress: (rate: number) => void, cancelled: () => boolean, ops?: ShareFiles): Promise<Sent> {
-  const f = ops ?? await files();
+  const f = ops ?? await shareFiles();
   await f.clear().catch(() => {});
   let uri = '';
   for (let i = 0; i === 0 || i < data.size; i += PART) {

@@ -2,7 +2,11 @@
  * iPhone シミュレータの中で、記録の保存を確かめる手順（VITE_RECSIM=on のビルドだけに入る。tools/recstore-sim.sh が動かす）。
  * 外側（シェル）が Documents/recsim-mode.txt に何をするかを書いて起動し、アプリは結果を Documents/recsim-<名前>.json に書く。
  */
+import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Inbox } from '../share/inbox.ts';
+import { makePack, openPack, packName, type SharedRecord } from '../share/pack.ts';
+import { clearShared, nativeShare, shareFiles, type Sent } from '../share/send.ts';
 import { emptyDoc, newUid, type RecordDoc, type SavedRecord } from './doc.ts';
 import { FileRecordStore, HEAD_MAX, decodeFile, encodeFile, nativeFiles } from './filestore.ts';
 import { CHUNK, drawingId, sha256 } from './identity.ts';
@@ -223,13 +227,56 @@ async function look(app: SimApp, store: RecordsSession): Promise<unknown> {
   return { list, nos, bars, fit, back, hits, after: document.querySelector('#btn-fit span')!.textContent };
 }
 
+/** 共有：iPhone の中のファイルに書き、読み戻して比べる。受け取った記録の置き場。最後に iOS の共有の画面を出す */
+async function share(): Promise<unknown> {
+  const out: Record<string, unknown> = {};
+  const real = await shareFiles();
+  const id = 'a1'.repeat(32);
+  const from = { name: '佐藤', id: '0123456789ab' };
+  const records = [1, 2, 3].map((n) => { const { no, ...r } = rec(n); return { ...r, by: '佐藤', byNo: no, byId: from.id } as SharedRecord; });
+  for (const mb of [1, 100]) {
+    const drawing = new ArrayBuffer(mb * 1048576 + 1);
+    const v = new Uint32Array(drawing, 0, mb * 262144);
+    for (let i = 0; i < v.length; i++) v[i] = i % 7 ? i >> 6 : Math.imul(i, 2654435761);
+    const input = { id: (await drawingId(drawing))!, name: '1階平面図 改.jww', size: drawing.byteLength, drawing, records, from };
+    let t = performance.now();
+    const pack = await makePack(input);
+    const made = Math.round(performance.now() - t);
+    let uri = '';
+    t = performance.now();
+    const sent = await nativeShare(pack, packName(input), () => {}, () => false, { ...real, share: async (u) => { uri = u; } });
+    const wrote = Math.round(performance.now() - t);
+    const back = await (await fetch(Capacitor.convertFileSrc(uri))).blob();
+    t = performance.now();
+    const got = await openPack(back);
+    const d = got?.kind === 'ok' && got.drawing ? await got.drawing() : null;
+    out[`${mb}MB`] = { sent, 'ZIPのMB': +(pack.size / 1048576).toFixed(1), 名前: decodeURIComponent(uri).split('/').pop(), '作るms': made, '書くms': wrote, '読むms': Math.round(performance.now() - t),
+      '大きさが同じ': back.size === pack.size, '図面が同じ': d !== null && d.byteLength === drawing.byteLength && await drawingId(d) === input.id, 記録: got?.kind === 'ok' ? got.records.length : got, '記録が同じ': got?.kind === 'ok' && JSON.stringify(got.records.map((r) => [r.uid, r.value, r.name, r.points])) === JSON.stringify(records.map((r) => [r.uid, r.value, r.name, r.points])) };
+  }
+  await clearShared();
+  out['片付け'] = await Filesystem.readdir({ path: 'Share', directory: Directory.Cache }).then((r) => r.files.length, () => 0);
+  const box = async (): Promise<Inbox> => new Inbox(Promise.resolve(new FileRecordStore(await nativeFiles('ReceivedRecords'))));
+  const d = { id, name: '1階平面図.jww', size: 21608 };
+  const n1 = await (await box()).receive(d, records, from);
+  const n2 = await (await box()).receive(d, records, from);
+  const kept = await (await box()).get(id);
+  out['受け取った記録'] = { 入れた: n1, 二度目: n2, 件数: kept.length, 名前: kept.map((r) => r.by), '計測の記録に混ざらない': (await new FileRecordStore(await nativeFiles()).load(id)).kind };
+  // 本物の共有の画面。閉じる人がいないので、しばらく失敗が返らないことだけを見る（外側が画面を写す）
+  const small = await makePack({ ...d, drawing: null, records, from });
+  let end: Sent | string = '出たまま';
+  void nativeShare(small, packName({ name: d.name, drawing: null, records }), () => {}, () => false).then((r) => { end = r; }, (e: unknown) => { end = `失敗：${String(e)}`; });
+  await wait(6000);
+  out['共有の画面'] = end;
+  return out;
+}
+
 export async function runSimCheck(app: SimApp, records: RecordsSession): Promise<void> {
   const mode = await Filesystem.readFile({ ...docs, path: 'recsim-mode.txt' }).then((r) => String(r.data).trim(), () => '');
   if (!mode) return;
   try {
     if (mode === 'kill') await kill();
     else if (mode === 'killdel') await killDelete();
-    else await put(mode, mode === 'env' ? await env() : mode === 'denied' ? await denied() : mode === 'look' ? await look(app, records) : await ui(app, records, mode === 'ui1'));
+    else await put(mode, mode === 'env' ? await env() : mode === 'share' ? await share() : mode === 'denied' ? await denied() : mode === 'look' ? await look(app, records) : await ui(app, records, mode === 'ui1'));
   } catch (e) {
     await put(mode, { error: String(e), stack: e instanceof Error ? e.stack : null });
   }

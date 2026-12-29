@@ -1,12 +1,12 @@
-# 計測の記録を端末に残す仕組みを、iPhone シミュレーターと WebKit で確かめる（1.7.0 段階 A、D-245）。
-# 作業用の枝 feature/170-records* への push だけで動く。公開・送信はしない（権限は読むだけ、秘密の情報は使わない。公開リポジトリなので費用はかからない）。
-# **main に取り込む前に、このファイルを消すこと**（D-245 の条件。未解決事項 I-138）
+# 計測の記録を端末に残す仕組みを、iPhone シミュレーターと WebKit で確かめる（1.7.0 段階 A・B、D-245・D-247）。
+# 作業用の枝 feature/170-records*・feature/170-share* への push だけで動く。公開・送信はしない（権限は読むだけ、秘密の情報は使わない。公開リポジトリなので費用はかからない）。
+# **main に取り込む前に、このファイルを消すこと**（D-245 の条件。未解決事項 I-146）
 name: 計測の記録の保存の検査（作業用）
 
 on:
   push:
-    branches: ['feature/170-records*']
-    paths: ['src/records/**', 'src/main.ts', 'src/style.css', 'src/render/overlay.ts', 'index.html', 'tools/*rec*', 'tools/e2e-small.mjs', '.github/workflows/recstore-sim.yml']
+    branches: ['feature/170-records*', 'feature/170-share*']
+    paths: ['src/records/**', 'src/share/**', 'tools/*share*', 'src/main.ts', 'src/style.css', 'src/render/overlay.ts', 'index.html', 'tools/*rec*', 'tools/e2e-small.mjs', '.github/workflows/recstore-sim.yml']
 
 permissions:
   contents: read
@@ -57,3 +57,4 @@ jobs:
       - run: E2E_BROWSER=webkit node tools/e2e-recstore.mjs 基本 起点とDXF 二つの窓 強制終了 削除中の強制終了 遠い図面 読めた所だけ 先に閉じる 組み合わせ 上限 読めない記録
       - run: E2E_BROWSER=webkit node tools/e2e-recui.mjs
       - run: E2E_BROWSER=webkit node tools/e2e-small.mjs
+      - run: E2E_BROWSER=webkit node tools/e2e-share.mjs
