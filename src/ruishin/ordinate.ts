@@ -1,6 +1,7 @@
 // 図面の寸法を「累進寸法」に直す計算。
 // 一直線に並んだ寸法（連続寸法）をひと続きの「列」にまとめ、列ごとに起点からの累計を出す。
 // 画面にも Jw_cad にも依存しない計算だけを置く（Scene から寸法を拾うのは extract.ts）。
+import { halfUp } from '../measure/measure.ts';
 
 /** 列の元になる 1 本の寸法 */
 export interface DimSpan {
@@ -176,12 +177,23 @@ export function flippedOrigin(c: Chain, origin: Origin): { end: 'lo' | 'hi'; ori
   return { end, origin: { x, y } };
 }
 
-/** 実寸（mm）を寸法値の書き方で文字にする。負の値は、signed でなければ符号を付けない */
+/**
+ * 丸めの決まり（halfUp）を使う上限：表示の最後の桁を 1 とした数。これより大きい数（10km を小数 3 桁の mm で書いても届かない）では、
+ * 計算誤差の見込みが最後の桁に近づくので、toFixed にまかせる
+ */
+const HALF_UP_MAX = 2 ** 36;
+
+/**
+ * 実寸（mm）を寸法値の書き方で文字にする。負の値は、signed でなければ符号を付けない。
+ * 丸めるのはここ（最後に文字にするとき）だけで、計測値と同じ決まり（ちょうど中間は必ず切り上げる。D-247、I-137）。
+ * 符号を付けないので、起点の右でも左でも、同じ隔たりは同じ数字になる
+ */
 export function formatValue(mm: number, f: ValueFormat, signed = false): string {
-  let v = f.unit === 'm' ? mm / 1000 : mm;
-  const neg = v < 0;
-  v = Math.abs(v);
-  let s = v.toFixed(f.decimals);
+  const neg = mm < 0;
+  const abs = Math.abs(mm);
+  const step = 10 ** ((f.unit === 'm' ? 3 : 0) - f.decimals);
+  const v = abs / step < HALF_UP_MAX ? halfUp(abs, step) : abs;
+  let s = (f.unit === 'm' ? v / 1000 : v).toFixed(f.decimals);
   // 0.000 のような値は 0 にそろえる
   if (Number(s) === 0) return '0';
   if (f.comma) {
