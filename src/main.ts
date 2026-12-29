@@ -1151,6 +1151,7 @@ export class App {
         this.buildInfoPanel();
       },
       shown: (points) => (this.snapIndex ? this.carriedPointsShown(this.snapIndex, points) : points.map(() => true)),
+      placed: (list) => this.recordsPlaced(list),
       raw: (r) => {
         if (r.mode === 'length') return measureLengths(r.points, r.scale, r.fixedScale).total;
         if (r.mode === 'angle') return measureAngles(r.points).at(-1) ?? 0;
@@ -1160,6 +1161,26 @@ export class App {
       notice: (text, ms) => this.moreHint(text, ms),
       changed: () => this.renderRecords(),
     };
+  }
+
+  /**
+   * 受け取った記録の点を、いまの図面の上で確かめられるか（設計 3-6 の 3〜5）。同じ中身の図面であることは、先に指紋で確かめてある。
+   * 吸着した点は、いまの図面の図形の上にあるか（端点・交点などの種類は、隠した色・レイヤで変わるので問わない）。
+   * 何もない所に置いた点は図面の範囲の中か。点の縮尺（JWW・SXF）は、いまの同じグループの縮尺と同じか。
+   * 読めた所だけの図面では、無い図形の上の点を確かめられないので、どれも確かめられないとする
+   */
+  private recordsPlaced(list: readonly LiveRecord[]): boolean[] {
+    const scene = this.scene;
+    if (!scene || !this.snapIndex || scene.trust) return list.map(() => false);
+    const on = this.carriedPointsShown(this.snapIndex, list.map((r) => r.points));
+    const b = scene.bounds;
+    const dxf = this.info?.format === 'dxf';
+    return list.map((r, i) => on[i] && r.points.every((p) => {
+      if (p.kind === 'free' && !(p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY)) return false;
+      if (dxf || p.scale === null) return true;
+      const s = scene.scales[p.glayer];
+      return s !== undefined && Math.abs(s - p.scale) <= 1e-6 * p.scale;
+    }));
   }
 
   /** 記録の一覧（records/panel.ts）に、画面の側がすること */

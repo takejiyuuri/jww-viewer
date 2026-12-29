@@ -9,7 +9,6 @@
 import { DOC_VERSION, digest, emptyDoc, markGone, parseDoc, type DocSummary, type GoneMark, type RecordDoc, type SavedRecord } from './doc.ts';
 import type { Change, LoadResult, RecordStore } from './store.ts';
 
-const DB = 'jww-records';
 const DOCS = 'docs';
 const RECORDS = 'records';
 
@@ -21,9 +20,9 @@ interface Row {
   record: SavedRecord;
 }
 
-function open(): Promise<IDBDatabase> {
+function open(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const q = indexedDB.open(DB, 1);
+    const q = indexedDB.open(name, 1);
     q.onupgradeneeded = () => {
       q.result.createObjectStore(DOCS, { keyPath: 'id' });
       q.result.createObjectStore(RECORDS, { keyPath: ['doc', 'uid'] });
@@ -45,8 +44,8 @@ const ask = <T>(q: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) =
 /** 図面 1 枚の記録の範囲（uid は文字なので、空の文字から配列の前まで） */
 const rangeOf = (id: string): IDBKeyRange => IDBKeyRange.bound([id, ''], [id, []]);
 
-async function run<T>(mode: IDBTransactionMode, fn: (docs: IDBObjectStore, records: IDBObjectStore) => Promise<T>): Promise<T> {
-  const db = await open();
+async function run<T>(name: string, mode: IDBTransactionMode, fn: (docs: IDBObjectStore, records: IDBObjectStore) => Promise<T>): Promise<T> {
+  const db = await open(name);
   try {
     // strict：端末に書き終えてから「済んだ」と返してもらう（対応していないブラウザでは無視される）
     const tx = db.transaction([DOCS, RECORDS], mode, mode === 'readwrite' ? { durability: 'strict' } : undefined);
@@ -70,10 +69,16 @@ async function run<T>(mode: IDBTransactionMode, fn: (docs: IDBObjectStore, recor
 }
 
 export class WebRecordStore implements RecordStore {
+  private readonly db: string;
   private asked = false;
 
+  /** db はデータベースの名前（「受け取った記録」は別のデータベースに置く） */
+  constructor(db = 'jww-records') {
+    this.db = db;
+  }
+
   async load(id: string): Promise<LoadResult> {
-    const [head, rows] = await run('readonly', (docs, records) => Promise.all([
+    const [head, rows] = await run(this.db, 'readonly', (docs, records) => Promise.all([
       ask(docs.get(id)) as Promise<Head | undefined>, ask(records.getAll(rangeOf(id))) as Promise<Row[]>,
     ]));
     if (!head) return { kind: 'none' };
@@ -84,7 +89,7 @@ export class WebRecordStore implements RecordStore {
   async save(doc: RecordDoc, change: Change): Promise<string[]> {
     this.keep();
     const { records: list, ...head } = doc;
-    return run('readwrite', async (docs, records) => {
+    return run(this.db, 'readwrite', async (docs, records) => {
       const old = await ask(docs.get(doc.id)) as Head | undefined;
       if (old && old.v > DOC_VERSION) throw new Error('newer');
       // 消した印は、ほかの窓が付けたものに足す。印のある記録は、「元に戻す」のほかでは書かない
@@ -92,6 +97,7 @@ export class WebRecordStore implements RecordStore {
       const marks = markGone(old?.gone ?? [], old?.goneEdge ?? 0, change.del, change.back, Date.now());
       const gone = new Set(marks.gone.map((m) => m[0]));
       for (const uid of change.del.keys()) records.delete([doc.id, uid]);
+      for (const uid of change.drop) records.delete([doc.id, uid]);
       const refused: string[] = [];
       for (const r of list) {
         if (!change.put.has(r.uid)) continue;
@@ -106,8 +112,13 @@ export class WebRecordStore implements RecordStore {
     });
   }
 
+  async marks(id: string): Promise<{ gone: readonly GoneMark[]; goneEdge: number }> {
+    const head = await run(this.db, 'readonly', (docs) => ask(docs.get(id)) as Promise<Head | undefined>);
+    return { gone: head?.gone ?? [], goneEdge: head?.goneEdge ?? 0 };
+  }
+
   async list(): Promise<DocSummary[]> {
-    return run('readonly', async (docs, records) => {
+    return run(this.db, 'readonly', async (docs, records) => {
       const heads = await ask(docs.getAll()) as Head[];
       const counts = await Promise.all(heads.map((h) => ask(records.count(rangeOf(h.id)))));
       return heads.map((h, i) => ({ id: h.id, name: h.name, size: h.size, recent: h.recent, savedAt: h.savedAt, count: counts[i], lastAt: h.lastAt, label: h.label }))
@@ -117,7 +128,7 @@ export class WebRecordStore implements RecordStore {
   }
 
   async remove(id: string, extra: ReadonlyMap<string, number> = new Map()): Promise<void> {
-    await run('readwrite', async (docs, records) => {
+    await run(this.db, 'readwrite', async (docs, records) => {
       const old = await ask(docs.get(id)) as Head | undefined;
       if (old && old.v > DOC_VERSION) throw new Error('newer');
       const rows = await ask(records.getAll(rangeOf(id))) as Row[];

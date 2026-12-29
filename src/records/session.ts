@@ -6,7 +6,7 @@ import type { MeasureMode, MeasurePoint } from '../measure/measure.ts';
 import { isNative } from '../native.ts';
 import type { OriginMemory } from '../ruishin/memory.ts';
 import {
-  NAME_MAX, cleanName, emptyDoc, mergeRecords, newOrigins, newUid, shiftOrigins, shiftPoints, type DocSummary, type RecordDoc, type SavedRecord,
+  NAME_MAX, RECORDS_MAX, cleanName, emptyDoc, mergeRecords, newOrigins, newUid, shiftOrigins, shiftPoints, type DocSummary, type GoneMark, type RecordDoc, type SavedRecord,
 } from './doc.ts';
 import { FileRecordStore, nativeFiles } from './filestore.ts';
 import { drawingId } from './identity.ts';
@@ -34,7 +34,10 @@ export interface LiveRecord {
   raw?: number;
   by?: string;
   byNo?: number;
+  byId?: string;
   got?: boolean;
+  unsure?: boolean;
+  unit?: string;
 }
 
 /** 画面の側にしてもらうこと */
@@ -56,6 +59,8 @@ export interface SessionHost {
   dxfLabel(unit: number | null, scale: number): string;
   /** その点が、いま表示している図形の上にあるか */
   shown(points: MeasurePoint[][]): boolean[];
+  /** 受け取った記録の点を、いまの図面の上で確かめられるか（設計 3-6）。確かめられなければ図面に出さない */
+  placed(list: readonly LiveRecord[]): boolean[];
   /** 丸める前の値 */
   raw(r: LiveRecord): number;
   /** 知らせる（図面を開いたときの大事な知らせが出ていれば、それを消さずに足す） */
@@ -210,11 +215,7 @@ export class RecordsSession {
     }
     const shift = this.cur!.shift;
     const live = doc.records.map((r): LiveRecord => ({ ...r, points: shiftPoints(r.points, shift, -1) }));
-    const ok = h.shown(live.map((r) => r.points));
-    live.forEach((r, i) => {
-      if (ok[i]) delete r.outside;
-      else r.outside = true;
-    });
+    this.check(live);
     // 読み終えるまでに記録したもの（あれば）を後ろに足す。出し直せなかった図面の控え（I-006）から戻した記録も、同じ見分けなので重ならない
     const gone = new Set(doc.gone.map((m) => m[0]));
     const fresh = h.records().filter((r) => !gone.has(r.uid!));
@@ -237,6 +238,21 @@ export class RecordsSession {
     return clash;
   }
 
+  /** 図面の上に出せる記録かを確かめて、印を付け直す（受け取った記録は、点の位置と縮尺も確かめる） */
+  private check(live: LiveRecord[]): void {
+    const h = this.host;
+    const ok = h.shown(live.map((r) => r.points));
+    const got = live.filter((r) => r.got);
+    const placed = new Map(h.placed(got).map((p, i) => [got[i], p]));
+    live.forEach((r, i) => {
+      const unsure = placed.get(r) === false;
+      if (unsure) r.unsure = true;
+      else delete r.unsure;
+      if (ok[i] && !unsure) delete r.outside;
+      else r.outside = true;
+    });
+  }
+
   // ---------- 残す ----------
 
   private doc(cur: Drawing): RecordDoc {
@@ -253,7 +269,10 @@ export class RecordsSession {
         ...(r.partial ? { partial: true } : {}),
         ...(r.by !== undefined ? { by: r.by } : {}),
         ...(r.byNo !== undefined ? { byNo: r.byNo } : {}),
+        ...(r.byId !== undefined ? { byId: r.byId } : {}),
         ...(r.got ? { got: true } : {}),
+        ...(r.unsure ? { unsure: true } : {}),
+        ...(r.unit !== undefined ? { unit: r.unit } : {}),
       })),
       origins: shiftOrigins(h.origins(), cur.shift, 1),
     };
@@ -283,6 +302,8 @@ export class RecordsSession {
     r.uid = newUid();
     r.name = '';
     r.raw = this.host.raw(r);
+    const dxf = this.host.dxf();
+    if (dxf) r.unit = this.host.dxfLabel(dxf.unit, dxf.scale);
     this.save({ put: [r.uid] });
   }
 
@@ -306,6 +327,104 @@ export class RecordsSession {
     const h = this.host;
     h.setRecords(h.records().map((r) => (r.uid === uid ? { ...r, name: cleanName(name) } : r)), h.nextNo());
     this.save({ put: [uid] });
+  }
+
+  // ---------- 共有と取り込み（1.7.0 段階 B） ----------
+
+  /** 開いている図面に、いま取り込みや共有の印を書けるか（前の記録を読めていない・新しい版の記録があるときは書かない） */
+  writable(): boolean {
+    const s = this.state();
+    return this.cur !== null && this.host.ready() && s !== undefined && s !== 'loading' && s !== 'unread' && s !== 'blocked';
+  }
+
+  /** id の図面の、いまの記録と消した印。開いている図面なら画面の記録。読めなければ投げる（「無い」と取り違えない） */
+  async known(id: string): Promise<{ records: SavedRecord[]; gone: readonly GoneMark[]; goneEdge: number }> {
+    await this.ready;
+    await this.keeper!.flush();
+    if (this.cur?.id === id) {
+      if (!this.writable()) throw new Error('まだ読めていません');
+      return { records: this.doc(this.cur).records, ...await this.store!.marks(id) };
+    }
+    const r = await this.store!.load(id);
+    if (r.kind === 'newer') throw new Error('newer');
+    return r.kind === 'ok' ? { records: r.doc.records, gone: r.doc.gone, goneEdge: r.doc.goneEdge } : { records: [], gone: [], goneEdge: 0 };
+  }
+
+  /**
+   * 渡す記録に、測った人の名前・番号・印を付ける（初めて共有する記録だけ。決めたものは変えない）。
+   * 渡せる形の記録を返す。開いていない図面なら、残してある記録に付ける
+   */
+  async stamp(id: string, uids: ReadonlySet<string> | null, me: { name: string; id: string }): Promise<SavedRecord[]> {
+    await this.ready;
+    const mark = <T extends { no: number; byNo?: number; by?: string; byId?: string }>(r: T): T => (
+      r.byNo !== undefined && r.byId !== undefined ? r : { ...r, ...(me.name !== '' ? { by: me.name } : {}), byNo: r.no, byId: me.id });
+    const pick = <T extends { uid?: string }>(r: T): boolean => uids === null || uids.has(r.uid!);
+    if (this.cur?.id === id) {
+      const h = this.host;
+      const fresh = h.records().filter((r) => pick(r) && (r.byNo === undefined || r.byId === undefined)).map((r) => r.uid!);
+      if (fresh.length > 0) {
+        h.setRecords(h.records().map((r) => (pick(r) ? mark(r) : r)), h.nextNo());
+        this.save({ put: fresh });
+        await this.keeper!.flush();
+      }
+      return this.doc(this.cur).records.filter(pick);
+    }
+    const r = await this.keeper!.load(id);
+    if (r.kind !== 'ok') return [];
+    const fresh = r.doc.records.filter((x) => pick(x) && (x.byNo === undefined || x.byId === undefined)).map((x) => x.uid);
+    const records = r.doc.records.map((x) => (pick(x) ? mark(x) : x));
+    if (fresh.length > 0) {
+      this.keeper!.save({ ...r.doc, records, savedAt: Date.now() }, { put: fresh });
+      await this.keeper!.flush();
+    }
+    return records.filter(pick);
+  }
+
+  /**
+   * 受け取った記録を、開いている図面に取り込む。全部入るか、何も変わらないか（端末に残せなければ元に戻して false）。
+   * 自分の記録・番号・付けた名前は変えない。入れた分は続きの番号になる。names は、名前のない自分の側の記録に入れる名前
+   */
+  async take(list: readonly SavedRecord[], names: ReadonlyMap<string, string>, myId: string): Promise<{ added: LiveRecord[]; undo: () => Promise<void> } | false> {
+    const cur = this.cur;
+    if (!cur || !this.writable()) return false;
+    const { gone } = await this.store!.marks(cur.id);
+    // 印を読むあいだに別の図面に替わった・記録が増えたかもしれないので、入れる直前に数え直す
+    if (this.cur !== cur || !this.writable()) return false;
+    const h = this.host;
+    const before = h.records();
+    const have = new Set(before.map((r) => r.uid));
+    const fresh = list.filter((r) => !have.has(r.uid));
+    if (before.length + fresh.length > RECORDS_MAX) return false;
+    let no = Math.max(h.nextNo(), ...before.map((r) => r.no + 1));
+    const live = fresh.map((r): LiveRecord => ({
+      uid: r.uid, no: no++, mode: r.mode, name: r.name, value: r.value, detail: r.detail, raw: r.raw, points: shiftPoints(r.points, cur.shift, -1),
+      scale: r.scale, fixedScale: r.fixedScale, scaleText: r.scaleText, color: r.color, height: r.height, time: r.time,
+      ...(r.partial ? { partial: true } : {}),
+      ...(r.by !== undefined ? { by: r.by } : {}), byNo: r.byNo, byId: r.byId,
+      ...(r.unit !== undefined ? { unit: r.unit } : {}),
+      // 自分が測って渡し、手元から消した記録が戻ってきたときは、自分の記録
+      ...(r.byId === myId ? {} : { got: true }),
+    }));
+    this.check(live);
+    const renamed = before.filter((r) => names.has(r.uid!) && !r.name).map((r) => r.uid!);
+    h.setRecords([...before.map((r) => (renamed.includes(r.uid!) ? { ...r, name: names.get(r.uid!)! } : r)), ...live], no);
+    const uids = live.map((r) => r.uid!);
+    this.save({ back: uids, put: renamed });
+    const undo = async (): Promise<void> => {
+      if (this.cur !== cur) return;
+      const out = new Set(uids);
+      const was = new Map(gone);
+      h.setRecords(h.records().filter((r) => !out.has(r.uid!)).map((r) => (renamed.includes(r.uid!) && r.name === names.get(r.uid!) ? { ...r, name: '' } : r)), h.nextNo());
+      // 前に消した記録を選んで入れたものは、消した印も元に戻す
+      this.save({ put: renamed, del: uids.filter((u) => was.has(u)).map((u) => [u, was.get(u)!] as const), drop: uids.filter((u) => !was.has(u)) });
+      await this.keeper!.flush();
+    };
+    await this.keeper!.flush();
+    if (this.keeper!.dirty(cur.id)) {
+      await undo();
+      return false;
+    }
+    return { added: live, undo };
   }
 
   // ---------- 状態 ----------

@@ -51,12 +51,19 @@ export interface SavedRecord {
   /** 図面の一部だけを読めた図面での計測（D-218） */
   partial?: boolean;
   /**
-   * 最初に測った人の名前（NAME_MAX 字まで）と、その人の画面での番号。初めて共有したときに決めて、あとで変えない（D-235）。
-   * got は、人から受け取った記録の印（端末の中だけで使う）。どれも共有を作る段階 B までは付かないし、画面にも出さない
+   * 最初に測った人の名前（NAME_MAX 字まで。付けていなければ無い）・その人の画面での番号・その人の印（12 文字）。
+   * 初めて共有したときに決めて、あとで変えない（D-235）。byNo があれば「決めた」。
+   * 印は、同じ名前の別の人を取り違えないためのもの（D-240 の 2。端末と図面ごとのでたらめな番号から作り、図面が違えば別の印になる）
    */
   by?: string;
   byNo?: number;
+  byId?: string;
+  /** 人から受け取った記録（端末の中だけで使う） */
   got?: boolean;
+  /** 受け取った記録の点が、いまの図面の上で確かめられない（図面には出さず、一覧にだけ出す。設計 3-6） */
+  unsure?: boolean;
+  /** DXF で計測したときの単位と縮尺（「mm・1/50」）。JWW・SXF では無い */
+  unit?: string;
 }
 
 /** 消した記録の印：[記録の見分け, その記録を計測した時刻]。値・点・名前は残さない */
@@ -147,7 +154,7 @@ export function validRecord(v: unknown): v is SavedRecord {
 
 /** 無くてもよい欄を整える。おかしな値なら、その欄だけを外す（記録は残す） */
 function tidy(r: SavedRecord): SavedRecord {
-  const { by, byNo, got, outside, partial, ...rest } = r;
+  const { by, byNo, byId, got, unsure, unit, outside, partial, ...rest } = r;
   const name = str(by) ? cleanName(by) : '';
   return {
     ...rest,
@@ -155,7 +162,10 @@ function tidy(r: SavedRecord): SavedRecord {
     ...(partial === true ? { partial } : {}),
     ...(name !== '' ? { by: name } : {}),
     ...(num(byNo) && Number.isInteger(byNo) && byNo > 0 ? { byNo } : {}),
+    ...(str(byId) && byId !== '' ? { byId } : {}),
     ...(got === true ? { got } : {}),
+    ...(unsure === true ? { unsure } : {}),
+    ...(str(unit) && unit !== '' ? { unit } : {}),
   };
 }
 
