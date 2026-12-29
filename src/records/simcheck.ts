@@ -71,16 +71,15 @@ async function env(): Promise<unknown> {
   out['一覧'] = (await store.list()).map((x) => [x.name, x.count]);
   out['一覧ms'] = +(performance.now() - s).toFixed(1);
   // 値・名前・点が残っているファイルの数。記録の見分けは英数字のでたらめな並びで、「jww」などがたまたま入ることがあるので、見分けには出ない形の言葉で探す
-  const withValues = async (): Promise<number> => {
-    const files = (await ops.list()).filter((f) => /^0+[0-9a-f]+\./.test(f.name));
-    const texts = await Promise.all(files.map(async (f) => (await ops.read(f.name)).replace(/\\u([0-9a-f]{4})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))));
-    return texts.filter((t) => ['.jww', '平面図', '外壁', '外周', '"points"', '"value"', '24.000'].some((w) => t.includes(w))).length;
-  };
-  out['消す前に値があるファイル'] = await withValues();
+  const texts = async (): Promise<string[]> => Promise.all((await ops.list()).filter((f) => /^0+[0-9a-f]+\./.test(f.name)).map((f) => ops.read(f.name)));
+  const plain = (t: string): string => t.replace(/\\u([0-9a-f]{4})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+  const withValues = (list: string[]): number => list.filter((t) => ['.jww', '平面図', '外壁', '外周', '"points"', '"value"', '24.000'].some((w) => plain(t).includes(w))).length;
+  out['消す前に値があるファイル'] = withValues(await texts());
   for (const n of [50, 200, 1000]) await store.remove(n.toString(16).padStart(64, '0'));
   // 図面ごと消したあとに残るのは、消した印（見分けと計測した時刻）だけ
   out['消したあとの一覧'] = (await store.list()).length;
-  out['消したあとに残った値'] = await withValues();
+  const left = await texts();
+  out['消したあとに残った値'] = withValues(left);
   out['消した印'] = left.map((t) => (JSON.parse(t.slice(t.indexOf('\n') + 1)) as RecordDoc).gone.length).sort((a, b) => a - b);
 
   // 部品の動き：見出しだけの部分読み、名前の変更で行き先がどうなるか
