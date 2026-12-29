@@ -42,7 +42,7 @@ echo "== ui"
 P=$(launch ui1); result ui1 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/ui1.png"; stop "$P"
 P=$(launch ui2); result ui2 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/ui2.png"; stop "$P"
 
-P=$(launch look); result look-view 90 && xcrun simctl io "$UDID" screenshot "$OUT/look-view.png"; result look 60; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/look-list.png"; stop "$P"
+P=$(launch look); result look-view 90 && xcrun simctl io "$UDID" screenshot "$OUT/look-view.png"; result look-info 30 && xcrun simctl io "$UDID" screenshot "$OUT/look-info.png"; result look 60; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/look-list.png"; stop "$P"
 
 echo "== kill x $KILLS"
 N0=0
@@ -98,6 +98,8 @@ if [ -n "$PAD" ]; then
   printf look > "$D2/recsim-mode.txt"; xcrun simctl launch "$PAD" "$BUNDLE" > /dev/null
   for _ in $(seq 180); do [ -s "$D2/recsim-look-view.json" ] && break; sleep 1; done
   sleep 1; xcrun simctl io "$PAD" screenshot "$OUT/pad-view.png"
+  for _ in $(seq 30); do [ -s "$D2/recsim-look-info.json" ] && break; sleep 1; done
+  xcrun simctl io "$PAD" screenshot "$OUT/pad-info.png"
   for _ in $(seq 60); do [ -s "$D2/recsim-look.json" ] && break; sleep 1; done
   sleep 1; xcrun simctl io "$PAD" screenshot "$OUT/pad-list.png"
   cp "$D2/recsim-look.json" "$OUT/recsim-padlook.json"
@@ -127,6 +129,7 @@ for n, who in (('look', 'iPhone'), ('padlook', 'iPad mini')):
     k = j(n); print(json.dumps(k, ensure_ascii=False))
     ok = lambda b: not b['cut'] and b['bar'][3] <= b['toolbar'][1] + 1 and all(q[2] - q[0] >= 44 and q[3] - q[1] >= 44 for q in b['btns'])
     check(f'{who}：帯で 3 件を順に見られ、帯が切れず、下のボタンに重ならず、ボタンは 44 以上', k.get('nos') == ['1', '2', '3'] and all(ok(b) for b in k['bars']), k)
+    check(f'{who}：図面情報の縮尺の行・たたんだ見出し・背景の切り替えは、押す高さが 44 以上', len(k.get('hits', [])) >= 5 and all(h == 0 or h >= 44 for h in k['hits']), k.get('hits'))
     check(f'{who}：「前の範囲」で元の場所と倍率へぴったり戻る', k.get('fit') == '前の範囲' and k.get('back') is True and k.get('after') == '全体', k)
 L = [json.loads(x) for x in open(f'{o}/recsim-launches.txt') if x.strip()]
 torn = sum('torn' in x for x in open(f'{o}/kill-files.txt'))

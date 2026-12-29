@@ -726,3 +726,20 @@ export function savePanelSizes(s: PanelSizes): void {
     // 保存できなくても、開いている間の大きさは変わらない
   }
 }
+
+// ---- 測り方の案内 ----
+// 図面を開いた直後に「次にすること」を知らせるのは、この端末で最初の 3 回だけ。
+const TAP_GUIDE_KEY = 'jww-viewer:tapguide';
+const TAP_GUIDE_TIMES = 3;
+
+/** 案内を出してよければ 1 回と数えて true。覚えられない環境では出さない（毎回出し続けないように） */
+export function takeTapGuide(): boolean {
+  try {
+    const shown = Number(localStorage.getItem(TAP_GUIDE_KEY)) || 0;
+    if (shown >= TAP_GUIDE_TIMES) return false;
+    localStorage.setItem(TAP_GUIDE_KEY, String(shown + 1));
+    return true;
+  } catch {
+    return false;
+  }
+}

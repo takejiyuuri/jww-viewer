@@ -3,7 +3,7 @@ import {
   MEASURE_MODES, angleAt, formatAngle, formatArea, formatLength, formatVolume, inclination, measureAngles, measureArea,
   measureLengths, parseLength, polygonCenter, type MeasurePoint,
 } from '../src/measure/measure.ts';
-import { MEASURE_COLORS, measureInk } from '../src/measure/colors.ts';
+import { MEASURE_COLORS, measureInk, recordInk } from '../src/measure/colors.ts';
 
 let failures = 0;
 const fail = (name: string, info?: unknown): void => {
@@ -172,6 +172,25 @@ const pt = (x: number, y: number, scale: number | null = null): MeasurePoint => 
   }
   // 白黒は背景と反対の色
   if (measureInk('mono', 'dark').stroke !== '#ffffff' || measureInk('mono', 'light').stroke !== '#111318') fail('白黒の色');
+  // 白い背景では、明るい色に濃いふちを付ける（使いやすさ 9）。ふちは白とはっきり違い、色はふちとも札の地とも見分けられる
+  const lum = (hex: string): number => {
+    const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  };
+  const contrast = (a: string, b: string): number => {
+    const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const edged = [...MEASURE_COLORS.filter((c) => c.hex).map((c) => measureInk(c.id, 'light')), recordInk('light')];
+  for (const ink of edged) {
+    if (!ink.edge || contrast(ink.edge, '#ffffff') < 15) fail('白い背景のふちが薄い', ink);
+    if (contrast(ink.line, ink.edge ?? '#ffffff') < 3) fail('ふちと線の色が近い', ink);
+    if (contrast(ink.text, ink.label) < 4.5) fail('白い背景の札の字が読みにくい', ink);
+  }
+  // 黒い背景と、白い背景での黒には付けない（今までの見え方のまま）
+  for (const ink of [...MEASURE_COLORS.map((c) => measureInk(c.id, 'dark')), recordInk('dark'), measureInk('mono', 'light')]) {
+    if (ink.edge) fail('要らないふち', ink);
+  }
   // 知らない名前は最初の色
   if (measureInk('nothing', 'dark').stroke !== MEASURE_COLORS[0].hex) fail('知らない色の名前');
   console.log(`計測の色: ${failures === before ? 'OK' : 'NG'}`);

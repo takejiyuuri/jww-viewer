@@ -247,7 +247,8 @@
   </div>
 </div>
 
-<div id="info-panel" class="overlay-panel sheet hidden">
+<div id="info-panel" class="overlay-panel sheet dismissible hidden">
+  <div class="grab" aria-hidden="true"></div>
   <div class="sheet-head">
     <strong>図面情報</strong>
     <button id="btn-info-close" class="chip">閉じる</button>
@@ -265,7 +266,8 @@
 </div>
 
 <!-- 図面を開く：最近開いた図面の一覧と、ファイルから選ぶボタン -->
-<div id="files-panel" class="overlay-panel sheet hidden">
+<div id="files-panel" class="overlay-panel sheet dismissible hidden">
+  <div class="grab" aria-hidden="true"></div>
   <div class="sheet-head">
     <strong>図面を開く</strong>
     <button id="btn-files-close" class="chip">閉じる</button>
@@ -283,7 +285,8 @@
 </div>
 
 <!-- 計測の記録。端末に残すとき（ふだん）は、中身を records/panel.ts が作り直す -->
-<div id="records-panel" class="overlay-panel sheet hidden">
+<div id="records-panel" class="overlay-panel sheet dismissible hidden">
+  <div class="grab" aria-hidden="true"></div>
   <div class="sheet-head">
     <strong>計測の記録</strong>
     <button id="btn-records-close" class="chip">閉じる</button>

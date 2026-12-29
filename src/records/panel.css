@@ -145,6 +145,8 @@ body.ui-hidden #record-view { display: none; }
     left: auto; right: calc(var(--safe-right) + 10px); top: calc(var(--safe-top) + 56px); bottom: var(--rec-bottom, 200px);
     width: 384px; max-height: none; margin: 0; padding-bottom: 0; border: 1px solid var(--line); border-radius: 18px;
   }
+  #records-panel.rec-plus > .grab { display: none; }
+  #records-panel.rec-plus .sheet-head { touch-action: auto; }
   /* 知らせは、右に置いた一覧に重ならないよう、残りの所の真ん中に出す */
   #shell:has(> #records-panel.rec-plus:not(.hidden)) .hint { left: calc((100% - 394px) / 2); max-width: calc(100% - 430px); }
 }

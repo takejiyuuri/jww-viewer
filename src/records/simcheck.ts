@@ -193,6 +193,8 @@ async function look(app: SimApp, store: RecordsSession): Promise<unknown> {
   const box = (e: Element): number[] => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map((v) => Math.round(v)); };
   const shown = (id: string): number[] | null => { const e = document.getElementById(id)!; return e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden' ? box(e) : null; };
   const list = { list: shown('records-panel'), summary: document.getElementById('records-summary')!.textContent, screen: [innerWidth, innerHeight] };
+  // 白い背景の濃いふちも、本物の画面で見る
+  document.querySelector<HTMLElement>('#seg-bg [data-value="light"]')!.click();
   const from = JSON.stringify(app.view);
   document.querySelector<HTMLElement>('#records-list [data-focus]')!.click();
   const nos: string[] = [];
@@ -211,8 +213,14 @@ async function look(app: SimApp, store: RecordsSession): Promise<unknown> {
   document.getElementById('btn-fit')!.click();
   await wait(300);
   const back = JSON.stringify(app.view) === from;
+  document.getElementById('btn-scale')!.click();
+  await wait(400);
+  const hits = [...document.querySelectorAll('#info-panel .group-row.pick, #info-panel summary, #seg-bg button')].map((e) => Math.round(e.getBoundingClientRect().height));
+  await put('look-info', { hits });
+  await wait(5000);
+  document.querySelector<HTMLElement>('#seg-bg [data-value="dark"]')!.click();
   document.getElementById('btn-records')!.click();
-  return { list, nos, bars, fit, back, after: document.querySelector('#btn-fit span')!.textContent };
+  return { list, nos, bars, fit, back, hits, after: document.querySelector('#btn-fit span')!.textContent };
 }
 
 export async function runSimCheck(app: SimApp, records: RecordsSession): Promise<void> {
