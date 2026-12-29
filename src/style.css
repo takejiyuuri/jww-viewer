@@ -1105,14 +1105,21 @@ body[data-bg="light"] #ruishin-panel {
 }
 
 /* DXF の単位と縮尺の選択 */
+label.group-row {
+  align-items: center;
+}
+
 .group-row .dxf-select {
   font: inherit;
   color: var(--fg, inherit);
-  background: transparent;
   border: 1px solid var(--line);
   border-radius: 8px;
+  /* 端末まかせの見た目では高さを変えられない（Safari）ので、自前の見た目にして右に ▾ を付ける */
+  -webkit-appearance: none;
+  appearance: none;
   min-height: 44px;
-  padding: 2px 10px;
+  padding: 2px 28px 2px 12px;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%239aa3b2' stroke-width='1.6'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 11px center;
 }
 
 /* プライバシーポリシーとサポートへの案内（図面情報と最初の画面の下） */
