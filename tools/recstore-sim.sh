@@ -96,7 +96,7 @@ e = j('env'); print(json.dumps(e, ensure_ascii=False, indent=1))
 check('端末の仕組みの指紋が使え、自前の計算と同じ', e.get('subtle') is True and e.get('端末と自前で同じ') is True, e)
 check('50・200・1000 件とも、書いて読むと同じ', all(e.get(f'{n}件', {}).get('同じ中身') for n in (50, 200, 1000)))
 check('見出しだけの部分読みができる', e.get('部分読み') is True)
-check('図面ごとに消すと、一覧に出ず、残るのは消した印だけ（値・名前・点は残らない）', e.get('消したあとの一覧') == 0 and e.get('消したあとに残った値') == 0 and e.get('消した印') == [50, 50, 200, 200, 1000, 1000], e)
+check('図面ごとに消すと、一覧に出ず、残るのは消した印だけ（値・名前・点は残らない）', e.get('消したあとの一覧') == 0 and e.get('消す前に値があるファイル') == 6 and e.get('消したあとに残った値') == 0 and e.get('消した印') == [50, 50, 200, 200, 1000, 1000], e)
 a, b = j('ui1'), j('ui2'); print(json.dumps([a, b], ensure_ascii=False))
 check('画面で 3 件記録し、強制終了して起動し直しても、同じ図面で 3 件戻る', len(a.get('records', [])) == 3 and a['records'] == b.get('records') and '3 件を戻しました' in b.get('hint', ''), b)
 L = [json.loads(x) for x in open(f'{o}/recsim-launches.txt') if x.strip()]
