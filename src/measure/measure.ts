@@ -37,14 +37,28 @@ export function toReal(drawingDist: number, scale: number): number {
 }
 
 /**
- * 実寸 mm を読みやすい文字列にする。
- * 単位を切り替えるかは mm で丸めた後の値で決める（999.96 mm を「1000.0 mm」ではなく「1.000 m」にする）
+ * 計測値と合計の丸め方（D-225 の審査の 5、I-137・D-245）：表示する最後の桁の 1 つ下で四捨五入し、ちょうど中間（…5）は必ず切り上げる。
+ *
+ * toFixed をそのまま使わないのは、1.2345 のような小数が 2 進数では中間よりわずかに小さい・大きいことがあり、
+ * 同じ「ちょうど中間」でも、値によって切り捨てたり切り上げたりするため。
+ * mm・mm²・mm³ のまま、表示の最後の桁を 1 とする数に直してから丸める。計算誤差（値の約 20 兆分の 1 まで）で
+ * 中間のすぐ下になったものも中間とみなす（合計が、足す順番で変わらないように）。
+ * 値は [小さい単位の最後の桁, 単位を切り替える境目, 大きい単位の最後の桁]
  */
+const STEP = { length: [0.1, 1e3, 1], area: [0.1, 1e4, 1e3], volume: [100, 1e7, 1e6] } as const;
+const halfUp = (raw: number, step: number): number => Math.sign(raw) * Math.floor((Math.abs(raw) / step) * (1 + 2 ** -44) + 0.5) * step;
+
+/** 画面に出す桁に丸めた値（mm・mm²・mm³）と、大きい単位（m・m²・m³）で出すか。単位は、小さい単位で丸めた後の値で決める */
+export function roundShown(mode: keyof typeof STEP, raw: number): { value: number; big: boolean } {
+  const [small, border, step] = STEP[mode];
+  const v = halfUp(raw, small);
+  return Math.abs(v) >= border ? { value: halfUp(raw, step), big: true } : { value: v, big: false };
+}
+
+/** 実寸 mm を読みやすい文字列にする（丸めて 1000 mm 以上は m。999.96 mm は「1000.0 mm」ではなく「1.000 m」） */
 export function formatLength(mm: number): string {
-  if (Math.abs(Number(mm.toFixed(1))) >= 1000) {
-    return `${(mm / 1000).toFixed(3)} m`;
-  }
-  return `${mm.toFixed(1)} mm`;
+  const { value, big } = roundShown('length', mm);
+  return big ? `${(value / 1000).toFixed(3)} m` : `${value.toFixed(1)} mm`;
 }
 
 export interface Measured {
@@ -294,8 +308,8 @@ export function polygonCenter(points: ReadonlyArray<{ x: number; y: number }>): 
 
 /** 実寸 mm² を読みやすい文字列にする（0.01 m² 以上は m²。境目は mm² で丸めた後の値で決める） */
 export function formatArea(mm2: number): string {
-  if (Math.abs(Number(mm2.toFixed(1))) >= 1e4) return `${(mm2 / 1e6).toFixed(3)} m²`;
-  return `${mm2.toFixed(1)} mm²`;
+  const { value, big } = roundShown('area', mm2);
+  return big ? `${(value / 1e6).toFixed(3)} m²` : `${value.toFixed(1)} mm²`;
 }
 
 /**
@@ -303,8 +317,8 @@ export function formatArea(mm2: number): string {
  * 面積と同じく 0.01 で区切る（m³ の小数 3 桁では、0.01 m³ 未満は有効数字が 1 桁になってしまう）
  */
 export function formatVolume(mm3: number): string {
-  if (Math.abs(Number((mm3 / 1e3).toFixed(1))) >= 1e4) return `${(mm3 / 1e9).toFixed(3)} m³`;
-  return `${(mm3 / 1e3).toFixed(1)} cm³`;
+  const { value, big } = roundShown('volume', mm3);
+  return big ? `${(value / 1e9).toFixed(3)} m³` : `${(value / 1e3).toFixed(1)} cm³`;
 }
 
 /**

@@ -525,6 +525,8 @@ const release = async (s, type, id = 7) => {
   const keys = Object.keys(storage);
   const leaked = keys.filter((k) => /ruishin|origin|ordinate/i.test(k) || /ruishin|ordinate|"origins?"/i.test(storage[k] ?? ''));
   check('累進の入・切・起点・「寸法線上のみ」は端末に保存しない（保存の中身に累進の値が無い）', leaked.length === 0, { keys, leaked, storageAtStart });
+  // 起点は端末に残るので、同じ図面を開き直すと戻る（e2e-recstore.mjs の「起点とDXF」）。ここでは残した記録のない所から開く
+  await page.evaluate(async () => { const r = window.__jww.recStore; if (!r) return; const id = r.id; await r.idle(); r.leave(); await r.drop(id); });
   await openSample();
   const s = await st();
   const defaults = await page.evaluate(async () => {

@@ -27,6 +27,10 @@ import { entBlock, entText } from './render/entities.ts';
 import { segsOf } from './render/segs.ts';
 import { fetchSample } from './sample.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
+import { RECORDS_MAX } from './records/doc.ts';
+import { REC_STORE } from './records/index.ts';
+import { KEPT_AT, RecordsSession, type Fate, type LiveRecord } from './records/session.ts';
+import type { SimApp } from './records/simcheck.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
 } from './render/theme.ts';
@@ -161,10 +165,17 @@ interface MeasureRecord {
   outside?: boolean;
   /** 作業4：「読めた所だけ」で開いた図面（図面の一部だけ）での計測。一覧とコピーに書く */
   partial?: boolean;
+  /** 記録を端末に残す（records/）ときだけ付く：1 件ずつの見分け・名前・丸める前の値と、測った人の欄（使うのは段階 B から） */
+  uid?: string;
+  name?: string;
+  raw?: number;
+  by?: string;
+  byNo?: number;
+  got?: boolean;
 }
 
 /** 覚えておける記録の数 */
-const MAX_RECORDS = 50;
+const MAX_RECORDS = RECORDS_MAX;
 /** 記録の札を押したとみなす、札の中心からの距離（CSS ピクセル） */
 const RECORD_HIT = 22;
 /**
@@ -480,6 +491,8 @@ interface Released {
  */
 interface Kept {
   key: string;
+  /** 記録を残している図面の見分け（残していなければ null） */
+  recId: string | null;
   name: string;
   entities: number;
   lineFloats: number;
@@ -724,6 +737,8 @@ export class App {
   allStopped = false;
   /** 次に記録するときの番号 */
   private nextRecordNo = 1;
+  /** 記録を端末に残す（切のビルドでは null。1.6.1 と同じく、図面を替えると消える） */
+  private readonly recStore: RecordsSession | null = REC_STORE ? new RecordsSession(this.recordsHost()) : null;
   /** 押して見せている記録の番号。null なら無し */
   private focusNo: number | null = null;
   /** 図面に記録の札を出す */
@@ -846,6 +861,8 @@ export class App {
   /** DXF で選んだ単位（$INSUNITS の番号。null なら図面の指定）と縮尺の分母。図面ごとに覚える */
   private dxfUnit: number | null = null;
   private dxfScale = 1;
+  /** 今回この図面を開いてから、単位・縮尺を利用者が選んだ（残した記録の単位・縮尺で上書きしないように） */
+  private dxfChosen = false;
   /** 「全体」を押す前の表示。「前の範囲」で戻す */
   private viewBeforeFit: View | null = null;
   /** 「全体」を押す前に見えていた範囲（図面座標）。全体を見ているあいだ、図面の上に囲って見せる */
@@ -940,6 +957,8 @@ export class App {
   private settlePending = false;
   private hintTimer = 0;
   private hintHideTimer = 0;
+  /** 図面を開いたときに出した大事な知らせと、それを出している時刻まで（performance.now） */
+  private openNote = { text: '', until: 0 };
 
   constructor() {
     this.renderer = new Renderer(el<HTMLCanvasElement>('gl'));
@@ -1004,6 +1023,11 @@ export class App {
    * そうでなければ前回の図面を出し直す。以後に渡された図面も開けるようにしておく
    */
   private async start(): Promise<void> {
+    // シミュレーターの中の検査（tools/recstore-sim.sh）のビルドだけ。製品のビルドには入らない
+    if (import.meta.env.VITE_RECSIM === 'on' && this.recStore) {
+      const { runSimCheck } = await import('./records/simcheck.ts');
+      void runSimCheck(this as unknown as SimApp, this.recStore);
+    }
     void this.refreshRecent();
     // ページを閉じる・読み込み直すときは、開いている途中でも落ちたのではないので印を消す（落ちたときはこれが届かない）。
     // この起動で何も開いていなければ、前に落ちたときの印はそのまま残す
@@ -1057,6 +1081,51 @@ export class App {
       // 受け取れなくても起動は続ける
     }
     if (!launched && !launchFailed) await this.restoreLast();
+  }
+
+  /** 記録を端末に残す仕組み（records/session.ts）に、画面の側がすること */
+  private recordsHost(): ConstructorParameters<typeof RecordsSession>[0] {
+    return {
+      records: () => this.records,
+      setRecords: (list: LiveRecord[], nextNo) => {
+        this.records = list;
+        this.nextRecordNo = nextNo;
+        if (!list.some((r) => r.no === this.focusNo)) this.focusNo = null;
+        this.updateRecordsUi();
+      },
+      nextNo: () => this.nextRecordNo,
+      origins: () => this.originMems,
+      addOrigins: (list) => {
+        // この起動で作る覚えは 1 から数えるので、0 以下なら必ず古いものになる
+        const old = list.slice().sort((a, b) => a.seq - b.seq).map((m, i) => ({ ...m, seq: i + 1 - list.length }));
+        this.originMems = [...old, ...this.originMems];
+        this.origins = this.resolvedOrigins();
+        this.updateRuishinPanel();
+        this.requestDraw(true);
+      },
+      ready: () => this.scene !== null && this.snapIndex !== null,
+      shift: () => this.scene?.origin,
+      dxf: () => (this.info?.format === 'dxf' ? { unit: this.dxfUnit, scale: this.dxfScale, chosen: this.dxfChosen } : null),
+      dxfLabel: (unit, scale) => `${unit === null ? '単位は図面の指定' : DXF_UNITS.find((u) => u.code === unit)?.name ?? '単位なし'}・1/${scale}`,
+      setDxf: (unit, scale) => {
+        if (!this.scene || !this.info || (unit === this.dxfUnit && scale === this.dxfScale)) return;
+        this.dxfUnit = unit;
+        this.dxfScale = scale;
+        this.applyDxfScale(this.scene, this.info);
+        this.saveViewState();
+        this.updateReadout();
+        this.buildInfoPanel();
+      },
+      shown: (points) => (this.snapIndex ? this.carriedPointsShown(this.snapIndex, points) : points.map(() => true)),
+      raw: (r) => {
+        if (r.mode === 'length') return measureLengths(r.points, r.scale, r.fixedScale).total;
+        if (r.mode === 'angle') return measureAngles(r.points).at(-1) ?? 0;
+        const a = measureArea(r.points, r.scale, r.fixedScale).area;
+        return r.mode === 'volume' ? a * r.height : a;
+      },
+      notice: (text, ms) => this.moreHint(text, ms),
+      changed: () => this.renderRecords(),
+    };
   }
 
   /** 最近開いた図面の一覧を読み直す（開いていれば一覧の表示も） */
@@ -1305,6 +1374,8 @@ export class App {
       await p;
       return gone();
     };
+    // 記録を端末に残すための、図面の中身の指紋。中身を解析の作業場へ渡すと読めなくなるので、その前に取り終える
+    const recId = this.recStore?.identify(buffer, () => this.active !== me) ?? null;
     // G改：前の図面のデータを先に手放す（開けなかったら、端末の写しから出し直す）
     if (s5.release) {
       const go = await this.releaseFor(size, s5, name, !check && (!noK || partial));
@@ -1336,6 +1407,8 @@ export class App {
       if (cancelledHere()) return;
     }
     if (await pause('before-parse')) return;
+    const docId = recId ? await recId : null;
+    if (recId && gone()) return;
     this.setLoadingText(LOADING_TEXT.parse);
     // M（段階 A-3）：確かめ用の比べる検査の読み込みと、K が使えなかった図面の読み直しは、K の予定なし（線分 500 万本まで）
     const res = await this.parse(buffer, name, format, persist && !token, s5, noK || !!check, partial);
@@ -1396,6 +1469,7 @@ export class App {
       return;
     }
     el('loading').classList.add('hidden');
+    void this.recStore?.open(docId, name, size, persist || this.recent.some((r) => r.key === key) ? key : null);
     // 前の図面にはもう戻らないので、控えも手放す
     this.released = null;
     this.shownKey = key;
@@ -1584,7 +1658,11 @@ export class App {
       this.askConfirm({
         title: '前の図面を閉じてから開きます',
         text: `端末の空きが少ないため、前の図面（${name}）を先に閉じます。「${next}」を開けなかったときは、前の図面を元のファイルから開き直してください。`
-          + (n > 0 ? `計測の記録（${n} 件）は、開けると消え、開けなかったときは、前の図面を開き直すと戻ります。` : ''),
+          + (n > 0 ? {
+            safe: `計測の記録（${n} 件）は残っていて、前の図面を開き直すと戻ります。`,
+            held: `計測の記録（${n} 件）は、まだ端末に残せていません。アプリを閉じるまでは覚えていて、前の図面を開き直すと戻ります。`,
+            lost: `計測の記録（${n} 件）は、開けると消え、開けなかったときは、前の図面を開き直すと戻ります。`,
+          }[this.recStore?.fate() ?? 'lost'] : ''),
         ok: '開く',
       }, () => done(true), () => done(false));
     });
@@ -1818,6 +1896,8 @@ export class App {
     this.updateInspect();
     this.updateReadout();
     this.requestDraw(true);
+    this.recStore?.resumed();
+    void this.recStore?.retry();
   }
 
   /**
@@ -1830,12 +1910,13 @@ export class App {
     const n = this.records.length;
     const worth = n > 0 || this.points.length > 0 || this.origins.size > 0 || this.originMems.length > 0 || this.ruishinOn;
     this.kept = !worth ? null : {
-      key: r.key, name: r.name, entities: r.entities, lineFloats: r.lineFloats, scales: r.scales,
+      key: r.key, recId: this.recStore?.id ?? null, name: r.name, entities: r.entities, lineFloats: r.lineFloats, scales: r.scales,
       view: { ...this.view }, points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
       measureScale: this.measureScale, manualScale: this.manualScale,
       chains: this.chains, chainKey: this.chainKey, origins: this.origins, originPast: this.originPast, originFuture: this.originFuture,
       originMems: this.originMems, ruishinOn: this.ruishinOn, activeChain: this.activeChain,
     };
+    this.recStore?.leave();
     this.released = null;
     this.shownKey = null;
     this.shownSize = 0;
@@ -1989,7 +2070,7 @@ export class App {
     } catch {
       stage('commit-fail');
       void discardPending(token).catch(() => {});
-      this.hint('端末に保存できませんでした（空き容量をご確認ください）。\n次に起動したときの表示と最近の一覧には入りません');
+      this.moreHint('端末に保存できませんでした（空き容量をご確認ください）。\n次に起動したときの表示と最近の一覧には入りません');
     }
     await this.refreshRecent();
   }
@@ -2003,10 +2084,10 @@ export class App {
     try {
       const dropped = await saveOpened(name, buffer, key);
       stage('save-ok');
-      if (dropped > 0) this.hint('端末の空きが少ないため、最近の図面の古いものを一覧から外しました');
+      if (dropped > 0) this.moreHint('端末の空きが少ないため、最近の図面の古いものを一覧から外しました');
     } catch {
       stage('save-fail');
-      this.hint('端末に保存できませんでした（空き容量をご確認ください）。\n次に起動したときの表示と最近の一覧には入りません');
+      this.moreHint('端末に保存できませんでした（空き容量をご確認ください）。\n次に起動したときの表示と最近の一覧には入りません');
     }
     await this.refreshRecent();
   }
@@ -2308,20 +2389,22 @@ export class App {
     clearTimeout(this.fitCheckTimer);
     this.layers.useCounts(scene.layerCounts);
     // 計測の記録はその図面のものなので、別の図面では消す（同じ図面を開き直したときも、縮尺などが変わりうるので消す）
-    let droppedRecords = this.records.length;
+    // （端末に残しているときは、画面から外すだけ。端末に残した分は変えない）
+    const dropped: Array<[number, Fate]> = [[this.records.length, this.recStore?.fate() ?? 'lost']];
+    this.recStore?.leave();
     // 前の図面を出し直せなかったときの控えは、同じ図面なら下で当て直し、ほかの図面なら消えたものとして数える
     const kept = this.kept;
     this.kept = null;
     const reuse = kept !== null && key !== null && kept.key === key
       && scene.entities.count === kept.entities && segsOf(scene).count * 4 === kept.lineFloats && scene.scales.length === kept.scales.length;
-    if (kept && !reuse) droppedRecords += kept.records.length;
+    if (kept && !reuse) dropped.push([kept.records.length, this.recStore?.fateOf(kept.recId, kept.records.length) ?? 'lost']);
     // I-108（D-165）：K が使えず同じ図面を K の予定なしで読み直したときは、計測・累進の状態を持ち越す（下で当て直す）。
     // 読み直した図面が前の図面の頭の部分（図形の数が同じか少ない・縮尺の数が同じ）のときだけ
     const carry = this.noKCarry;
     this.noKCarry = null;
     const carried = carry !== null && noK && carry.key === key && carry.name === info.name && carry.records === this.records
       && scene.entities.count <= carry.entities && scene.scales.length === carry.scales.length ? carry : null;
-    if (carried) droppedRecords -= carried.records.length;
+    if (carried) dropped[0][0] = 0;
     this.records = [];
     this.nextRecordNo = 1;
     this.focusNo = null;
@@ -2337,6 +2420,7 @@ export class App {
     this.layers.flat = info.layerMode === 'flat';
     delete el('layer-list').dataset.filter;
     el('btn-layer-jw').textContent = info.format === 'jww' ? 'Jw_cad の状態' : '元の図面の状態';
+    this.dxfChosen = false;
     this.dxfUnit = sameDrawing && info.format === 'dxf' ? saved.dxfUnit ?? null : null;
     this.dxfScale = sameDrawing && info.format === 'dxf' ? saved.dxfScale ?? 1 : 1;
     if (info.format === 'dxf') this.applyDxfScale(scene, info);
@@ -2395,7 +2479,10 @@ export class App {
     if (hiddenLayers > 0) notes.push(`${hiddenLayers} 個のレイヤが非表示です`);
     if (this.hiddenGroups.size > 0) notes.push(`前回隠した ${this.hiddenGroups.size} 色の線を隠しています`);
     // 渡された図面（共有・ドラッグ）では開く前に聞けないので、前の図面の記録が消えたことをここで知らせる
-    if (droppedRecords > 0) notes.push(`前の図面の計測の記録（${droppedRecords} 件）は消えました`);
+    const lostRecords = dropped.reduce((n, [k, f]) => n + (f === 'lost' ? k : 0), 0);
+    const heldRecords = dropped.reduce((n, [k, f]) => n + (f === 'held' ? k : 0), 0);
+    if (lostRecords > 0) notes.push(`前の図面の計測の記録（${lostRecords} 件）は消えました`);
+    if (heldRecords > 0) notes.push(`前の図面の計測の記録（${heldRecords} 件）は、まだ端末に残せていません（アプリを閉じるまでは覚えています）`);
     if (this.noKNote) {
       // 段階 A-3（M）：K が使えなかったので、K の予定なし（1.5.0 と同じ量まで）で読み直した
       notes.push('この端末では大きな図面の描き方が使えなかったので、扱える量まで読み直しました');
@@ -2406,10 +2493,11 @@ export class App {
       const lead = scene.trust
         ? '⚠ 読めた所だけを表示しています。図面の一部だけです。図面名の下の「⚠ 図面の一部だけです」を押すと内訳を確かめられます'
         : '⚠ 一部の図形を表示していません。図面名の下の「⚠ 一部未表示」を押すと内訳を確かめられます';
-      this.hint([lead, ...notes].join('\n'), 8000);
+      this.openHint([lead, ...notes].join('\n'), 8000);
     } else if (notes.length > 0) {
-      this.hint(`読み込みました。${notes.join('。')}`);
+      this.openHint(`読み込みました。${notes.join('。')}`, 2600);
     } else {
+      this.openNote.until = 0;
       this.hint(`${info.counts.lines.toLocaleString()} 本の線を ${Math.round(info.parseMs)}ms で読み込みました`);
     }
   }
@@ -3906,6 +3994,7 @@ export class App {
     this.pruneOriginMems();
     this.origins = this.resolvedOrigins();
     this.updateRuishinPanel();
+    this.recStore?.touched();
   }
 
   /** 列の寸法 1 本ずつの見分け（両端・レイヤ・線色・寸法値の文字。同じ位置に別のレイヤの寸法が重なっていても取り違えない） */
@@ -3943,6 +4032,7 @@ export class App {
    * 1 列だけ変わったときはその列の id を返す（隠れている列だけが変わったときは 0 列）
    */
   private reapplyOrigins(): { changed: number; id: number } {
+    this.recStore?.touched();
     const before = this.origins;
     this.origins = this.resolvedOrigins();
     let changed = 0, id = -1;
@@ -4626,6 +4716,7 @@ export class App {
       time: Date.now(),
       ...(this.scene?.trust ? { partial: true } : {}),
     });
+    this.recStore?.added(this.records[this.records.length - 1]);
     this.points = [];
     this.syncAutoScale();
     this.updateReadout(true);
@@ -4661,7 +4752,7 @@ export class App {
   private renderRecords(): void {
     if (el('records-panel').classList.contains('hidden')) return;
     const n = this.records.length;
-    el('records-summary').textContent = n === 0 ? '' : `${n} 件・別の図面を開くと消えます`;
+    el('records-summary').textContent = n === 0 ? '' : `${n} 件・${{ safe: KEPT_AT, held: 'まだ端末に残せていません', lost: '別の図面を開くと消えます' }[this.recStore?.fate() ?? 'lost']}`;
     const badges = el('btn-records-badges');
     badges.setAttribute('aria-pressed', String(this.showBadges));
     badges.classList.toggle('on', this.showBadges);
@@ -4687,10 +4778,12 @@ export class App {
 
   /** 記録を 1 つ消す */
   private deleteRecord(no: number): void {
+    const gone = this.records.filter((r) => r.no === no);
     this.records = this.records.filter((r) => r.no !== no);
     if (this.focusNo === no) this.focusNo = null;
     // すべて消えたら、次の記録は ① から
     if (this.records.length === 0) this.nextRecordNo = 1;
+    this.recStore?.removed(gone);
     this.updateRecordsUi();
   }
 
@@ -4703,10 +4796,12 @@ export class App {
       text: '消した記録は元に戻せません。',
       ok: '消す',
     }, () => {
-      if (this.records.length === 0) return;
+      const gone = this.records;
+      if (gone.length === 0) return;
       this.records = [];
       this.nextRecordNo = 1;
       this.focusNo = null;
+      this.recStore?.removed(gone);
       this.updateRecordsUi();
       this.hint('計測の記録をすべて消しました');
     });
@@ -4757,8 +4852,18 @@ export class App {
    */
   whenDiscardOk(then: () => void): void {
     const n = this.records.length;
-    if (n === 0) {
+    const fate = this.recStore?.fate() ?? 'lost';
+    // 端末に残っていれば、別の図面を開いても消えないので聞かない
+    if (n === 0 || fate === 'safe') {
       then();
+      return;
+    }
+    if (fate === 'held') {
+      this.askConfirm({
+        title: `計測の記録（${n} 件）を、まだ端末に残せていません`,
+        text: '空き容量をご確認ください。別の図面を開いても、アプリを閉じるまでは覚えていて、残せるようになったら残します。',
+        ok: '図面を開く',
+      }, then);
       return;
     }
     this.askConfirm({
@@ -5821,6 +5926,18 @@ export class App {
     this.renderRecent();
   }
 
+  /** 図面を開いたときの大事な知らせ。出ているあいだに記録を戻しても、消えずに残す */
+  private openHint(text: string, ms: number): void {
+    this.hint(text, ms);
+    this.openNote = { text, until: performance.now() + ms };
+  }
+
+  /** 図面を開いたときの大事な知らせ（一部だけの表示・隠れているレイヤなど）が出ているあいだは、それを消さずに下に足す */
+  private moreHint(text: string, ms = 2600): void {
+    if (performance.now() < this.openNote.until) this.openHint(`${this.openNote.text}\n${text}`, 8000);
+    else this.hint(text, ms);
+  }
+
   /** 知らせを出す。長い知らせ（読み込めなかった理由など）は ms を長めにする */
   private hint(text: string, ms = 2600): void {
     const node = el('hint');
@@ -6559,10 +6676,12 @@ export class App {
       const scene = this.scene;
       const current = this.info;
       if (!scene || !current) return;
+      this.dxfChosen = true;
       this.dxfUnit = Number(el<HTMLSelectElement>('dxf-unit').value);
       this.dxfScale = Number(el<HTMLSelectElement>('dxf-scale').value) || 1;
       this.applyDxfScale(scene, current);
       this.saveViewState();
+      this.recStore?.touched();
       this.updateReadout();
       this.buildInfoPanel();
       this.requestDraw();

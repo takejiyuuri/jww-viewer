@@ -547,8 +547,10 @@ for (const at of ['read', 'before-parse', 'parse', 'before-index', 'after-index'
 // ---------- L6. 計測の記録があるときは、消してよいか聞く（いいえなら比べない）----------
 {
   await page.click('#btn-info-close').catch(() => {});
+  // 記録は端末に残るので、ふだんは消えない（e2e-recstore.mjs）。ここでは残す先がないときの、これまでの確かめ方を見る
   const has = await page.evaluate(() => {
     const a = window.__jww;
+    a.recStore?.leave();
     const p = (x) => ({ x, y: 0, glayer: 0, kind: 'end', scale: 1 });
     a.records.push({ no: 99, mode: 'length', value: '1', detail: '', points: [p(0), p(1)], scale: 1, fixedScale: false, scaleText: '1/1', color: 'blue', height: 2500, time: Date.now() });
     return a.records.length;

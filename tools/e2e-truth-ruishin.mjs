@@ -182,6 +182,15 @@ async function newPage() {
 let opened = 0;
 async function open(page, d) {
   const name = `truth${++opened}.jww`;
+  // 起点は端末に残り、同じ図面を開くと戻る（e2e-recstore.mjs の「起点とDXF」）。ここでは毎回、残したもののない所から始める
+  await page.evaluate(async () => {
+    const r = window.__jww.recStore;
+    if (!r) return;
+    const id = r.id;
+    await r.idle();
+    r.leave();
+    if (id) await r.drop(id);
+  });
   await page.setInputFiles('#file', { name, mimeType: 'application/octet-stream', buffer: toJww(d) });
   await page.waitForFunction((n) => document.getElementById('title')?.textContent === n && !window.__jww.active, name, { timeout: 60000 });
   await page.evaluate(() => {

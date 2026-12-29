@@ -31,6 +31,15 @@ const tapAt = async (page, x, y) => {
   await page.waitForTimeout(220);
 };
 
+/** 端末に残した記録を消し、いまの記録の残す先もなくす（記録そのものは画面に出たまま） */
+const forget = (page) => page.evaluate(async () => {
+  const r = window.__jww.recStore;
+  if (!r) return;
+  const id = r.id;
+  await r.idle();
+  r.leave();
+  if (id) await r.drop(id);
+});
 /** 点を順に置き、値の段が出てから少し待って（出た直後の押し間違いよけを越えて）「記録」を押す */
 const measureAndRecord = async (page, pts) => {
   for (const [x, y] of pts) await tapAt(page, x, y);
@@ -262,6 +271,8 @@ const badgeInk = (page, b) => page.evaluate(({ x, y }) => {
   await page.click('#btn-clear');
   await page.waitForTimeout(1200);
 
+  // 記録は端末に残るので、ふだんは消えない（e2e-recstore.mjs）。ここでは残す先がなく、残した記録もないときの、これまでの確かめ方を見る
+  await forget(page);
   // 11. 別の図面を開く前に、アプリの中の窓で確かめる（iOS の確認は英語になるため使わない）。やめれば記録はそのまま
   await page.click('#btn-open');
   await page.waitForSelector('#recent-list [data-open]', { timeout: 5000 });
@@ -303,6 +314,7 @@ const badgeInk = (page, b) => page.evaluate(({ x, y }) => {
 
   // 12. 渡された図面（共有・ドラッグと同じく、確かめずに開く）では、開いたあと記録が消えたことを知らせる
   await measureAndRecord(page, [[110, 300], [280, 300]]);
+  await forget(page);
   let asked = false;
   page.once('dialog', (d) => { asked = true; void d.accept(); });
   await page.setInputFiles('#file', sample);
