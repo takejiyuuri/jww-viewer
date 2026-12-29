@@ -44,6 +44,9 @@ P=$(launch ui2); result ui2 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OU
 
 P=$(launch look); result look-view 90 && xcrun simctl io "$UDID" screenshot "$OUT/look-view.png"; result look-info 30 && xcrun simctl io "$UDID" screenshot "$OUT/look-info.png"; result look 60; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/look-list.png"; stop "$P"
 
+echo "== share"
+P=$(launch share); result share 180; xcrun simctl io "$UDID" screenshot "$OUT/share.png"; stop "$P"
+
 echo "== kill x $KILLS"
 N0=0
 for i in $(seq "$KILLS"); do
@@ -131,6 +134,14 @@ for n, who in (('look', 'iPhone'), ('padlook', 'iPad mini')):
     check(f'{who}：帯で 3 件を順に見られ、帯が切れず、下のボタンに重ならず、ボタンは 44 以上', k.get('nos') == ['1', '2', '3'] and all(ok(b) for b in k['bars']), k)
     check(f'{who}：図面情報の縮尺の行・たたんだ見出し・背景の切り替えは、押す高さが 44 以上', len(k.get('hits', [])) >= 5 and all(h == 0 or h >= 44 for h in k['hits']), k.get('hits'))
     check(f'{who}：「前の範囲」で元の場所と倍率へぴったり戻る', k.get('fit') == '前の範囲' and k.get('back') is True and k.get('after') == '全体', k)
+s = j('share'); print(json.dumps(s, ensure_ascii=False, indent=1))
+for n in ('1MB', '100MB'):
+    k = s.get(n, {})
+    check(f'共有：図面 {n} と記録 3 件を iPhone の中のファイルに書き、読み戻しても 1 バイトも変わらない', k.get('sent') == 'done' and k.get('大きさが同じ') is True and k.get('図面が同じ') is True and k.get('記録が同じ') is True and k.get('名前') == '1階平面図 改_図面と記録3件.zip', k)
+check('共有：渡し終えたファイルを片付ける', s.get('片付け') == 0, s)
+b = s.get('受け取った記録', {})
+check('受け取った記録は別の置き場に入り、二度受け取っても増えない', b.get('入れた') == 3 and b.get('二度目') == 0 and b.get('件数') == 3 and b.get('計測の記録に混ざらない') == 'none', b)
+check('iOS の共有の画面を出して、失敗が返らない（中身は写しと実機で見る）', s.get('共有の画面') == '出たまま', s.get('共有の画面'))
 L = [json.loads(x) for x in open(f'{o}/recsim-launches.txt') if x.strip()]
 torn = sum('torn' in x for x in open(f'{o}/kill-files.txt'))
 rec = sum(x['recovered'] for x in L)

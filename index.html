@@ -284,6 +284,17 @@
   </div>
 </div>
 
+<!-- 共有（渡す・届いた・受け取った記録）。中身は share/ui.ts が場面ごとに入れ替える -->
+<div id="share-panel" class="overlay-panel sheet dismissible hidden">
+  <div class="grab" aria-hidden="true"></div>
+  <div class="sheet-head">
+    <strong id="share-title">共有</strong>
+    <button id="btn-share-close" class="chip">閉じる</button>
+  </div>
+  <div id="share-body" class="sheet-body"></div>
+  <div id="share-foot" class="share-foot hidden"></div>
+</div>
+
 <!-- 計測の記録。端末に残すとき（ふだん）は、中身を records/panel.ts が作り直す -->
 <div id="records-panel" class="overlay-panel sheet dismissible hidden">
   <div class="grab" aria-hidden="true"></div>

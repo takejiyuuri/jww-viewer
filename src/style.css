@@ -1003,6 +1003,15 @@ body[data-bg="light"] #ruishin-panel {
   margin-bottom: 7px;
 }
 
+/* 目的ごとの見出し */
+.tips .tips-head {
+  list-style: none;
+  margin: 14px 0 6px -20px;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 700;
+}
+
 /* 「使い方を見る」（最初の画面と図面情報）。押すと説明を開き、もう一度押すと閉じる。
    押せる所と分かるよう、枠のあるボタンの形にする */
 .howto {

@@ -4,7 +4,7 @@
  */
 import { MODE_NAME } from './doc.ts';
 import type { LiveRecord } from './session.ts';
-import { OUTSIDE_NOTE, PARTIAL_NOTE } from './text.ts';
+import { NO_MARKS, notesOf, type Marks } from './text.ts';
 
 export class ViewBar {
   private readonly box: HTMLElement;
@@ -39,13 +39,16 @@ export class ViewBar {
    * r を見せる（null ならしまう）。host は帯を置くパネル（計測ならその値の段の所、ほかの操作のときは帯だけのパネル）。
    * at は見せられる記録の中の何番目か、count はその数
    */
-  show(r: LiveRecord | null, host: HTMLElement, at = 0, count = 0): void {
+  show(r: LiveRecord | null, host: HTMLElement, at = 0, count = 0, marks: Marks = NO_MARKS, unit?: string): void {
     this.box.classList.toggle('hidden', r === null);
     if (!r) return;
     if (this.box.parentElement !== host) host.prepend(this.box);
-    this.mark.textContent = String(r.no);
+    // 受け取った記録は、図面の札と同じ四角の印にする
+    const m = marks.get(r.uid ?? '');
+    this.mark.textContent = m ? m.mark : String(r.no);
+    this.mark.classList.toggle('sq', m !== undefined);
     this.value.textContent = `${MODE_NAME[r.mode]} ${r.value}`;
-    this.meta.textContent = [r.partial ? `⚠ ${PARTIAL_NOTE}` : '', r.outside ? OUTSIDE_NOTE : '', r.name || r.detail, `${at + 1}/${count} 件目`].filter((t) => t).join('・');
+    this.meta.textContent = [...notesOf(r, unit), m?.person ?? '', r.name || r.detail, `${at + 1}/${count} 件目`].filter((t) => t).join('・');
     this.prev.disabled = at <= 0;
     this.next.disabled = at >= count - 1;
     this.fit();
