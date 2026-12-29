@@ -649,6 +649,95 @@ const groups = {
     await a.ctx.close();
   },
 
+  // 部分表示で測った記録を、受け取った人がさらに渡す（佐藤 → 田中 → 鈴木 → 佐藤）。どこを通っても、部分表示の印と文が消えない
+  async 部分表示の再共有() {
+    const all = makeJww({ scale: 50, entities: [{ line: [0, 0, 200, 0] }, { line: [200, 0, 200, 120] }, { line: [200, 120, 0, 120] }, { line: [0, 120, 0, 0] },
+      ...Array.from({ length: 400 }, (_, i) => ({ line: [(i % 40) * 5, 130 + Math.floor(i / 40) * 5, (i % 40) * 5 + 4, 130 + Math.floor(i / 40) * 5] }))] });
+    const cut = file('途中まで.jww', all.slice(0, Math.floor(all.length * 0.9)));
+    const NOTE = '図面の一部だけを表示して計測';
+    const view = async (page) => {
+      await drop(page, cut);
+      await page.waitForSelector('#partial-open', { state: 'visible' });
+      await page.click('#partial-open');
+      await settled(page);
+    };
+    const start = async (name) => { const x = await launch(profile()); await setMe(x.page, name); await view(x.page); return x; };
+    const measure = async (page, p, q) => {
+      await page.evaluate(([p, q]) => { const a = window.__jww; a.ortho = false; const hit = ([x, y]) => a.snapIndex.query(x, y, 0.5); a.addPoint(hit(p)); a.addPoint(hit(q)); a.recordMeasure(); }, [p, q]);
+      await idle(page);
+    };
+    const give = async (page) => { await openList(page); await page.click('#rec-share'); return save(page, () => act(page, 'go', 'save')); };
+    // 位置を確かめられない記録だけなので、入れると一覧がひとりでに開く。開く前に触らない
+    const opened = (page) => page.waitForFunction(() => !document.getElementById('records-panel').classList.contains('hidden'));
+    const take = async (page, f, n) => { await drop(page, f); await waitText(page, `新しく入る　${n}件`); await act(page, 'take'); await opened(page); };
+    const inFile = async (f) => { const o = await openPack(new Uint8Array(f.buffer).buffer); return o?.kind === 'ok' ? o.records.map((r) => r.partial === true) : null; };
+    /** 記録の印・一覧の文・コピーの文（頭の 1 行と、記録ごとの行）が、n 件とも残っているか */
+    const kept = async (page, n) => {
+      await openList(page);
+      const r = await page.evaluate(() => { const a = window.__jww; return { marks: a.records.map((x) => x.partial === true), list: document.getElementById('records-list').textContent, copy: a.recPanel.copyText(a.records, true) }; });
+      const c = (t) => t.split(NOTE).length - 1;
+      return { ok: r.marks.length === n && r.marks.every(Boolean) && c(r.list) === n && c(r.copy) >= n && r.copy.includes(`⚠ ${NOTE}。元の図面で確かめてください`), r };
+    };
+    const see = async (name, page, n) => { const k = await kept(page, n); check(name, k.ok, k.r); };
+
+    const a = await start('佐藤');
+    await measure(a.page, [0, 0], [200, 0]);
+    await see('測った人の一覧とコピーに、部分表示の注意が出る', a.page, 1);
+    const f1 = await give(a.page);
+    check('1 回目に渡すファイルに、部分表示の印がある', same(await inFile(f1), [true]), await inFile(f1));
+
+    const b = await start('田中');
+    await take(b.page, f1, 1);
+    await count(b.page, 1);
+    await see('受け取った人の一覧とコピーに、部分表示の注意が出る', b.page, 1);
+    await b.page.click('[data-untake]');
+    await count(b.page, 0);
+    await b.page.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 1);
+    check('元に戻して「受け取った記録」に戻っても、印が残る', await b.page.evaluate(async () => (await window.__jww.shareUi.box.all())[0].records[0].partial === true));
+    await b.page.evaluate(() => window.__jww.openFiles());
+    await b.page.click('#box-entry');
+    await waitText(b.page, '佐藤さんの記録 1件');
+    await act(b.page, 'in');
+    await waitText(b.page, '新しく入る　1件');
+    await act(b.page, 'take');
+    await opened(b.page);
+    await count(b.page, 1);
+    await see('「受け取った記録」からもう一度入れても、注意が出る', b.page, 1);
+    await measure(b.page, [200, 0], [200, 120]);
+    await count(b.page, 2);
+    await idle(b.page);
+    await visit(b.page);
+    await view(b.page);
+    await count(b.page, 2);
+    await see('アプリを起動し直して開き直しても、もらった記録と自分の記録の両方に注意が残る', b.page, 2);
+    const f2 = await give(b.page);
+    check('もらった記録をさらに渡すファイルに、2 件とも部分表示の印がある', same(await inFile(f2), [true, true]), await inFile(f2));
+
+    const c = await start('鈴木');
+    await take(c.page, f2, 2);
+    await count(c.page, 2);
+    await see('もう一度共有された先でも、2 件とも注意が出る', c.page, 2);
+    check('測った人は、もとの 2 人のまま', same(await c.page.evaluate(() => window.__jww.records.map((r) => r.by).sort()), ['佐藤', '田中'].sort()));
+    await shot(c.page, '部分表示_再共有した先の一覧');
+    const f3 = await give(c.page);
+    check('3 回目に渡すファイルにも、2 件とも印がある', same(await inFile(f3), [true, true]), await inFile(f3));
+
+    await take(a.page, f3, 1);
+    await count(a.page, 2);
+    await see('ひと回りして測った人に戻っても、重ならずに 1 件だけ増え、注意が残る', a.page, 2);
+
+    // 印を外した同じ記録（作り物）が届いても、手元の印は消えない
+    const o = await openPack(new Uint8Array(f3.buffer).buffer);
+    const bare = await pack(cut, o.records.map(({ partial: _p, ...r }) => r), { drawing: false });
+    const before = await live(c.page);
+    await drop(c.page, bare);
+    await waitText(c.page, '違う');
+    await closeSheet(c.page);
+    check('印のない同じ記録が届いても、手元の記録は置き換わらない', same(await live(c.page), before));
+    await see('そのあとも注意が残る', c.page, 2);
+    for (const x of [a, b, c]) await x.ctx.close();
+  },
+
   async 位置() {
     const { ctx, page } = await launch(profile());
     await openFile(page, A);
