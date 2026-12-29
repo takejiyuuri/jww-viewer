@@ -296,6 +296,11 @@ export class RecordsSession {
     if (list.length > 0) this.save({ back: list.map((r) => r.uid!) });
   }
 
+  /** 次の番号だけが変わった（すべて消して ① からに戻した） */
+  renumbered(): void {
+    this.save({});
+  }
+
   /** 記録に名前を付けた */
   rename(uid: string, name: string): void {
     const h = this.host;

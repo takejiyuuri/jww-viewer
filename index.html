@@ -131,6 +131,9 @@
   </div>
 </section>
 
+<!-- 記録を見ているあいだの帯。計測のときは上の計測パネルの中に、ほかの操作のときはここに出す（records/viewbar.ts） -->
+<section id="record-view" class="panel hidden" aria-label="計測の記録"></section>
+
 <!-- 体積の高さを入れる。キーボードに隠れないよう画面の上の方に出す -->
 <div id="height-dialog" class="dialog-wrap hidden">
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="height-title">
@@ -279,7 +282,7 @@
   </div>
 </div>
 
-<!-- 計測の記録。図面を開いているあいだだけ覚えておき、端末には残さない -->
+<!-- 計測の記録。端末に残すとき（ふだん）は、中身を records/panel.ts が作り直す -->
 <div id="records-panel" class="overlay-panel sheet hidden">
   <div class="sheet-head">
     <strong>計測の記録</strong>

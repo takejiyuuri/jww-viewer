@@ -18,6 +18,7 @@ export interface SimApp {
   updateReadout(): void;
   recordMeasure(): void;
   openSample(): void;
+  view: unknown;
 }
 
 const docs = { directory: Directory.Documents, encoding: Encoding.UTF8 } as const;
@@ -178,13 +179,44 @@ async function ui(app: SimApp, store: RecordsSession, first: boolean): Promise<u
   return { records: view(app), hint: document.getElementById('hint')!.textContent, rows: document.querySelectorAll('#records-panel .record-row').length };
 }
 
+/** 記録を 1 件ずつ見る帯・「前の範囲」・一覧を、本物の安全領域（切り欠きなど）のある画面で見る */
+async function look(app: SimApp, store: RecordsSession): Promise<unknown> {
+  app.openSample();
+  for (let i = 0; i < 100 && !app.scene; i++) await wait(100);
+  await wait(2500); // 前の記録を戻し終えるまで
+  await ui(app, store, app.records.length === 0);
+  const box = (e: Element): number[] => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map((v) => Math.round(v)); };
+  const shown = (id: string): number[] | null => { const e = document.getElementById(id)!; return e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden' ? box(e) : null; };
+  const list = { list: shown('records-panel'), summary: document.getElementById('records-summary')!.textContent, screen: [innerWidth, innerHeight] };
+  const from = JSON.stringify(app.view);
+  document.querySelector<HTMLElement>('#records-list [data-focus]')!.click();
+  const nos: string[] = [];
+  const bars: unknown[] = [];
+  for (let i = 0; i < 3; i++) {
+    await wait(300);
+    const bar = document.querySelector('.rec-view')!;
+    nos.push(bar.querySelector('.rec-view-no')!.textContent!);
+    const value = bar.querySelector('.rec-view-value')!;
+    bars.push({ bar: box(bar), toolbar: box(document.getElementById('toolbar')!), btns: [...bar.querySelectorAll('button')].map(box), cut: value.scrollWidth > value.clientWidth + 1 });
+    if (i < 2) bar.querySelector<HTMLElement>('[data-by="1"]')!.click();
+  }
+  const fit = document.querySelector('#btn-fit span')!.textContent;
+  await put('look-view', { nos });
+  await wait(5000); // 外側が画面を写すあいだ待つ
+  document.getElementById('btn-fit')!.click();
+  await wait(300);
+  const back = JSON.stringify(app.view) === from;
+  document.getElementById('btn-records')!.click();
+  return { list, nos, bars, fit, back, after: document.querySelector('#btn-fit span')!.textContent };
+}
+
 export async function runSimCheck(app: SimApp, records: RecordsSession): Promise<void> {
   const mode = await Filesystem.readFile({ ...docs, path: 'recsim-mode.txt' }).then((r) => String(r.data).trim(), () => '');
   if (!mode) return;
   try {
     if (mode === 'kill') await kill();
     else if (mode === 'killdel') await killDelete();
-    else await put(mode, mode === 'env' ? await env() : mode === 'denied' ? await denied() : await ui(app, records, mode === 'ui1'));
+    else await put(mode, mode === 'env' ? await env() : mode === 'denied' ? await denied() : mode === 'look' ? await look(app, records) : await ui(app, records, mode === 'ui1'));
   } catch (e) {
     await put(mode, { error: String(e), stack: e instanceof Error ? e.stack : null });
   }

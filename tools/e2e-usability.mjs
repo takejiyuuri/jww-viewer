@@ -184,7 +184,17 @@ const confirmState = (page) => page.evaluate(() => {
   await placePoints(page, 2);
   await page.click('#btn-record');
   await frame(page);
-  await page.evaluate(() => { window.__jww.recent = []; window.__jww.recStore?.leave(); });
+  // （ほかの図面に残した記録があると、最近の図面がなくても一覧を出す〈e2e-recui〉ので、残した記録もない状態にする）
+  await page.evaluate(async () => {
+    const a = window.__jww;
+    a.recent = [];
+    const r = a.recStore;
+    if (!r) return;
+    await r.idle();
+    r.leave();
+    for (const d of await r.list()) await r.drop(d.id);
+    await a.recPanel?.renderEntry();
+  });
   await page.click('#btn-open');
   await wait(page, 400);
   const before = choosers;

@@ -2323,7 +2323,8 @@ body.ui-hidden .ui-show {
    */
   #shell:has(> .sheet:not(.hidden)) #readout,
   #shell:has(> .sheet:not(.hidden)) #inspect-panel,
-  #shell:has(> .sheet:not(.hidden)) #ruishin-panel {
+  #shell:has(> .sheet:not(.hidden)) #ruishin-panel,
+  #shell:has(> .sheet:not(.hidden)) #record-view {
     visibility: hidden;
   }
 

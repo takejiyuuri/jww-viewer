@@ -1,114 +1,17 @@
-// 計測の記録を端末に残す仕組み（src/records/）を、Web 版で確かめる（一覧の見た目は A-2 で別に確かめる）。
+// 計測の記録を端末に残す仕組み（src/records/）を、Web 版で確かめる（一覧の見た目は e2e-recui.mjs）。
 // ブラウザを本当に閉じて（強制終了も）開き直し、記録が戻るか・別の図面に出ないか・失敗したときに前の記録が残るかを見る。
 // 環境変数 E2E_BROWSER=webkit で Safari と同じ WebKit（容量不足は空きの上書きができないので chromium だけ）
 // 引数：確かめる組だけ（例 node tools/e2e-recstore.mjs 基本 強制終了）。省けば全部
-import { chromium, devices, webkit } from 'playwright';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { makeJww } from './jww-synth.mjs';
+import { rmSync } from 'node:fs';
 import { unitlessDxf } from './dxf-synth.mjs';
+import { makeJww } from './jww-synth.mjs';
+import path from 'node:path';
+import { A, A2, again, B, check, del, file, hint, idle, launch, live, nameIt, openFile, openList, plan, profile, record, REV, S, same, settled, shown, summary, visit, runGroups, serve } from './rec-kit.mjs';
 
-const { startServer } = await import('./serve.mjs');
-const srv = await startServer({ port: Number(process.env.REC_PORT ?? 5365), host: false, quiet: true });
-const only = process.argv.slice(2);
-const isWebkit = process.env.E2E_BROWSER === 'webkit';
-const work = mkdtempSync(path.join(tmpdir(), 'recstore-'));
+const srv = await serve(Number(process.env.REC_PORT ?? 5365));
 
-const results = [];
-const errors = [];
-const check = (name, ok, info) => {
-  results.push({ name, ok });
-  console.log(`${ok ? 'ok' : 'NG'}: ${name}${ok ? '' : ` ${JSON.stringify(info ?? {})}`}`);
-};
-
-// ---------- 図面（縮尺 1/50、用紙の mm で書く） ----------
-const S = 50;
-const plan = (wide = 200) => makeJww({
-  scale: S,
-  entities: [
-    { line: [0, 0, wide, 0] }, { line: [wide, 0, wide, 120] }, { line: [wide, 120, 0, 120] }, { line: [0, 120, 0, 0] }, { line: [80, 0, 80, 120] },
-    { dim: [0, -20, 80, -20], value: '4000' }, { dim: [80, -20, 200, -20], value: '6000' },
-  ],
-});
-const file = (name, bytes) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
-const A = file('1階平面図.jww', plan());
-const A2 = file('1階平面図_最新.jww', plan());
-const REV = file('1階平面図.jww', plan(200.5));
-const B = file('2階平面図.jww', plan(180));
-
-// ---------- 操作 ----------
-let profileNo = 0;
-const profile = () => path.join(work, `p${++profileNo}`);
-const launch = async (dir, opts = {}) => {
-  const ctx = await (isWebkit ? webkit : chromium).launchPersistentContext(dir, {
-    ...devices['iPhone 14 Pro'], hasTouch: true, ...opts,
-    ...(isWebkit ? {} : { args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--remote-debugging-port=0'] }),
-  });
-  ctx.setDefaultTimeout(8000);
-  const page = ctx.pages()[0] ?? await ctx.newPage();
-  await visit(page);
-  return { ctx, page };
-};
-const visit = async (page) => {
-  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-  await page.goto(srv.url, { waitUntil: 'load' });
-  await page.waitForFunction(() => window.__jww?.recStore);
-};
-/** 図面が出て、前の記録を読み終えるまで待つ */
-const settled = async (page) => {
-  await page.waitForFunction(() => {
-    const a = window.__jww;
-    const r = a.recStore;
-    return a.scene && !a.active && r.cur && r.keptView !== '';
-  }, null, { timeout: 30000 });
-  await page.waitForTimeout(150);
-};
-const openFile = async (page, f) => {
-  const n = await page.evaluate(() => window.__jww.recStore.opened);
-  await page.setInputFiles('#file', f);
-  // 図面を外したときに 1 つ、開いたときに 1 つ進む
-  await page.waitForFunction((n) => window.__jww.recStore.opened >= n + 2, n);
-  await settled(page);
-};
-/** 起動したときに前回の図面が出ればそのまま、出なければ（空きがなくて図面を覚えられなかったときなど）開き直す */
-const again = async (page, f) => {
-  if (!await page.waitForFunction(() => window.__jww.scene, null, { timeout: 2500 }).then(() => true, () => false)) await openFile(page, f);
-  await settled(page);
-};
-const tapWorld = async (page, x, y) => {
-  const [cx, cy] = await page.evaluate(([x, y]) => window.__jww.toCss(x, y), [x, y]);
-  await page.touchscreen.tap(cx, cy);
-  await page.waitForTimeout(120);
-};
-const record = async (page, pts, mode = 'length') => {
-  if (await page.evaluate(() => window.__jww.measurePrefs.mode) !== mode) {
-    await page.click(`#seg-mode [data-mode="${mode}"]`);
-    await page.waitForTimeout(300);
-  }
-  await page.evaluate(() => window.__jww.fitView?.());
-  // 札の上を押すと、点を置かずにその記録を見せる（今と同じ）ので、置くあいだは札を隠す
-  await page.evaluate(() => { window.__b = window.__jww.showBadges; window.__jww.showBadges = false; });
-  for (const [x, y] of pts) await tapWorld(page, x, y);
-  await page.evaluate(() => { window.__jww.showBadges = window.__b; });
-  await page.waitForTimeout(450);
-  await page.click('#btn-record');
-};
-const idle = (page) => page.evaluate(() => window.__jww.recStore.idle());
-/** 端末から読み戻したものを比べる形（1 件ずつの中身） */
-const live = (page) => page.evaluate(() => window.__jww.records.map((r) => ({
-  uid: r.uid, no: r.no, mode: r.mode, name: r.name, value: r.value, scaleText: r.scaleText, raw: r.raw, pts: r.points.map((p) => [p.x, p.y, p.kind]), outside: !!r.outside,
-})));
-const hint = (page) => page.evaluate(() => document.getElementById('hint').textContent);
-const shown = (page, id) => page.evaluate((id) => !document.getElementById(id).classList.contains('hidden'), id);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-/** 記録を消す（一覧の × と同じ） */
-const del = (page, no) => page.evaluate((no) => window.__jww.deleteRecord(no), no);
-const nameIt = (page, no, name) => page.evaluate(([no, name]) => { const a = window.__jww; a.recStore.rename(a.records.find((r) => r.no === no).uid, name); }, [no, name]);
-const summary = (page) => page.evaluate(() => document.getElementById('records-summary').textContent);
-const openList = async (page) => { if (!await shown(page, 'records-panel')) await page.click('#btn-records'); await page.waitForTimeout(150); };
+const alertText = (page) => page.evaluate(() => { const e = document.getElementById('rec-alert'); return e.classList.contains('hidden') ? '' : e.textContent; });
 
 const groups = {
   async 基本() {
@@ -151,7 +54,7 @@ const groups = {
     await openFile(page, A);
     check('元の図面に戻ると、元の 5 件だけ', (await live(page)).length === 5);
     await openList(page);
-    check('一覧に「このブラウザに残ります」と出て、「消えます」とは出ない', (await summary(page)) === '5 件・このブラウザに残ります', await summary(page));
+    check('一覧に、残せていない注意も「消えます」も出ない', (await summary(page)).startsWith('5 件') && !await shown(page, 'rec-alert') && !(await page.textContent('#records-panel')).includes('開くと消えます'), await summary(page));
     await page.click('#btn-records-close');
     // 消して開き直す・すべて消して開き直す
     await del(page, 2);
@@ -164,6 +67,7 @@ const groups = {
     await page.waitForTimeout(600);
     await page.click('#btn-confirm-ok');
     await idle(page);
+    await page.click('#btn-records-close');
     await openFile(page, B);
     await openFile(page, A);
     check('すべて消したあと開き直しても戻らない', (await live(page)).length === 0, await live(page));
@@ -314,7 +218,7 @@ const groups = {
     await idle(page);
     check('空きがないとき、残せないことを知らせ、記録は画面に残る', (await hint(page)).includes('端末に残せませんでした') && (await live(page)).length === 2, await hint(page));
     await openList(page);
-    check('一覧に「まだ端末に残せていません」と出る', (await summary(page)) === '2 件・まだ端末に残せていません', await summary(page));
+    check('一覧に「まだ端末に残せていません」と出る', (await alertText(page)).includes('端末に残せていません'), await alertText(page));
     check('残せていないあいだは、別の図面を開く前に確かめる', await page.evaluate(() => { let ran = false; window.__jww.whenDiscardOk(() => { ran = true; }); return !ran; }) && await shown(page, 'confirm-dialog'));
     const kept2 = (await page.textContent('#confirm-title')).includes('まだ端末に残せていません');
     await page.click('#btn-confirm-cancel');
@@ -335,7 +239,7 @@ const groups = {
     await cdp.send('Storage.overrideQuotaForOrigin', { origin });
     await page.evaluate(() => window.__jww.recStore.retry());
     await openList(page);
-    check('空きができて書き直すと入る', (await summary(page)) === '2 件・このブラウザに残ります', await summary(page));
+    check('空きができて書き直すと入る', (await summary(page)).startsWith('2 件') && (await alertText(page)) === '', await alertText(page));
     await ctx.close();
     ({ ctx, page } = await launch(dir));
     await again(page, A);
@@ -804,19 +708,4 @@ function pidOf(dir) {
     .filter((l) => l.includes(dir)).map((l) => Number(l.trim().split(/\s+/)[0])).filter((p) => p && p !== process.pid);
 }
 
-for (const [name, fn] of Object.entries(groups)) {
-  if (only.length && !only.includes(name)) continue;
-  console.log(`--- ${name}`);
-  try {
-    await fn();
-  } catch (e) {
-    check(`${name}：最後まで動く`, false, String(e).slice(0, 600));
-  }
-}
-await srv.close();
-rmSync(work, { recursive: true, force: true });
-const real = errors.filter((e) => !/ERR_ABORTED|net::/.test(e));
-check('画面のエラーが出ない', real.length === 0, real.slice(0, 5));
-const ng = results.filter((r) => !r.ok).length;
-console.log(ng ? `NG ${ng} / ${results.length}` : `全部 OK（${results.length} 項目）`);
-process.exit(ng ? 1 : 0);
+await runGroups(groups);

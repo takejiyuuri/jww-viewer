@@ -17,6 +17,11 @@ for rt, devs in json.load(sys.stdin)["devices"].items():
     for d in devs:
         if d["name"].startswith("iPhone") and (best is None or ver > best[0]): best = (ver, d["udid"], d["name"], rt)
 print(best[1]); print(best[2:], file=sys.stderr)')
+# 画面の見え方だけを見る iPad mini（なければ見ない）
+PAD=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+d = [x["udid"] for rt, v in json.load(sys.stdin)["devices"].items() if "iOS" in rt for x in v if x["name"].startswith("iPad mini")]
+print(d[-1] if d else "")')
 [ -z "$UDID" ] && { echo "シミュレータが見つかりません"; exit 1; }
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b
@@ -36,6 +41,8 @@ P=$(launch env); result env 180; stop "$P"
 echo "== ui"
 P=$(launch ui1); result ui1 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/ui1.png"; stop "$P"
 P=$(launch ui2); result ui2 90; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/ui2.png"; stop "$P"
+
+P=$(launch look); result look-view 90 && xcrun simctl io "$UDID" screenshot "$OUT/look-view.png"; result look 60; sleep 1; xcrun simctl io "$UDID" screenshot "$OUT/look-list.png"; stop "$P"
 
 echo "== kill x $KILLS"
 N0=0
@@ -81,6 +88,21 @@ result denied 60; stop "$P"
 
 cp "$DOCS"/recsim-*.json "$OUT/"
 xcrun simctl shutdown "$UDID" || true
+
+if [ -n "$PAD" ]; then
+  echo "== iPad mini"
+  xcrun simctl boot "$PAD" 2>/dev/null || true
+  xcrun simctl bootstatus "$PAD" -b
+  xcrun simctl install "$PAD" "$APP"
+  D2="$(xcrun simctl get_app_container "$PAD" "$BUNDLE" data)/Documents"; mkdir -p "$D2"
+  printf look > "$D2/recsim-mode.txt"; xcrun simctl launch "$PAD" "$BUNDLE" > /dev/null
+  for _ in $(seq 180); do [ -s "$D2/recsim-look-view.json" ] && break; sleep 1; done
+  sleep 1; xcrun simctl io "$PAD" screenshot "$OUT/pad-view.png"
+  for _ in $(seq 60); do [ -s "$D2/recsim-look.json" ] && break; sleep 1; done
+  sleep 1; xcrun simctl io "$PAD" screenshot "$OUT/pad-list.png"
+  cp "$D2/recsim-look.json" "$OUT/recsim-padlook.json"
+  xcrun simctl shutdown "$PAD" || true
+fi
 python3 - "$OUT" <<'PY'
 import json, os, sys
 o = sys.argv[1]
@@ -99,6 +121,13 @@ check('見出しだけの部分読みができる', e.get('部分読み') is Tru
 check('図面ごとに消すと、一覧に出ず、残るのは消した印だけ（値・名前・点は残らない）', e.get('消したあとの一覧') == 0 and e.get('消したあとに残った値') == 0 and e.get('消した印') == [50, 50, 200, 200, 1000, 1000], e)
 a, b = j('ui1'), j('ui2'); print(json.dumps([a, b], ensure_ascii=False))
 check('画面で 3 件記録し、強制終了して起動し直しても、同じ図面で 3 件戻る', len(a.get('records', [])) == 3 and a['records'] == b.get('records') and '3 件を戻しました' in b.get('hint', ''), b)
+for n, who in (('look', 'iPhone'), ('padlook', 'iPad mini')):
+    if n == 'padlook' and not os.path.exists(f'{o}/recsim-padlook.json'):
+        print('（iPad mini のシミュレータがないので、見え方は見ていない）'); continue
+    k = j(n); print(json.dumps(k, ensure_ascii=False))
+    ok = lambda b: not b['cut'] and b['bar'][3] <= b['toolbar'][1] + 1 and all(q[2] - q[0] >= 44 and q[3] - q[1] >= 44 for q in b['btns'])
+    check(f'{who}：帯で 3 件を順に見られ、帯が切れず、下のボタンに重ならず、ボタンは 44 以上', k.get('nos') == ['1', '2', '3'] and all(ok(b) for b in k['bars']), k)
+    check(f'{who}：「前の範囲」で元の場所と倍率へぴったり戻る', k.get('fit') == '前の範囲' and k.get('back') is True and k.get('after') == '全体', k)
 L = [json.loads(x) for x in open(f'{o}/recsim-launches.txt') if x.strip()]
 torn = sum('torn' in x for x in open(f'{o}/kill-files.txt'))
 rec = sum(x['recovered'] for x in L)

@@ -156,8 +156,9 @@ const badgeInk = (page, b) => page.evaluate(({ x, y }) => {
     s4.focus === 1 && !s4.sheet && Math.abs(Math.log(s4.zoom / z0)) > 0.01 && f4.inside && f4.share > 0.3 && f4.share < 0.95
       && s4.badges.find((b) => b.no === 1)?.focused === true,
     { focus: s4.focus, sheet: s4.sheet, z0, zoom: s4.zoom, ...f4 });
-  const fitBtn = await page.evaluate(() => document.querySelector('#btn-fit span').textContent);
-  check('記録へ動いたあとの右下のボタンは「全体」', fitBtn === '全体', { fitBtn });
+  // D-240 の 2：記録を見ているあいだは「前の範囲」になり、見る前の場所と倍率へ戻れる（1.6.1 までは「全体」。残すのを切ったときは今も「全体」）
+  const fitBtn = await page.evaluate(() => ({ text: document.querySelector('#btn-fit span').textContent, plus: !!window.__jww.viewBar }));
+  check('記録へ動いたあとの右下のボタンは「前の範囲」', fitBtn.text === (fitBtn.plus ? '前の範囲' : '全体'), fitBtn);
 
   // 5. 図面の札を押すと、その記録を見せる（点は置かない）
   await page.click('#btn-fit');

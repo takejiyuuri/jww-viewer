@@ -29,8 +29,11 @@ import { fetchSample } from './sample.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
 import { RECORDS_MAX } from './records/doc.ts';
 import { REC_STORE } from './records/index.ts';
+import { RecordsPanel } from './records/panel.ts';
 import { KEPT_AT, RecordsSession, type Fate, type LiveRecord } from './records/session.ts';
 import type { SimApp } from './records/simcheck.ts';
+import { OUTSIDE_NOTE, PARTIAL_NOTE, circled, recordLines } from './records/text.ts';
+import { ViewBar } from './records/viewbar.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
 } from './render/theme.ts';
@@ -137,7 +140,17 @@ type Sheet = 'info-panel' | 'display-panel' | 'layer-panel' | 'files-panel' | 'r
 type SizedSheet = 'layer-panel' | 'display-panel';
 const SHEETS: Sheet[] = ['info-panel', 'display-panel', 'layer-panel', 'files-panel', 'records-panel', 'missing-panel'];
 
-/** 計測の記録。図面を開いているあいだだけ覚えておき、端末には残さない */
+/** 記録を見始める前の表示。「前の範囲」で、場所・倍率と、「全体」のボタンの状態をそのまま戻す */
+interface SeenFrom {
+  view: View;
+  viewBeforeFit: View | null;
+  backRect: Bounds | null;
+  fittedView: View | null;
+  fitBasis: { bounds: Bounds; w: number; h: number; dpr: number; rail: string } | null;
+  fitStale: boolean;
+}
+
+/** 計測の記録（端末に残すのは records/session.ts） */
 interface MeasureRecord {
   /** 図面ごとの通し番号（①②…） */
   no: number;
@@ -180,9 +193,13 @@ const MAX_RECORDS = RECORDS_MAX;
 const RECORD_HIT = 22;
 /**
  * 記録へ図面を動かすときに見せる枠の最小の大きさ（図面座標＝用紙上の mm）。
- * 短い距離や 1 本の線の記録を、線しか見えないほど拡大しないように
+ * 短い距離や 1 本の線の記録を、図面のどこか分からないほど拡大しないように
  */
-const RECORD_MIN_SIZE = 30;
+const RECORD_MIN_SIZE = 60;
+/** DXF は用紙の大きさが分からないので、図面の長い辺に対する割合で最小の大きさを決める（A1 の用紙なら 60mm ほど） */
+const RECORD_MIN_DXF = 0.07;
+/** 記録の大きさの何倍の範囲を見せるか（まわりの様子が分かるように） */
+const RECORD_ROOM = 2.2;
 
 const MODE_NAME: Record<MeasureMode, string> = { length: '距離', area: '面積', volume: '体積', angle: '角度' };
 
@@ -455,6 +472,7 @@ interface NoKCarry {
   records: MeasureRecord[];
   nextRecordNo: number;
   focusNo: number | null;
+  seenFrom: SeenFrom | null;
   measureScale: number;
   manualScale: boolean;
   /** 起点の覚え（I-123：寸法 1 本ずつの見分けで持つので、読み直した図面の列にも当てられる） */
@@ -502,6 +520,7 @@ interface Kept {
   records: MeasureRecord[];
   nextRecordNo: number;
   focusNo: number | null;
+  seenFrom: SeenFrom | null;
   measureScale: number;
   manualScale: boolean;
   chains: Chain[];
@@ -739,8 +758,16 @@ export class App {
   private nextRecordNo = 1;
   /** 記録を端末に残す（切のビルドでは null。1.6.1 と同じく、図面を替えると消える） */
   private readonly recStore: RecordsSession | null = REC_STORE ? new RecordsSession(this.recordsHost()) : null;
+  /** 記録の一覧・名前・残した図面の一覧（端末に残すときだけ） */
+  private readonly recPanel: RecordsPanel | null = this.recStore ? new RecordsPanel(this.panelHost(), this.recStore) : null;
+  /** 記録を見ているあいだの帯（端末に残すときだけ） */
+  private readonly viewBar: ViewBar | null = this.recStore ? new ViewBar({ step: (by) => this.stepRecord(by), close: () => this.clearFocus() }) : null;
   /** 押して見せている記録の番号。null なら無し */
   private focusNo: number | null = null;
+  /** 記録を見始める前の表示（見ていないときは null） */
+  private seenFrom: SeenFrom | null = null;
+  /** 記録へ動かしたときの表示。画面の向きが変わったとき、指で動かしていなければ合わせ直す */
+  private focusView: View | null = null;
   /** 図面に記録の札を出す */
   private showBadges = true;
   /** ファイルの選択を出す前に、記録が消えることを確かめてある（選んだのが ZIP で、中から選ぶときに聞き直さない） */
@@ -1092,6 +1119,7 @@ export class App {
         this.nextRecordNo = nextNo;
         if (!list.some((r) => r.no === this.focusNo)) this.focusNo = null;
         this.updateRecordsUi();
+        this.updateViewBar();
       },
       nextNo: () => this.nextRecordNo,
       origins: () => this.originMems,
@@ -1125,6 +1153,25 @@ export class App {
       },
       notice: (text, ms) => this.moreHint(text, ms),
       changed: () => this.renderRecords(),
+    };
+  }
+
+  /** 記録の一覧（records/panel.ts）に、画面の側がすること */
+  private panelHost(): ConstructorParameters<typeof RecordsPanel>[0] {
+    const { records, setRecords, nextNo, notice } = this.recordsHost();
+    return {
+      records, setRecords, nextNo, notice,
+      focusNo: () => this.focusNo,
+      focus: (no) => this.focusRecord(no, true),
+      drawingName: () => this.info?.name ?? '',
+      badges: () => this.showBadges,
+      toggleBadges: () => this.toggleBadges(),
+      copy: (text, message) => this.copyText(text, message),
+      hint: (text, ms) => this.hint(text, ms),
+      confirm: (text, action) => this.askConfirm(text, action),
+      openSheet: (id) => this.openSheet(id),
+      openRecent: (key) => this.openRecent(key),
+      recentKeys: () => this.recent.map((r) => r.key),
     };
   }
 
@@ -1469,7 +1516,10 @@ export class App {
       return;
     }
     el('loading').classList.add('hidden');
-    void this.recStore?.open(docId, name, size, persist || this.recent.some((r) => r.key === key) ? key : null);
+    if (this.recStore) {
+      const read = this.recStore.open(docId, name, size, persist || this.recent.some((r) => r.key === key) ? key : null);
+      void this.recPanel?.opened(docId, name, read);
+    }
     // 前の図面にはもう戻らないので、控えも手放す
     this.released = null;
     this.shownKey = key;
@@ -1911,12 +1961,13 @@ export class App {
     const worth = n > 0 || this.points.length > 0 || this.origins.size > 0 || this.originMems.length > 0 || this.ruishinOn;
     this.kept = !worth ? null : {
       key: r.key, recId: this.recStore?.id ?? null, name: r.name, entities: r.entities, lineFloats: r.lineFloats, scales: r.scales,
-      view: { ...this.view }, points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
+      view: { ...this.view }, points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo, seenFrom: this.seenFrom,
       measureScale: this.measureScale, manualScale: this.manualScale,
       chains: this.chains, chainKey: this.chainKey, origins: this.origins, originPast: this.originPast, originFuture: this.originFuture,
       originMems: this.originMems, ruishinOn: this.ruishinOn, activeChain: this.activeChain,
     };
     this.recStore?.leave();
+    this.recPanel?.leave();
     this.released = null;
     this.shownKey = null;
     this.shownSize = 0;
@@ -1924,7 +1975,7 @@ export class App {
     this.points = [];
     this.records = [];
     this.nextRecordNo = 1;
-    this.focusNo = null;
+    this.forgetFocus();
     this.selected = -1;
     this.chains = [];
     this.activeChain = -1;
@@ -1951,6 +2002,7 @@ export class App {
     this.records = k.records;
     this.nextRecordNo = k.nextRecordNo;
     this.focusNo = k.focusNo;
+    this.seenFrom = k.seenFrom;
     this.measureScale = k.measureScale;
     this.manualScale = k.manualScale;
     this.chains = k.chains;
@@ -1967,6 +2019,8 @@ export class App {
     this.updateRuishinMark();
     this.updateRecordsUi();
     this.updateReadout();
+    this.updateViewBar();
+    this.updateFitButton();
     this.textLayer.render(this.view);
     this.requestDraw(true);
     return k.records.length > 0 ? `前回の計測の記録（${k.records.length} 件）と累進の状態を戻しました` : '前回の計測と累進の状態を戻しました';
@@ -1981,7 +2035,7 @@ export class App {
     if (!worth) return null;
     return {
       key, name: info.name, entities: scene.entities.count, scales: scene.scales.slice(), view: { ...this.view },
-      points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo,
+      points: this.points, records: this.records, nextRecordNo: this.nextRecordNo, focusNo: this.focusNo, seenFrom: this.seenFrom,
       measureScale: this.measureScale, manualScale: this.manualScale, originMems,
       active: active ? memoryOf(active, this.sigsOf(active), null, 0) : null,
       ruishinOn: this.ruishinOn,
@@ -2029,6 +2083,7 @@ export class App {
     this.nextRecordNo = k.nextRecordNo;
     const focus = this.records.find((r) => r.no === k.focusNo);
     this.focusNo = focus && !focus.outside ? focus.no : null;
+    this.seenFrom = this.focusNo === null ? null : k.seenFrom;
     const [pointsShown] = this.carriedPointsShown(index, [k.points]);
     this.points = pointsShown ? k.points : [];
     const moved = k.originMems.filter((m) => m.origin);
@@ -2050,6 +2105,8 @@ export class App {
     this.updateRuishinMark();
     this.updateRecordsUi();
     this.updateReadout();
+    this.updateViewBar();
+    this.updateFitButton();
     this.textLayer.render(this.view);
     this.requestDraw(true);
     stage('m-carry', k.records.length, outside);
@@ -2392,6 +2449,7 @@ export class App {
     // （端末に残しているときは、画面から外すだけ。端末に残した分は変えない）
     const dropped: Array<[number, Fate]> = [[this.records.length, this.recStore?.fate() ?? 'lost']];
     this.recStore?.leave();
+    this.recPanel?.leave();
     // 前の図面を出し直せなかったときの控えは、同じ図面なら下で当て直し、ほかの図面なら消えたものとして数える
     const kept = this.kept;
     this.kept = null;
@@ -2407,7 +2465,7 @@ export class App {
     if (carried) dropped[0][0] = 0;
     this.records = [];
     this.nextRecordNo = 1;
-    this.focusNo = null;
+    this.forgetFocus();
     this.updateRecordsUi();
 
     // 同じ図面を開き直したときは、前に隠していた色とレイヤをそのまま隠す。
@@ -2547,9 +2605,11 @@ export class App {
     if (ins.right > ins.rail) boxes.push({ l: ins.left, t: top0, r: railRight, b: Math.min(bottom0, ins.rightTop - 8) });
     let box: { l: number; t: number; r: number; b: number } | null = null;
     let best = 0;
+    // 記録を見せるときは、小さい画面（幅 320）で帯の下に記録が隠れないよう、低い枠でも使う
+    const least = withSheets && this.viewBar ? 0.25 : 0.4;
     for (const x of boxes) {
       // 狭すぎる枠は使わない
-      if (x.r - x.l < this.cssW * 0.25 || x.b - x.t < this.cssH * 0.4) continue;
+      if (x.r - x.l < this.cssW * 0.25 || x.b - x.t < this.cssH * least) continue;
       const z = Math.min((x.r - x.l) / bw, (x.b - x.t) / bh);
       if (z > best) {
         best = z;
@@ -2557,7 +2617,7 @@ export class App {
       }
     }
     // どの枠も狭すぎれば、ツールバーの列だけを避ける（高さも足りなければ画面の上から下まで）
-    if (!box) box = { l: ins.left, t: bottom0 - top0 < this.cssH * 0.4 ? 0 : top0, r: railRight, b: bottom0 - top0 < this.cssH * 0.4 ? this.cssH : bottom0 };
+    if (!box) box = { l: ins.left, t: bottom0 - top0 < this.cssH * least ? 0 : top0, r: railRight, b: bottom0 - top0 < this.cssH * least ? this.cssH : bottom0 };
     const availW = box.r - box.l;
     const availH = box.b - box.t;
     const w = availW * this.dpr;
@@ -2645,6 +2705,10 @@ export class App {
    */
   private fitOrBack(): void {
     if (!this.scene) return;
+    if (this.seenFrom) {
+      this.leaveRecords();
+      return;
+    }
     // 見えるものを変えた直後で、まだ確かめていなければここで確かめる
     this.checkFitStale();
     if (this.canGoBack()) {
@@ -2748,7 +2812,8 @@ export class App {
       this.fittedView = null;
       this.fitBasis = null;
     }
-    const back = this.canGoBack();
+    // 記録を見ているあいだは、見始める前の範囲に戻すボタンにする
+    const back = this.seenFrom !== null || this.canGoBack();
     if (back === this.fitBackShown) return;
     this.fitBackShown = back;
     const btn = el('btn-fit');
@@ -2841,6 +2906,16 @@ export class App {
     // 開いているレイヤ・表示のパネルを、新しい画面（向き）に収まる大きさにする（覚えた大きさは変えない）
     for (const id of ['layer-panel', 'display-panel'] as const) {
       if (!el(id).classList.contains('hidden')) this.fitSizedPanel(id);
+    }
+    this.placeRecordsPanel();
+    // 見ている記録は、指で動かしていなければ、新しい画面（向き）に合わせ直す
+    if (this.viewBar && this.focusNo !== null) {
+      this.updateViewBar();
+      const r = this.records.find((x) => x.no === this.focusNo);
+      if (r && this.scene && this.focusView && this.nearView(this.view, this.focusView)) {
+        this.view = this.recordView(r, this.scene);
+        this.focusView = { ...this.view };
+      }
     }
     // 画面の大きさ（向き）が変わると全体の範囲も変わる（大きさを比べるだけなので、その場で確かめる）
     this.checkFitStale();
@@ -3517,7 +3592,7 @@ export class App {
     let rightEdge = this.cssW;
     let railEdge = this.cssW;
     let rightTop = this.cssH;
-    const ids: string[] = ['toolbar', 'readout', 'inspect-panel', 'ruishin-panel'];
+    const ids: string[] = ['toolbar', 'readout', 'inspect-panel', 'ruishin-panel', 'record-view'];
     if (withSheets) ids.push(...SHEETS);
     for (const id of ids) {
       const node = document.getElementById(id);
@@ -4272,6 +4347,7 @@ export class App {
     }
 
     this.points.push(p);
+    this.recPanel?.endOffer();
     // 次の点を置いたら、「すべて消去」で消した点はもう戻さない（いまの計測と混ざらないように）
     this.cleared = null;
     // 新しく測り始めたら、見せていた記録はしまう（色の違う 2 つの計測が重なって紛れないように）
@@ -4716,10 +4792,12 @@ export class App {
       time: Date.now(),
       ...(this.scene?.trust ? { partial: true } : {}),
     });
-    this.recStore?.added(this.records[this.records.length - 1]);
+    const added = this.records[this.records.length - 1];
+    this.recStore?.added(added);
     this.points = [];
     this.syncAutoScale();
     this.updateReadout(true);
+    this.recPanel?.added(added);
     this.updateRecordsUi();
     this.hint(`${circled(no)} を記録しました`);
   }
@@ -4750,6 +4828,10 @@ export class App {
 
   /** 記録の一覧（開いているときだけ書き直す） */
   private renderRecords(): void {
+    if (this.recPanel) {
+      this.recPanel.render();
+      return;
+    }
     if (el('records-panel').classList.contains('hidden')) return;
     const n = this.records.length;
     el('records-summary').textContent = n === 0 ? '' : `${n} 件・${{ safe: KEPT_AT, held: 'まだ端末に残せていません', lost: '別の図面を開くと消えます' }[this.recStore?.fate() ?? 'lost']}`;
@@ -4776,11 +4858,35 @@ export class App {
       : rows.join('');
   }
 
+  /** 図面に記録の札を出すかを切り替える */
+  private toggleBadges(): void {
+    this.showBadges = !this.showBadges;
+    this.updateRecordsUi();
+    this.hint(this.showBadges ? '図面に記録の札を出します' : '記録の札を隠しました（一覧で押した記録は出します）');
+  }
+
+  /**
+   * iPad の横では、記録の一覧を右に置いて開いたままにする（style.css）。下の計測のパネルに重ならないよう、下の端をその上にそろえる。
+   * 帯を出しても高さが変わらないよう、帯の分も空けておく
+   */
+  private placeRecordsPanel(): void {
+    if (!this.recPanel) return;
+    let top = this.cssH;
+    for (const id of ['toolbar', 'readout', 'inspect-panel', 'ruishin-panel', 'record-view']) {
+      const r = el(id).getBoundingClientRect();
+      if (r.height > 0) top = Math.min(top, r.top);
+    }
+    const bar = el('toolbar').getBoundingClientRect();
+    // 計測のパネル（操作の段だけで約 58px）に帯（60px）を足した高さは、いつも空けておく
+    const reserve = bar.height > 0 ? this.cssH - bar.top + 132 : 0;
+    el('records-panel').style.setProperty('--rec-bottom', `${Math.round(Math.max(this.cssH - top + 8, reserve))}px`);
+  }
+
   /** 記録を 1 つ消す */
   private deleteRecord(no: number): void {
     const gone = this.records.filter((r) => r.no === no);
     this.records = this.records.filter((r) => r.no !== no);
-    if (this.focusNo === no) this.focusNo = null;
+    if (this.focusNo === no) this.forgetFocus();
     // すべて消えたら、次の記録は ① から
     if (this.records.length === 0) this.nextRecordNo = 1;
     this.recStore?.removed(gone);
@@ -4800,7 +4906,7 @@ export class App {
       if (gone.length === 0) return;
       this.records = [];
       this.nextRecordNo = 1;
-      this.focusNo = null;
+      this.forgetFocus();
       this.recStore?.removed(gone);
       this.updateRecordsUi();
       this.hint('計測の記録をすべて消しました');
@@ -4811,7 +4917,7 @@ export class App {
   private copyRecords(): void {
     const n = this.records.length;
     if (n === 0) return;
-    const text = [`${this.info?.name ?? ''} 計測の記録${this.records.some((r) => r.partial) ? `（⚠ ${PARTIAL_NOTE}。元の図面で確かめてください）` : ''}`, ...this.records.map(recordLine)].join('\n');
+    const text = recordLines(this.info?.name ?? '', this.records).join('\n');
     this.copyText(text, `${n} 件の記録をコピーしました`);
   }
 
@@ -4999,8 +5105,8 @@ export class App {
 
   /**
    * 記録を見せる。線・点・辺の長さ・値を記録の色で描き、図面をその記録がちょうどよい大きさで見える所へ動かす。
-   * 利用者が選んだ移動なので、指で動かしたときと同じく「全体」から大きく動けば「前の範囲」の戻り先は忘れる。
-   * 縦向きで下から出す一覧は画面の半分を覆い、その上の狭い所に収めると小さくしか見えないので閉じる（「記録 N」で開き直せる）。
+   * 見始める前の表示を覚えておき、見ているあいだは「全体」を「前の範囲」にする（何件続けて見ても、1 回で元の場所・倍率に戻る）。
+   * 縦向きで下から出す一覧は画面の半分を覆い、その上の狭い所に収めると小さくしか見えないので閉じる（続きは帯の「次へ」で見られる）。
    * 横向きで右に出す一覧は左に図面が広く見えるので開いたままにし、続けてほかの記録を押して見比べられるようにする
    */
   private focusRecord(no: number, fromList: boolean): void {
@@ -5010,19 +5116,84 @@ export class App {
       this.hint(`${circled(no)} は表示できなくなった図形の計測なので、図面の上には出せません（値は記録の一覧とコピーに残っています）`);
       return;
     }
+    if (this.viewBar && !this.seenFrom) {
+      this.seenFrom = {
+        view: { ...this.view }, viewBeforeFit: this.viewBeforeFit, backRect: this.backRect,
+        fittedView: this.fittedView, fitBasis: this.fitBasis, fitStale: this.fitStale,
+      };
+    }
     this.focusNo = no;
     const sheet = el('records-panel');
     if (!sheet.classList.contains('hidden') && this.atBottom(sheet.getBoundingClientRect())) this.openSheet(null);
+    // 帯を出してから、それに隠れない所へ合わせる
+    this.updateViewBar();
     this.view = this.recordView(r, this.scene);
+    this.focusView = { ...this.view };
     this.textLayer.render(this.view);
     this.requestDraw(true);
     this.updateFitButton();
     this.renderRecords();
-    if (!fromList) this.hint(`${circled(no)} ${MODE_NAME[r.mode]} ${r.value}`);
+    // 帯が見えていれば、同じことを知らせで重ねて出さない
+    if (!fromList && (!this.viewBar || this.uiHidden())) this.hint(`${circled(no)} ${MODE_NAME[r.mode]} ${r.value}`);
+  }
+
+  /** 帯の「前へ」「次へ」。一覧の並びで、図面の上に出せる記録だけをたどる */
+  private stepRecord(by: -1 | 1): void {
+    const list = this.records.filter((r) => !r.outside);
+    const r = list[list.findIndex((x) => x.no === this.focusNo) + by];
+    if (r) this.focusRecord(r.no, true);
+  }
+
+  /** 記録を見ているあいだの帯を、いまの記録と操作（計測・累進・属性）に合わせる */
+  private updateViewBar(): void {
+    if (!this.viewBar) return;
+    const list = this.records.filter((r) => !r.outside);
+    const at = list.findIndex((r) => r.no === this.focusNo);
+    const on = at >= 0 && this.scene !== null;
+    // 計測のときは値の段の代わりに、ほかの操作のときはそのパネルの代わりに出す
+    const inReadout = this.tool === 'measure';
+    el('readout').classList.toggle('viewing', on && inReadout);
+    el('shell').classList.toggle('rec-viewing', on && !inReadout);
+    el('record-view').classList.toggle('hidden', !on || inReadout);
+    if (on) this.recPanel?.endOffer();
+    this.viewBar.show(on ? list[at] : null, el(inReadout ? 'readout' : 'record-view'), at, list.length);
+  }
+
+  /** 記録を見終わり、見始める前の範囲・倍率に戻る（「前の範囲」） */
+  private leaveRecords(): void {
+    const s = this.seenFrom;
+    if (!s) return;
+    this.forgetFocus();
+    this.view = { ...s.view };
+    this.viewBeforeFit = s.viewBeforeFit;
+    this.backRect = s.backRect;
+    this.fittedView = s.fittedView;
+    this.fitBasis = s.fitBasis;
+    this.fitStale = s.fitStale;
+    const b = s.fitBasis;
+    if (b && this.stillFitted() && (b.w !== this.cssW || b.h !== this.cssH || b.dpr !== this.dpr || b.rail !== this.railShown())) {
+      // 全体を見ていて、見ているあいだに画面の向きが変わったときは、いまの向きの全体に合わせ直す
+      this.view = this.fitView();
+      this.recordFit();
+      if (this.viewBeforeFit) this.backRect = this.visibleRect(this.viewBeforeFit);
+    }
+    this.checkFitStale();
+    this.textLayer.render(this.view);
+    this.requestDraw(true);
+    this.updateFitButton();
+    this.renderRecords();
+  }
+
+  /** 見せている記録と、見始める前の範囲を忘れる（図面は動かさない） */
+  private forgetFocus(): void {
+    this.focusNo = null;
+    this.seenFrom = null;
+    this.focusView = null;
+    this.updateViewBar();
   }
 
   /**
-   * 記録がちょうどよい大きさで見える表示。記録の範囲に 25% ずつ余白を足し、上のバー・パネル・開いているシート・
+   * 記録がちょうどよい大きさで見える表示。記録の範囲の RECORD_ROOM 倍を、上のバー・パネル・開いているシート・
    * 横向きのツールバーに隠れない所へ収める。小さな記録は最低限の大きさの枠で見せ、倍率は寄れる・引ける範囲に収める
    */
   private recordView(r: MeasureRecord, scene: Scene): View {
@@ -5035,8 +5206,18 @@ export class App {
     }
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
-    const w = Math.max((maxX - minX) * 1.5, RECORD_MIN_SIZE);
-    const h = Math.max((maxY - minY) * 1.5, RECORD_MIN_SIZE);
+    const w0 = maxX - minX;
+    const h0 = maxY - minY;
+    let room = this.viewBar ? RECORD_ROOM : 1.5;
+    let least = this.viewBar ? RECORD_MIN_SIZE : 30;
+    if (this.viewBar && this.info?.format === 'dxf') {
+      const b = this.visibleFit();
+      // 遠くに離れた図形があって図面が極端に広いときも、記録が点にしか見えないほどは引かない
+      least = Math.min(Math.max(b.maxX - b.minX, b.maxY - b.minY) * RECORD_MIN_DXF, Math.max(w0, h0) * 12);
+      if (!(least > 0)) [room, least] = [RECORD_ROOM, RECORD_MIN_SIZE];
+    }
+    const w = Math.max(w0 * room, least);
+    const h = Math.max(h0 * room, least);
     const box = (f: number): Bounds => ({ minX: cx - (w * f) / 2, maxX: cx + (w * f) / 2, minY: cy - (h * f) / 2, maxY: cy + (h * f) / 2 });
     let v = this.fitView(box(1), true);
     const { min, max } = this.zoomLimits(scene);
@@ -5046,10 +5227,11 @@ export class App {
     return v;
   }
 
-  /** 見せていた記録をしまう */
+  /** 見せていた記録をしまう（図面は動かさない。元の範囲に戻すのは「前の範囲」） */
   private clearFocus(): void {
-    if (this.focusNo === null) return;
-    this.focusNo = null;
+    if (this.focusNo === null && this.seenFrom === null) return;
+    this.forgetFocus();
+    this.updateFitButton();
     this.renderRecords();
     this.requestDraw();
   }
@@ -5536,6 +5718,9 @@ export class App {
     this.fitModeRow();
     el('inspect-panel').classList.toggle('hidden', !loaded || this.tool !== 'inspect');
     el('ruishin-panel').classList.toggle('hidden', !loaded || this.tool !== 'ruishin');
+    this.updateViewBar();
+    if (this.tool !== 'measure') this.recPanel?.endOffer();
+    if (!el('records-panel').classList.contains('hidden')) this.placeRecordsPanel();
     for (const [id, t] of [['btn-tool-ruishin', 'ruishin'], ['btn-tool-measure', 'measure'], ['btn-tool-inspect', 'inspect']] as const) {
       const on = this.tool === t;
       el(id).classList.toggle('on', on);
@@ -5757,7 +5942,11 @@ export class App {
   private openSheet(id: Sheet | null): void {
     const layerWasOpen = !el('layer-panel').classList.contains('hidden');
     const colorWasOpen = !el('display-panel').classList.contains('hidden');
+    const recordsWereOpen = !el('records-panel').classList.contains('hidden');
     for (const s of SHEETS) el(s).classList.toggle('hidden', s !== id);
+    if (recordsWereOpen && id !== 'records-panel') this.recPanel?.closed();
+    if (id === 'records-panel') this.placeRecordsPanel();
+    if (id === 'files-panel') void this.recPanel?.renderEntry();
     const layerOpen = id === 'layer-panel';
     const colorOpen = id === 'display-panel';
     if (colorOpen !== colorWasOpen) {
@@ -5799,7 +5988,7 @@ export class App {
     // 前に外した図面の「元に戻す」と、前に開いた ZIP の中の図面は、一覧を出し直したら出さない
     this.undoRemove = null;
     this.clearZipChoices();
-    if (this.recent.length === 0) {
+    if (this.recent.length === 0 && !this.recPanel?.hasSaved()) {
       // 記録が消えることは、選択を出す前に聞く。iOS は押したその場でないと選択を出せないので、
       // 記録がなければこのタップで、あれば窓の「消して開く」を押したそのタップで選択を出す
       this.whenDiscardOk(() => this.pickFile());
@@ -6051,21 +6240,20 @@ export class App {
     el('btn-records').addEventListener('click', () => {
       if (this.toggleSheet('records-panel')) this.renderRecords();
     });
-    el('btn-records-close').addEventListener('click', () => this.openSheet(null));
-    el('btn-records-copy').addEventListener('click', () => this.copyRecords());
-    el('btn-records-badges').addEventListener('click', () => {
-      this.showBadges = !this.showBadges;
-      this.updateRecordsUi();
-      this.hint(this.showBadges ? '図面に記録の札を出します' : '記録の札を隠しました（一覧で押した記録は出します）');
-    });
-    el('btn-records-clear').addEventListener('click', () => this.clearRecords());
-    el('records-list').addEventListener('click', (e) => {
-      const target = e.target as HTMLElement;
-      const remove = target.closest<HTMLElement>('[data-delete]');
-      const focus = target.closest<HTMLElement>('[data-focus]');
-      if (remove) this.deleteRecord(Number(remove.dataset.delete));
-      else if (focus) this.focusRecord(Number(focus.dataset.focus), true);
-    });
+    // 記録を端末に残すときは、一覧の操作は records/panel.ts が受け持つ
+    if (!this.recPanel) {
+      el('btn-records-close').addEventListener('click', () => this.openSheet(null));
+      el('btn-records-copy').addEventListener('click', () => this.copyRecords());
+      el('btn-records-badges').addEventListener('click', () => this.toggleBadges());
+      el('btn-records-clear').addEventListener('click', () => this.clearRecords());
+      el('records-list').addEventListener('click', (e) => {
+        const target = e.target as HTMLElement;
+        const remove = target.closest<HTMLElement>('[data-delete]');
+        const focus = target.closest<HTMLElement>('[data-focus]');
+        if (remove) this.deleteRecord(Number(remove.dataset.delete));
+        else if (focus) this.focusRecord(Number(focus.dataset.focus), true);
+      });
+    }
 
     // ---- 計測の色・種類 ----
     el('color-pop').innerHTML = MEASURE_COLORS.map((c) =>
@@ -6921,26 +7109,6 @@ function formatScale(scale: number): string {
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 }
-
-/** 記録の番号（①〜㊿）。丸数字のない 51 からは (51) と書く */
-function circled(n: number): string {
-  if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
-  if (n >= 21 && n <= 35) return String.fromCharCode(0x3251 + n - 21);
-  if (n >= 36 && n <= 50) return String.fromCharCode(0x32b1 + n - 36);
-  return `(${n})`;
-}
-
-/** 記録を写すときの 1 行（① 距離 8.490 m（3.555 m ＋ 4.935 m）1/50）。角度は縮尺によらないので縮尺を書かない */
-function recordLine(r: MeasureRecord): string {
-  const scale = r.mode === 'angle' ? '' : r.scaleText;
-  const detail = r.detail ? `（${r.detail}）` : scale ? ' ' : '';
-  return `${circled(r.no)} ${MODE_NAME[r.mode]} ${r.value}${detail}${scale}${r.outside ? `（${OUTSIDE_NOTE}）` : ''}${r.partial ? `（${PARTIAL_NOTE}）` : ''}`;
-}
-
-/** I-108（D-165）：表示できなくなった図形の計測の印（記録の一覧とコピー） */
-const OUTSIDE_NOTE = '表示していない図形の計測';
-/** 作業4：「読めた所だけ」の図面での計測の印（記録の一覧とコピー） */
-const PARTIAL_NOTE = '図面の一部だけを表示して計測';
 
 /** クリップボードの仕組みが使えないときに、選んだ文を写す古いやり方。写せたら true */
 function copyByCommand(text: string): boolean {
