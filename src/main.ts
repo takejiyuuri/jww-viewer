@@ -15,7 +15,7 @@ import {
   saveDisplay, saveMeasurePrefs, saveOpened, saveViewState, type MeasurePrefs, type RecentFile, type RemovedRecent,
   commitPending, discardPending, isStored, stagePending,
   loadPanelSizes, savePanelSizes, type PanelSizes, type SizedPanel,
-  loadEntInfoFolded, saveEntInfoFolded,
+  loadEntInfoFolded, saveEntInfoFolded, takeTapGuide,
 } from './storage.ts';
 import { cpuMode, modeCode, stage5, type CpuMode, type Stage5 } from './stage5.ts';
 import { freeArrays } from './release.ts';
@@ -88,6 +88,9 @@ const MAG_FINGER_GAP = 28;
 /** 拡大鏡（I-066）：隅を変えるとき、新しい隅にさらにあける余裕。すぐ元の隅へ戻る行ったり来たりを防ぐ */
 const MAG_SWITCH_ROOM = 56;
 
+/** 下から出る一覧を、見出しを下へずらして閉じる距離（CSS ピクセル）。これより短ければ元の位置へ戻す */
+const SHEET_CLOSE_DRAG = 60;
+
 const PAPER_NAMES = ['A0', 'A1', 'A2', 'A3', 'A4', '', '', '', '2A', '3A', '4A', '5A', '10m', '50m', '100m'];
 
 /**
@@ -112,6 +115,9 @@ const HOWTO_ITEMS = [
   '「属性」では図形をタップすると、レイヤ・線色・線種・長さが分かります',
   '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。帯の「このレイヤだけ」「隠す」と、帯の下の「図形の情報」（属性と同じ内容、たためます）も使えます。「色・背景」を開いているあいだも同じように線をタップして、その色を選べます（「この色だけ」「隠す」）。一覧はつまみを上下にずらして好きな高さにできます。「色・背景」で背景の白黒と、線の色ごとの表示を切り替えられます（「反転」で表示中の色と隠している色を入れ替え、↶ ↷ で色の表示を戻し・進めます）',
 ].map((t) => `<li>${t}</li>`).join('');
+
+/** 図面を開いた直後に、次にすることを知らせる案内（最初の数回だけ。回数は storage の takeTapGuide） */
+const TAP_GUIDE = 'タップで点を置くと測れます';
 
 /** 図面情報に出す「使い方を見る」（押すと開き、もう一度押すと閉じる。図面や操作はそのまま） */
 const INFO_HOWTO = '<details id="info-howto" class="howto info-howto">'
@@ -2523,6 +2529,8 @@ export class App {
     this.updatePanels();
     this.updateReadout();
     this.updateInspect();
+    // くわしい情報の開け閉めは、前の図面から引き継がない
+    document.getElementById('info-more')?.remove();
     this.buildInfoPanel();
     this.fit();
     // 文字もその場で描き直す。待つと、前の図面の文字が新しい図面の上に少しのあいだ残って見える
@@ -2555,8 +2563,10 @@ export class App {
     } else if (notes.length > 0) {
       this.openHint(`読み込みました。${notes.join('。')}`, 2600);
     } else {
+      // 読み込みの数や時間は図面情報に残し、ここでは次にすること（測り方）だけを、最初の数回だけ知らせる
       this.openNote.until = 0;
-      this.hint(`${info.counts.lines.toLocaleString()} 本の線を ${Math.round(info.parseMs)}ms で読み込みました`);
+      if (this.tool === 'measure' && takeTapGuide()) this.hint(TAP_GUIDE, 4000);
+      else this.clearHint();
     }
   }
 
@@ -5067,7 +5077,11 @@ export class App {
 
   /** 見せている記録の札をずらす向きと量（CSS ピクセル）。面積・体積と距離は値の札の上、角度は角の外側 */
   private badgeShift(r: MeasureRecord): { x: number; y: number } {
-    if (r.mode !== 'angle') return { x: 0, y: r.mode === 'length' ? -25 : -28 };
+    if (r.mode !== 'angle') {
+      // 白い背景では値の札が大きい（overlay の PILL）。1 区間だけの距離は、面積と同じ大きさになる
+      if (this.display.background === 'light') return { x: 0, y: r.mode === 'length' && r.points.length > 2 ? -27 : -31 };
+      return { x: 0, y: r.mode === 'length' ? -25 : -28 };
+    }
     const p = r.points;
     const v = p[p.length - 2];
     const unit = (q: MeasurePoint): { x: number; y: number } => {
@@ -5791,6 +5805,58 @@ export class App {
     this.requestDraw(true);
   }
 
+  /**
+   * 下から出る一覧（記録・ファイル・図面情報）を、見出しを下へずらして閉じる。
+   * 指を受けるのは見出しだけで、中身をずらしたときは中身を送るだけ（送りとぶつからない）。
+   * 少しだけずらして離したとき、途中で指を取られたときは元の位置へ戻す。見出しの中のボタンはボタンとして押せる
+   */
+  private makeDismissible(id: 'records-panel' | 'files-panel' | 'info-panel'): void {
+    const panel = el(id);
+    const head = panel.querySelector<HTMLElement>('.sheet-head');
+    if (!head) return;
+    const docked = (): boolean => panel.classList.contains('rec-plus')
+      && window.matchMedia('(orientation: landscape) and (min-width: 900px) and (min-height: 600px)').matches;
+    let drag: { id: number; x: number; y: number; axis: 'none' | 'down' | 'other' } | null = null;
+    const release = (): void => {
+      drag = null;
+      panel.style.transform = '';
+      panel.style.transition = '';
+    };
+    head.addEventListener('pointerdown', (e) => {
+      // iPad の横で右に開いたままにする一覧は、下から出ていないので動かさない
+      if (drag || (e.target as HTMLElement).closest('button') || docked()) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: 'none' };
+      try {
+        head.setPointerCapture(e.pointerId);
+      } catch {
+        // 指を取り込めなくても、見出しの上で動かしているあいだは同じように働く
+      }
+      panel.style.transition = 'none';
+    });
+    head.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      // 動き始めの向きで決める。横や上へ動かし始めた指では閉じない
+      if (drag.axis === 'none' && Math.hypot(dx, dy) > 6) drag.axis = dy > Math.abs(dx) ? 'down' : 'other';
+      if (drag.axis === 'down') panel.style.transform = `translateY(${Math.max(0, dy)}px)`;
+    });
+    head.addEventListener('pointerup', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const close = drag.axis === 'down' && e.clientY - drag.y > SHEET_CLOSE_DRAG;
+      release();
+      if (!close) return;
+      if (id === 'files-panel') this.closeFiles();
+      else this.openSheet(null);
+    });
+    head.addEventListener('pointercancel', (e) => {
+      if (drag && e.pointerId === drag.id) release();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && drag) release();
+    });
+  }
+
   /** 覚えておく大きさの、パネルの呼び名 */
   private sizedKey(id: SizedSheet): SizedPanel {
     return id === 'layer-panel' ? 'layer' : 'display';
@@ -6142,6 +6208,13 @@ export class App {
     }, ms);
   }
 
+  /** 出ている知らせを消す（前の図面の知らせを、新しい図面の上に残さない） */
+  private clearHint(): void {
+    clearTimeout(this.hintTimer);
+    clearTimeout(this.hintHideTimer);
+    el('hint').classList.add('hidden');
+  }
+
   // ---------- UI ----------
 
   private bindUI(): void {
@@ -6301,6 +6374,8 @@ export class App {
     el('btn-scale').addEventListener('click', () => {
       this.openSheet('info-panel');
       this.buildInfoPanel();
+      // いつも縮尺が見える所（いちばん上）から
+      el('info-body').scrollTop = 0;
     });
 
     // ボタンやパネルを隠して図面を画面いっぱいに見る／戻す
@@ -6312,6 +6387,8 @@ export class App {
     // レイヤ・表示のパネルは、つまみと見出しを指で上下にずらして、好きな高さにする（縦・横・iPad で同じ）
     this.makeResizable('layer-panel');
     this.makeResizable('display-panel');
+    // 記録・ファイル・図面情報は、見出しを下へずらすと閉じる（「閉じる」を押したときと同じ扱い）
+    for (const id of ['records-panel', 'files-panel', 'info-panel'] as const) this.makeDismissible(id);
     // 帯の「重なり ▸」で、重なった次の線にする（帯は選ぶたびに作り直すので、帯で受ける）
     el('layer-pick').addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('.lp-next')) this.cycleOverlap();
@@ -6334,7 +6411,9 @@ export class App {
     });
 
     el('btn-info').addEventListener('click', () => {
-      if (this.toggleSheet('info-panel')) this.buildInfoPanel();
+      if (!this.toggleSheet('info-panel')) return;
+      this.buildInfoPanel();
+      el('info-body').scrollTop = 0;
     });
     el('btn-info-close').addEventListener('click', () => this.openSheet(null));
     // 一部未表示：上のバーの印と、ボタンを隠しているあいだの丸から内訳を出す（もう一度押すと閉じる）
@@ -6840,26 +6919,20 @@ export class App {
     }).join('');
     const scaleOptions = DXF_SCALES.map((n) => `<option value="${n}"${n === this.dxfScale ? ' selected' : ''}>1/${n}</option>`).join('');
     const scale = this.scene?.scales[0] ?? 1;
-    const rows: string[] = [
-      `<dl class="kv">`,
+    const summary: string[] = [
       `<dt>ファイル</dt><dd>${escapeHtml(info.name)}</dd>`,
       `<dt>形式</dt><dd>${escapeHtml(info.formatLabel)}</dd>`,
       `<dt>図形</dt><dd>${escapeHtml(counts.join(' ／ ') || 'なし')}</dd>`,
-      `<dt>読み込み</dt><dd>${Math.round(info.parseMs)} ms</dd>`,
-      `</dl>`,
-      this.loadResultRows(),
     ];
-    if (info.warnings.length) rows.push(`<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>`);
-    rows.push(
+    const rows: string[] = [
       '<div class="group-list"><div class="sub">計測の単位と縮尺</div>',
       '<label class="group-row">図面の単位<select id="dxf-unit" class="dxf-select">' + unitOptions + '</select></label>',
       '<label class="group-row">縮尺<select id="dxf-scale" class="dxf-select">' + scaleOptions + '</select></label>',
       `<p class="sub">図面の 1 単位を ${escapeHtml(formatScale(scale))} mm として測ります。`
         + '用紙の大きさで描いた図面は、図面の縮尺を選んでください</p>',
       '</div>',
-      ABOUT_LINKS,
-    );
-    body.innerHTML = this.infoHowto() + rows.join('');
+    ];
+    body.innerHTML = this.infoSheet(rows, summary, info);
     const change = (): void => {
       const scene = this.scene;
       const current = this.info;
@@ -6886,19 +6959,14 @@ export class App {
     const counts = Object.entries(info.extraCounts ?? {})
       .filter(([k, n]) => n > 0 && SXF_KIND_NAMES[k])
       .map(([k, n]) => `${SXF_KIND_NAMES[k]} ${n.toLocaleString()}`);
-    const rows: string[] = [
-      `<dl class="kv">`,
+    const summary: string[] = [
       `<dt>ファイル</dt><dd>${escapeHtml(info.name)}</dd>`,
       `<dt>形式</dt><dd>${escapeHtml(info.formatLabel)}</dd>`,
       info.memo.trim() ? `<dt>図面名</dt><dd>${escapeHtml(info.memo.trim())}</dd>` : '',
       info.paperLabel ? `<dt>用紙</dt><dd>${escapeHtml(info.paperLabel)}</dd>` : '',
       `<dt>図形</dt><dd>${escapeHtml(counts.join(' ／ ') || 'なし')}</dd>`,
-      `<dt>読み込み</dt><dd>${Math.round(info.parseMs)} ms</dd>`,
-      `</dl>`,
-      this.loadResultRows(),
     ];
-    if (info.warnings.length) rows.push(`<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>`);
-    rows.push('<div class="group-list"><div class="sub">計測に使う縮尺</div>');
+    const rows = ['<div class="group-list"><div class="sub">計測に使う縮尺</div>'];
     rows.push(
       `<div class="group-row pick${this.manualScale ? '' : ' active'}" data-auto="1">`
       + '<span>自動（点が乗った部分図の縮尺）</span><span></span></div>',
@@ -6911,8 +6979,8 @@ export class App {
         + `<span>${escapeHtml(slot.label)}</span><span>1/${formatScale(slot.scale)}</span></div>`,
       );
     }
-    rows.push('</div>', ABOUT_LINKS);
-    body.innerHTML = this.infoHowto() + rows.join('');
+    rows.push('</div>');
+    body.innerHTML = this.infoSheet(rows, summary, info);
     this.bindScalePicks(body);
   }
 
@@ -6934,7 +7002,26 @@ export class App {
     }
   }
 
-  /** 図面情報の上に出す「使い方を見る」。図面情報を書き直しても、開いていれば開いたままにする */
+  /**
+   * 図面情報の並び：計測に使う縮尺 → 図面のあらまし → 注意 → 読み込みのくわしい情報（たたむ）→ 使い方 → 案内。
+   * くわしい情報は、開いていれば書き直しても開いたまま。表示していない図形があるときは、数が隠れないよう初めから開く
+   */
+  private infoSheet(scale: string[], summary: string[], info: LoadedInfo): string {
+    const kept = document.getElementById('info-more');
+    const open = kept ? kept.hasAttribute('open') : !!this.scene?.missing;
+    return [
+      ...scale,
+      '<dl class="kv">', ...summary, '</dl>',
+      info.warnings.length ? `<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>` : '',
+      `<details id="info-more" class="howto info-howto"${open ? ' open' : ''}><summary>読み込みのくわしい情報</summary>`,
+      this.loadResultRows(),
+      '</details>',
+      this.infoHowto(),
+      ABOUT_LINKS,
+    ].join('');
+  }
+
+  /** 図面情報の「使い方を見る」。図面情報を書き直しても、開いていれば開いたままにする */
   private infoHowto(): string {
     const open = document.getElementById('info-howto')?.hasAttribute('open');
     return open ? INFO_HOWTO.replace('<details ', '<details open ') : INFO_HOWTO;
@@ -6984,6 +7071,7 @@ export class App {
     return [
       '<div class="sub load-result-head">読み込んだ結果</div>',
       '<dl class="kv">',
+      `<dt>読み込みの時間</dt><dd>${Math.round(this.info?.parseMs ?? 0)} ms</dd>`,
       `<dt>ファイル容量</dt><dd>${formatBytes(this.info?.fileBytes ?? this.shownSize)}</dd>`,
       `<dt>部品の配置数</dt><dd>${placed.toLocaleString()} 個${m ? 'まで' : ''}（部品の中の配置も含む）${open}</dd>`,
       `<dt>展開後の図形数</dt><dd>${scene.entities.count.toLocaleString()} 個${m ? 'まで' : ''}${open}</dd>`,
@@ -7010,24 +7098,16 @@ export class App {
     }
     const c = info.counts;
     const paper = PAPER_NAMES[info.paperSize] || `#${info.paperSize}`;
-    const rows: string[] = [
-      `<dl class="kv">`,
+    const summary: string[] = [
       `<dt>ファイル</dt><dd>${escapeHtml(info.name)}</dd>`,
       `<dt>バージョン</dt><dd>Jw_cad ${(info.version / 100).toFixed(2)}</dd>`,
       `<dt>用紙</dt><dd>${paper}</dd>`,
       info.memo.trim() ? `<dt>メモ</dt><dd>${escapeHtml(info.memo.trim())}</dd>` : '',
       `<dt>図形</dt><dd>線 ${c.lines.toLocaleString()} ／ 円弧 ${c.arcs.toLocaleString()} ／ 文字 ${c.texts.toLocaleString()}</dd>`,
       `<dt></dt><dd>寸法 ${c.dims.toLocaleString()} ／ ソリッド ${c.solids.toLocaleString()} ／ 点 ${c.points.toLocaleString()}</dd>`,
-      `<dt>読み込み</dt><dd>${Math.round(info.parseMs)} ms</dd>`,
-      `</dl>`,
-      this.loadResultRows(),
     ];
-    if (info.warnings.length) {
-      rows.push(`<p class="sub">${escapeHtml(info.warnings.join(' / '))}</p>`);
-    }
-
     // 「自動」は区間ごとに点が乗った図形の縮尺で測る。グループを選ぶとすべての区間をその縮尺で測る
-    rows.push('<div class="group-list"><div class="sub">計測に使う縮尺</div>');
+    const rows = ['<div class="group-list"><div class="sub">計測に使う縮尺</div>'];
     rows.push(
       `<div class="group-row pick${this.manualScale ? '' : ' active'}" data-auto="1">` +
       '<span>自動（点が乗った図形の縮尺）</span><span></span></div>',
@@ -7047,8 +7127,7 @@ export class App {
       );
     }
     rows.push('</div>');
-    rows.push(ABOUT_LINKS);
-    body.innerHTML = this.infoHowto() + rows.join('');
+    body.innerHTML = this.infoSheet(rows, summary, info);
     this.bindScalePicks(body);
   }
 }

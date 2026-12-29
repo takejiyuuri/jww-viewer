@@ -35,11 +35,30 @@ export interface MeasureInk {
   label: string;
   /** 印の中の塗り */
   dot: string;
+  /** 線と印の濃いふち。明るい色が白い背景に埋もれるときだけ付ける（黒い背景と、白背景での黒には無い） */
+  edge?: string;
 }
+
+/** 白い背景で、線と印に付けるふちの色。白との差は約 15.7（ふちが無いと、いちばん薄い色で 1.5） */
+export const LIGHT_EDGE = '#12262a';
 
 function rgba(hex: string, a: number): string {
   const v = parseInt(hex.slice(1), 16);
   return `rgba(${(v >> 16) & 255}, ${(v >> 8) & 255}, ${v & 255}, ${a})`;
+}
+
+/** 白い背景の上の色：濃いふちを付け、透かさずに描く。札の地も透かさない */
+function edgedInk(hex: string): MeasureInk {
+  return {
+    stroke: hex,
+    line: hex,
+    guide: rgba(hex, 0.38),
+    fill: rgba(hex, 0.16),
+    text: hex,
+    label: '#16181f',
+    dot: 'rgba(11,12,16,0.65)',
+    edge: LIGHT_EDGE,
+  };
 }
 
 export function measureColor(id: string): MeasureColor {
@@ -48,6 +67,7 @@ export function measureColor(id: string): MeasureColor {
 
 export function measureInk(id: string, background: Background): MeasureInk {
   const hex = measureColor(id).hex;
+  if (hex && background === 'light') return edgedInk(hex);
   if (hex) {
     return {
       stroke: hex,
@@ -87,7 +107,7 @@ export function measureInk(id: string, background: Background): MeasureInk {
  */
 export const RECORD_COLOR = '#5eead4';
 
-export const RECORD_INK: MeasureInk = {
+const RECORD_INK: MeasureInk = {
   stroke: RECORD_COLOR,
   line: rgba(RECORD_COLOR, 0.9),
   guide: rgba(RECORD_COLOR, 0.38),
@@ -96,3 +116,9 @@ export const RECORD_INK: MeasureInk = {
   label: 'rgba(11,12,16,0.9)',
   dot: 'rgba(11,12,16,0.65)',
 };
+const RECORD_INK_LIGHT = edgedInk(RECORD_COLOR);
+
+/** 札を押して見せている記録の色一式 */
+export function recordInk(background: Background): MeasureInk {
+  return background === 'light' ? RECORD_INK_LIGHT : RECORD_INK;
+}

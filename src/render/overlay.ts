@@ -4,7 +4,7 @@ import { circlePoints, samePoint, type Axis, type SnapResult } from '../measure/
 import {
   formatAngle, formatArea, formatLength, formatVolume, measureAngles, measureArea, measureLengths, polygonCenter, snapLabel,
 } from '../measure/measure.ts';
-import { RECORD_COLOR, RECORD_INK, type MeasureInk } from '../measure/colors.ts';
+import { RECORD_COLOR, recordInk, type MeasureInk } from '../measure/colors.ts';
 import type { Background } from './theme.ts';
 import { drawOrdinates, type OrdinateLayer } from '../ruishin/draw.ts';
 
@@ -130,6 +130,26 @@ const BACK_INK: MeasureInk = {
   dot: 'rgba(11,12,16,0.65)',
 };
 
+/**
+ * 札の種類。note＝図面の上の控えめな名前（吸着先・「前の範囲」）、value＝辺や頂点ごとの値、
+ * main＝いちばん見たい値（面積・体積、最後の角度、白い背景では 1 区間だけの距離も）
+ */
+type PillKind = 'note' | 'value' | 'main';
+
+/** 札の字と大きさ（CSS ピクセル）。白い背景は屋外で使うことが多いので、値を大きく太くする */
+const PILL: Record<Background, Record<PillKind, { px: number; weight: number; pad: number; h: number }>> = {
+  dark: {
+    note: { px: 12, weight: 400, pad: 12, h: 20 },
+    value: { px: 12, weight: 400, pad: 12, h: 20 },
+    main: { px: 14, weight: 600, pad: 18, h: 26 },
+  },
+  light: {
+    note: { px: 12, weight: 400, pad: 12, h: 20 },
+    value: { px: 14, weight: 600, pad: 14, h: 24 },
+    main: { px: 17, weight: 700, pad: 20, h: 32 },
+  },
+};
+
 export class Overlay {
   private ctx: CanvasRenderingContext2D;
   private w = 0;
@@ -223,7 +243,7 @@ export class Overlay {
     }
 
     // 札を押して見せている記録。いま測っているものより下に描き、記録の色で見分ける
-    if (s.focus) this.drawMeasure(view, s.focus, null, k, RECORD_INK, -1);
+    if (s.focus) this.drawMeasure(view, s.focus, null, k, recordInk(this.background), -1);
     // 記録の札。線は引かず、番号だけを図面の上に浮かべる
     for (const b of s.badges) this.badge(b.x * k, b.y * k, b.label, k, b.focused);
 
@@ -406,7 +426,7 @@ export class Overlay {
    * 拡大鏡が小さくて枠の中に入れると中心（指の位置）を隠すときは、枠のすぐ外（下、入らなければ上）に出す
    */
   private magnifierLabel(text: string, x: number, y: number, size: number, markY: number | null, k: number): void {
-    const { h } = this.pillSize(text, k, false);
+    const { h } = this.pillSize(text, k, 'note');
     const pad = 6 * k;
     /** 中心の十字（±10px）とその縁取りを避ける幅 */
     const centerHalf = 13 * k;
@@ -430,7 +450,7 @@ export class Overlay {
     }
     // 地の色は今の名前（吸着点の上）と同じ濃い半透明。暗い背景でも見分けられるよう、拡大鏡の枠と同じ色で縁取る
     this.pill(x + size / 2, ly, text, k, null);
-    const { w } = this.pillSize(text, k, false);
+    const { w } = this.pillSize(text, k, 'note');
     this.magnifierLabelBox = { x: x + size / 2 - w / 2, y: ly - h / 2, w, h, text, inside: ly > y && ly < y + size };
     const ctx = this.ctx;
     ctx.strokeStyle = INK[this.background].frame;
@@ -463,19 +483,17 @@ export class Overlay {
 
     // 測線。囲むときの最後の点から最初の点へ戻る辺は点線にして、置いた辺と見分ける
     if (pts.length >= 2) {
-      ctx.strokeStyle = ink.line;
-      ctx.lineWidth = 2 * k;
       ctx.setLineDash([]);
       ctx.beginPath();
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-      ctx.stroke();
+      this.strokeLine(ink, k);
       if (closed) {
         ctx.setLineDash([7 * k, 6 * k]);
         ctx.beginPath();
         ctx.moveTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
         ctx.lineTo(pts[0][0], pts[0][1]);
-        ctx.stroke();
+        this.strokeLine(ink, k);
         ctx.setLineDash([]);
       }
     }
@@ -495,7 +513,26 @@ export class Overlay {
         if (!(edges[i] > 1e-6)) continue;
         const a = pts[i];
         const b = pts[(i + 1) % n];
-        this.pill((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, formatLength(edges[i]), k, ink);
+        const text = formatLength(edges[i]);
+        let mx = (a[0] + b[0]) / 2;
+        let my = (a[1] + b[1]) / 2;
+        // 白い背景では、1 区間だけの距離を大きく出す。両端の印に重なって読めなくなる短い線では、線の下（縦の線は右）へ逃がす
+        const main = edges.length === 1 && this.background === 'light';
+        if (main) {
+          const { w, h } = this.pillSize(text, k, 'main');
+          const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+          let nx = -(b[1] - a[1]) / len;
+          let ny = (b[0] - a[0]) / len;
+          if (ny < -1e-6 || (Math.abs(ny) <= 1e-6 && nx < 0)) [nx, ny] = [-nx, -ny];
+          // 札が線に沿って占める長さ（片側）。印の外側（ふちまで約 11px）が札に入るか
+          const along = Math.min(Math.abs(ny) > 1e-6 ? w / 2 / Math.abs(ny) : Infinity, Math.abs(nx) > 1e-6 ? h / 2 / Math.abs(nx) : Infinity);
+          if (len / 2 - 11 * k < along) {
+            const off = (Math.abs(nx) * w + Math.abs(ny) * h) / 2 + 14 * k;
+            mx += nx * off;
+            my += ny * off;
+          }
+        }
+        this.pill(mx, my, text, k, ink, main ? 'main' : 'value');
       }
     }
 
@@ -511,8 +548,21 @@ export class Overlay {
       const c = polygonCenter(s.points);
       const [cx, cy] = this.toScreen(view, c.x, c.y);
       const text = s.mode === 'volume' ? formatVolume(m.area * s.height) : formatArea(m.area);
-      this.pill(cx, cy, text, k, ink, true);
+      this.pill(cx, cy, text, k, ink, 'main');
     }
+  }
+
+  /** 作ってある道筋を計測の線として引く。濃いふちのある色（白い背景）では、先に太いふちを引いてから重ねる */
+  private strokeLine(ink: MeasureInk, k: number): void {
+    const ctx = this.ctx;
+    if (ink.edge) {
+      ctx.strokeStyle = ink.edge;
+      ctx.lineWidth = 7 * k;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = ink.line;
+    ctx.lineWidth = (ink.edge ? 3 : 2) * k;
+    ctx.stroke();
   }
 
   /**
@@ -777,8 +827,13 @@ export class Overlay {
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = ink.dot;
     ctx.fill();
+    if (ink.edge) {
+      ctx.strokeStyle = ink.edge;
+      ctx.lineWidth = 6 * k;
+      ctx.stroke();
+    }
     ctx.strokeStyle = ink.stroke;
-    ctx.lineWidth = (strong ? 2.4 : 1.8) * k;
+    ctx.lineWidth = (strong || ink.edge ? 2.4 : 1.8) * k;
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(x - r * 0.55, y);
@@ -790,7 +845,7 @@ export class Overlay {
 
   /**
    * 数字などのラベル。ink が null なら控えめな色（吸着先の種類）。
-   * big は面積・体積の値で、辺の長さより大きく太く、縁も付けて目立たせる
+   * main はいちばん見たい値で、辺の長さより大きく太く、縁も付けて目立たせる
    */
   /**
    * 角度の弧と札。頂点ごとに、狭い側（180° 以下）の 2 辺のあいだへ弧を描き、その真ん中の向きの少し外に角度を出す。
@@ -813,42 +868,40 @@ export class Overlay {
       let d = a1 - a0;
       while (d <= -Math.PI) d += 2 * Math.PI;
       while (d > Math.PI) d -= 2 * Math.PI;
-      ctx.strokeStyle = INK[this.background].halo;
-      ctx.lineWidth = 4 * k;
       ctx.beginPath();
       ctx.arc(vx, vy, r, a0, a0 + d, d < 0);
-      ctx.stroke();
-      ctx.strokeStyle = ink.line;
-      ctx.lineWidth = 2 * k;
-      ctx.stroke();
+      if (!ink.edge) {
+        ctx.strokeStyle = INK[this.background].halo;
+        ctx.lineWidth = 4 * k;
+        ctx.stroke();
+      }
+      this.strokeLine(ink, k);
       // 札は弧の外側へ、札の端が弧から少し離れる所まで出す（札で弧を隠さないように）
       const mid = a0 + d / 2;
       const text = formatAngle(deg);
-      const big = i === pts.length - 2;
-      const { w, h } = this.pillSize(text, k, big);
+      const kind: PillKind = i === pts.length - 2 ? 'main' : 'value';
+      const { w, h } = this.pillSize(text, k, kind);
       const c = Math.abs(Math.cos(mid)), sn = Math.abs(Math.sin(mid));
       const reach = Math.min(c > 1e-6 ? w / 2 / c : Infinity, sn > 1e-6 ? h / 2 / sn : Infinity);
       const off = r + 6 * k + reach;
-      this.pill(vx + Math.cos(mid) * off, vy + Math.sin(mid) * off, text, k, ink, big);
+      this.pill(vx + Math.cos(mid) * off, vy + Math.sin(mid) * off, text, k, ink, kind);
     }
   }
 
   /** 札の大きさ（デバイスピクセル）。札の字体もここで決める */
-  private pillSize(text: string, k: number, big: boolean): { w: number; h: number } {
-    const ctx = this.ctx;
-    ctx.font = big
-      ? `600 ${14 * k}px -apple-system, "Hiragino Sans", system-ui, sans-serif`
-      : `${12 * k}px -apple-system, "Hiragino Sans", system-ui, sans-serif`;
-    return { w: ctx.measureText(text).width + (big ? 18 : 12) * k, h: (big ? 26 : 20) * k };
+  private pillSize(text: string, k: number, kind: PillKind): { w: number; h: number } {
+    const p = PILL[this.background][kind];
+    this.ctx.font = `${p.weight === 400 ? '' : `${p.weight} `}${p.px * k}px -apple-system, "Hiragino Sans", system-ui, sans-serif`;
+    return { w: this.ctx.measureText(text).width + p.pad * k, h: p.h * k };
   }
 
-  private pill(x: number, y: number, text: string, k: number, ink: MeasureInk | null, big = false): void {
+  private pill(x: number, y: number, text: string, k: number, ink: MeasureInk | null, kind: PillKind = 'note'): void {
     const ctx = this.ctx;
-    const { w, h } = this.pillSize(text, k, big);
+    const { w, h } = this.pillSize(text, k, kind);
     ctx.fillStyle = ink ? ink.label : 'rgba(0,0,0,0.7)';
     this.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
     ctx.fill();
-    if (big && ink) {
+    if (kind === 'main' && ink) {
       ctx.strokeStyle = ink.stroke;
       ctx.lineWidth = 1.5 * k;
       ctx.stroke();

@@ -6,7 +6,7 @@ name: 計測の記録の保存の検査（作業用）
 on:
   push:
     branches: ['feature/170-records*']
-    paths: ['src/records/**', 'src/main.ts', 'src/style.css', 'index.html', 'tools/*rec*', '.github/workflows/recstore-sim.yml']
+    paths: ['src/records/**', 'src/main.ts', 'src/style.css', 'src/render/overlay.ts', 'index.html', 'tools/*rec*', 'tools/e2e-small.mjs', '.github/workflows/recstore-sim.yml']
 
 permissions:
   contents: read
@@ -56,3 +56,4 @@ jobs:
       - run: node tools/verify-recstore.ts
       - run: E2E_BROWSER=webkit node tools/e2e-recstore.mjs 基本 起点とDXF 二つの窓 強制終了 削除中の強制終了 遠い図面 読めた所だけ 先に閉じる 組み合わせ 上限 読めない記録
       - run: E2E_BROWSER=webkit node tools/e2e-recui.mjs
+      - run: E2E_BROWSER=webkit node tools/e2e-small.mjs
