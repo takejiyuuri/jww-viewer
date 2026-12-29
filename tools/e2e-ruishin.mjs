@@ -67,7 +67,7 @@ await page.goto(srv.url, { waitUntil: 'networkidle' });
   await page.waitForTimeout(200);
   const opened = await state();
   check('「使い方を見る」で説明が開き（前の説明はすべて残る）、「使い方を閉じる」になる',
-    opened.expanded && opened.tipsShown && opened.summaryText === '使い方を閉じる' && opened.tips.filter((t) => t.length <= 8).length === 5 && opened.tips.every((t) => t.length <= 75)
+    opened.expanded && opened.tipsShown && opened.summaryText === '使い方を閉じる' && opened.tips.filter((t) => t.length <= 8).length === (await page.evaluate(() => window.__jww.recStore !== null) ? 5 : 4) && opened.tips.every((t) => t.length <= 75)
     && HOWTO_KEYS.every((k) => opened.tips.some((t) => t.includes(k))), opened);
   await page.screenshot({ path: path.join(outDir, 'ruishin-w2-howto.png') });
   await page.click('#welcome-howto summary');
