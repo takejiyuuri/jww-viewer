@@ -169,8 +169,14 @@ export class FileRecordStore implements RecordStore {
     await this.put(next);
     // 消した記録が 1 つ前の側に残らないよう、消したときはもう片方も書く（1 つ目が入ったことを確かめたあとなので、途中で終わってもよい）。
     // 2 つとも書いて読み直しが合うまで戻らない＝片方だけでは「残せた」にならない（D-225 の審査の 2）
-    if (change.del.size > 0) await this.put(next);
+    if (change.del.size > 0 || change.drop.size > 0) await this.put(next);
     return refused;
+  }
+
+  async marks(id: string): Promise<{ gone: readonly GoneMark[]; goneEdge: number }> {
+    if (!this.live.has(id)) await this.load(id);
+    const { gone, goneEdge } = this.live.get(id) ?? { gone: [], goneEdge: 0 };
+    return { gone, goneEdge };
   }
 
   /** 今の記録が入っていない側へ書き、読み直して確かめてから、そちらを今の側にする */
@@ -220,22 +226,19 @@ export class FileRecordStore implements RecordStore {
   }
 }
 
-/** 記録を置くフォルダ（アプリ専用の Library の中。「ファイル」アプリには出ず、端末のバックアップには入る） */
-const DIR = 'MeasureRecords';
-
-/** iPhone アプリのファイル */
-export async function nativeFiles(): Promise<FileOps> {
+/** iPhone アプリのファイル。dir は置くフォルダ（アプリ専用の Library の中。「ファイル」アプリには出ず、端末のバックアップには入る） */
+export async function nativeFiles(dir = 'MeasureRecords'): Promise<FileOps> {
   const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
-  const at = (name: string) => ({ path: `${DIR}/${name}`, directory: Directory.Library });
+  const at = (name: string) => ({ path: `${dir}/${name}`, directory: Directory.Library });
   let made = false;
   return {
     async list() {
       if (!made) {
         // もうあれば失敗するが、それでよい（本当に作れなかったときは下の readdir が失敗して伝わる）
-        await Filesystem.mkdir({ path: DIR, directory: Directory.Library, recursive: true }).catch(() => {});
+        await Filesystem.mkdir({ path: dir, directory: Directory.Library, recursive: true }).catch(() => {});
         made = true;
       }
-      return (await Filesystem.readdir({ path: DIR, directory: Directory.Library })).files.map((f) => ({ name: f.name, size: f.size }));
+      return (await Filesystem.readdir({ path: dir, directory: Directory.Library })).files.map((f) => ({ name: f.name, size: f.size }));
     },
     async read(name, length) {
       const r = await Filesystem.readFile({ ...at(name), encoding: Encoding.UTF8, ...(length ? { offset: 0, length } : {}) });
@@ -246,7 +249,7 @@ export async function nativeFiles(): Promise<FileOps> {
       await Filesystem.writeFile({ ...at(name), data: text, encoding: Encoding.UTF8, recursive: true });
     },
     async rename(from, to) {
-      await Filesystem.rename({ from: `${DIR}/${from}`, to: `${DIR}/${to}`, directory: Directory.Library, toDirectory: Directory.Library });
+      await Filesystem.rename({ from: `${dir}/${from}`, to: `${dir}/${to}`, directory: Directory.Library, toDirectory: Directory.Library });
     },
     async remove(name) {
       await Filesystem.deleteFile(at(name));

@@ -30,11 +30,11 @@ interface Job {
 
 /** 端末に残っていた中身に、まだ書いていない分（読み終える前に足した・消した・直した分）を合わせる */
 function merged(old: RecordDoc, job: Job): RecordDoc {
-  const { put, del, back } = job.change;
+  const { put, del, back, drop } = job.change;
   // ほかの窓で消した記録は、画面に残っていても合わせない（「元に戻す」で戻したものは別）
   const gone = new Set(old.gone.map((m) => m[0]).filter((u) => !back.has(u)));
   const now = new Map(job.doc.records.map((r) => [r.uid, r]));
-  const base = old.records.filter((r) => !del.has(r.uid)).map((r): SavedRecord => (put.has(r.uid) ? { ...(now.get(r.uid) ?? r), no: r.no } : r));
+  const base = old.records.filter((r) => !del.has(r.uid) && !drop.has(r.uid)).map((r): SavedRecord => (put.has(r.uid) ? { ...(now.get(r.uid) ?? r), no: r.no } : r));
   const m = mergeRecords(base, job.doc.records.filter((r) => !gone.has(r.uid)), Math.max(old.nextNo, job.doc.nextNo));
   return { ...job.doc, records: m.records, nextNo: m.nextNo, origins: [...newOrigins(old.origins, job.doc.origins), ...job.doc.origins] };
 }
