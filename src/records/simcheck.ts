@@ -4,6 +4,7 @@
  */
 import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { formatLength, measureLengths } from '../measure/measure.ts';
 import { Inbox } from '../share/inbox.ts';
 import { makePack, openPack, packName, type SharedRecord } from '../share/pack.ts';
 import { clearShared, nativeShare, shareFiles, type Sent } from '../share/send.ts';
@@ -233,7 +234,13 @@ async function share(): Promise<unknown> {
   const real = await shareFiles();
   const id = 'a1'.repeat(32);
   const from = { name: '佐藤', id: '0123456789ab' };
-  const records = [1, 2, 3].map((n) => { const { no, ...r } = rec(n); return { ...r, by: '佐藤', byNo: no, byId: from.id } as SharedRecord; });
+  // 読む側は値を点から計算し直すので、点と合う値にする
+  const records = [1, 2, 3].map((n) => {
+    const { no, ...r } = rec(n);
+    const points = [0, 1].map((i) => ({ x: 12.345678901 + i * 80.0085 * n, y: -98.7654321, glayer: 0, kind: 'endpoint' as const, scale: 50 }));
+    const raw = measureLengths(points, 50, false).total;
+    return { ...r, mode: 'length', points, raw, value: formatLength(raw), detail: '端点 → 端点', by: '佐藤', byNo: no, byId: from.id } as SharedRecord;
+  });
   for (const mb of [1, 100]) {
     const drawing = new ArrayBuffer(mb * 1048576 + 1);
     const v = new Uint32Array(drawing, 0, mb * 262144);

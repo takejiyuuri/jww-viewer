@@ -126,6 +126,18 @@ const groups = {
     for (const [name, btn, id] of SHEET) {
       const open = async () => { if (!await shown(page, id)) await page.click(`#${btn}`); await page.waitForTimeout(250); };
       const grip = async () => { const r = await box(page, `#${id} .sheet-head`); return [r.x + r.w * 0.45, r.y + r.h / 2]; };
+      // 見出しのボタンの上から始めても、下へずらせば閉じ、少しだけなら戻るだけで、どちらもボタンは押されない。押すだけなら今までどおり
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      for (const sel of await page.evaluate((id) => [...document.querySelectorAll(`#${id} .sheet-head button`)].filter((b) => b.offsetWidth > 0).map((b) => b.id).filter(Boolean), id).then(async (l) => (l.length ? l : (await open(), page.evaluate((id) => [...document.querySelectorAll(`#${id} .sheet-head button`)].filter((b) => b.offsetWidth > 0).map((b) => b.id).filter(Boolean), id))))) {
+        await open();
+        const look = () => page.evaluate((id) => [document.getElementById('share-panel').classList.contains('hidden'), !!document.querySelector('#records-panel .rec-check'), document.getElementById(id).style.transform], id);
+        const r = await box(page, `#${sel}`), p = [r.x + r.w / 2, r.y + r.h / 2], before = await look();
+        await swipe(page, p, [p[0], p[1] + 30]);
+        const stay = await shown(page, id) && same(await look(), before);
+        await swipe(page, p, [p[0], p[1] + 130]);
+        await page.waitForTimeout(250);
+        check(`${name}：ボタン（${sel}）の上から下へずらすと閉じ、少しだけなら戻る。ボタンは押されない`, stay && !await shown(page, id) && same(await look(), before), { stay, before, after: await look() });
+      }
       const steady = () => page.evaluate((id) => document.getElementById(id).style.transform === '', id);
       await open();
       let [x, y] = await grip();

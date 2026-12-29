@@ -81,7 +81,10 @@
   #records-panel.rec-plus .sheet-body { padding-top: 2px; }
 }
 @media (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
-  #records-panel.rec-plus .sheet-head { padding-left: 12px; padding-right: 12px; gap: 6px; }
+  /* 見出しの 3 つのボタン（共有・選ぶ・閉じる）を詰めて「計測の記録」を切らさず、上下も詰めて一覧に回す */
+  #records-panel.rec-plus .sheet-head { padding: 3px 8px 1px 10px; gap: 6px; }
+  #records-panel.rec-plus .sheet-head-end { gap: 4px; }
+  #records-panel.rec-plus .sheet-head-end .chip { padding-left: 9px; padding-right: 9px; min-width: 44px; min-height: 44px; font-size: 12px; }
   #records-panel.rec-plus .sheet-head strong { font-size: 13px; }
 }
 

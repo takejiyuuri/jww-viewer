@@ -58,9 +58,3 @@
   .share-foot { padding: 6px 12px 8px; }
   .share-foot .pill { min-height: 44px; }
 }
-/* 横向きの iPhone SE では、見出しの 3 つのボタンを詰めて「計測の記録」を切らさない */
-@media (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
-  #records-panel.rec-plus .sheet-head { padding-left: 10px; padding-right: 8px; }
-  #records-panel.rec-plus .sheet-head-end { gap: 4px; }
-  #records-panel.rec-plus .sheet-head-end .chip { padding-left: 9px; padding-right: 9px; min-width: 44px; font-size: 12px; }
-}

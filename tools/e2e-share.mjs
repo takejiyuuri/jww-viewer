@@ -4,6 +4,8 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { unitlessDxf } from './dxf-synth.mjs';
+import { makeJww } from './jww-synth.mjs';
+import { basicSfc } from './sxf-synth.mjs';
 import { A, B, REV, check, del, file, hint, idle, launch, live, nameIt, openFile, openList, profile, record, runGroups, same, serve, settled, shown, visit } from './rec-kit.mjs';
 import { measureArea, measureLengths, formatArea, formatLength } from '../src/measure/measure.ts';
 import { drawingId } from '../src/records/identity.ts';
@@ -514,6 +516,135 @@ const groups = {
     await page.click('#rec-pick');
     check('合わせて合計すると、単位・縮尺の違う記録が入っていると知らせる', (await text(page, 'rec-sum')).includes('単位・縮尺の違う記録が入っています'), await text(page, 'rec-sum'));
     await ctx.close();
+  },
+
+  // 遠い図面（座標の補正の入・切が 2 台で違うとき）と、SXF
+  async 遠い図面() {
+    const F = [160000, -120000];
+    const far = file('敷地.jww', makeJww({ scale: 50, entities: [{ line: [F[0], F[1], F[0] + 200, F[1]] }, { line: [F[0] + 200, F[1], F[0] + 200, F[1] + 120] }, { line: [F[0], F[1] + 120, F[0], F[1]] }] }));
+    const look = (page) => page.evaluate(() => {
+      const a = window.__jww, o = a.scene.origin ?? [0, 0];
+      return { moved: !!a.scene.origin, recs: a.records.map((r) => ({ value: r.value, raw: r.raw, out: !!r.outside || !!r.unsure, pts: r.points.map((p) => [p.x + o[0], p.y + o[1]]) })) };
+    });
+    for (const [mine, theirs] of [[false, true], [true, false]]) {
+      const open = async (on) => { const x = await launch(profile()); await x.page.evaluate((v) => localStorage.setItem('jww-viewer:dev-stage5', JSON.stringify({ farShift: v })), on); await setMe(x.page, '佐藤'); return x; };
+      const a = await open(mine);
+      await openFile(a.page, far);
+      await a.page.evaluate((F) => {
+        const a = window.__jww;
+        a.ortho = false;
+        const o = a.scene.origin ?? [0, 0];
+        const hit = (x, y) => a.snapIndex.query(x + F[0] - o[0], y + F[1] - o[1], 0.5);
+        a.addPoint(hit(0, 0)); a.addPoint(hit(200, 0)); a.recordMeasure();
+        a.addPoint(hit(200, 0)); a.addPoint(hit(200, 120)); a.recordMeasure();
+      }, F);
+      await idle(a.page);
+      const from = await look(a.page);
+      await openList(a.page);
+      await a.page.click('#rec-share');
+      const f = await save(a.page, () => act(a.page, 'go', 'save'));
+      const b = await open(theirs);
+      await drop(b.page, f);
+      await waitText(b.page, '届きました');
+      await act(b.page, 'yes');
+      await count(b.page, 2);
+      const to = await look(b.page);
+      const w = (m) => (m ? '入' : '切');
+      check(`遠い図面：座標の補正「${w(mine)}」から「${w(theirs)}」の端末へ渡しても、値と丸める前の値は同じで、同じ所に出る（ずれ 0.000001mm 未満）`,
+        from.moved === mine && to.moved === theirs && from.recs.length === 2 && to.recs.every((r, i) => !r.out && r.value === from.recs[i].value && Math.abs(r.raw - from.recs[i].raw) < 1e-6 && r.pts.every((p, j) => Math.hypot(p[0] - from.recs[i].pts[j][0], p[1] - from.recs[i].pts[j][1]) < 1e-6)), { from, to });
+      await a.ctx.close();
+      await b.ctx.close();
+    }
+  },
+
+  async SXF() {
+    const f = file('A1平面図.sfc', basicSfc());
+    const a = await launch(profile());
+    await setMe(a.page, '佐藤');
+    await openFile(a.page, f);
+    // 1/100 の部分図の中の点と、用紙の点。縮尺は図面のまま自動
+    await a.page.evaluate(() => {
+      const a = window.__jww;
+      a.ortho = false;
+      const b = a.scene.bounds, r = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+      const got = new Map();
+      for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) { const h = a.snapIndex.query(b.minX + (b.maxX - b.minX) * i / 40, b.minY + (b.maxY - b.minY) * j / 40, r / 40); if (h?.kind === 'endpoint') { const k = h.glayer; if (!got.has(k)) got.set(k, new Map()); got.get(k).set(`${h.x},${h.y}`, h); } }
+      for (const m of got.values()) { const p = [...m.values()]; if (p.length < 2) continue; a.addPoint(p[0]); a.addPoint(p.at(-1)); a.recordMeasure(); }
+    });
+    await idle(a.page);
+    const pick = (page) => page.evaluate(() => window.__jww.records.map((r) => [r.value, r.raw, r.scaleText, !!r.outside, !!r.unsure, r.points.map((p) => [p.x, p.y])]));
+    const mine = await pick(a.page);
+    await openList(a.page);
+    await a.page.click('#rec-share');
+    const z = await save(a.page, () => act(a.page, 'go', 'save'));
+    const b = await launch(profile());
+    await drop(b.page, z);
+    await waitText(b.page, '届きました');
+    await act(b.page, 'yes');
+    await count(b.page, mine.length);
+    check(`SXF：${mine.length} 件が、同じ値・同じ縮尺・同じ所に入る`, mine.length >= 1 && same(await pick(b.page), mine) && mine.every((r) => !r[3] && !r[4]), { mine, got: await pick(b.page) });
+    await a.ctx.close();
+    await b.ctx.close();
+  },
+
+  // 途中で切れた図面（「読めた所だけ見る」で開いて測ったもの）を渡す。元のファイルは変えずに渡し、受け取った側でも同じ窓で確かめてから開く
+  async 読めた所だけ() {
+    const all = makeJww({ scale: 50, entities: [{ line: [0, 0, 200, 0] }, { line: [200, 0, 200, 120] }, { line: [200, 120, 0, 120] }, { line: [0, 120, 0, 0] },
+      ...Array.from({ length: 400 }, (_, i) => ({ line: [(i % 40) * 5, 130 + Math.floor(i / 40) * 5, (i % 40) * 5 + 4, 130 + Math.floor(i / 40) * 5] }))] });
+    const cut = file('途中まで.jww', all.slice(0, Math.floor(all.length * 0.9)));
+    const a = await launch(profile());
+    await setMe(a.page, '佐藤');
+    await drop(a.page, cut);
+    await a.page.click('#partial-open');
+    await settled(a.page);
+    await a.page.evaluate(() => { const a = window.__jww; a.ortho = false; const hit = (x, y) => a.snapIndex.query(x, y, 0.5); a.addPoint(hit(0, 0)); a.addPoint(hit(200, 0)); a.recordMeasure(); });
+    await idle(a.page);
+    await openList(a.page);
+    await a.page.click('#rec-share');
+    const why = await text(a.page);
+    check('途中で切れた図面は「記録だけ」を選んであり、図面を渡せないわけを書く', why.includes('図面の一部だけを表示しているので') && await a.page.isDisabled('#share-panel [data-arg="both"]') && await a.page.isDisabled('#share-panel [data-arg="drawing"]') && await a.page.getAttribute('#share-panel [data-arg="records"]', 'aria-checked') === 'true', why);
+    const only = await save(a.page, () => act(a.page, 'go', 'save'));
+    const o = await openPack(new Uint8Array(only.buffer).buffer);
+    check('記録には部分表示の印が付いたまま渡る', o.kind === 'ok' && o.drawing === null && o.records.length === 1 && o.records[0].partial === true, o);
+    // ほかの方法で図面も入れたファイルが届いたとき（作り物）
+    const f = await pack(cut, o.records);
+    for (const yes of [false, true]) {
+      const b = await launch(profile());
+      await drop(b.page, f);
+      await waitText(b.page, '届きました');
+      await act(b.page, 'yes');
+      await b.page.waitForSelector('#partial-open', { state: 'visible' });
+      check('受け取った側でも「読めた所だけ見る」の窓を省かない', await b.page.evaluate(() => window.__jww.records.length === 0));
+      if (yes) {
+        await b.page.click('#partial-open');
+        await settled(b.page);
+        await b.page.waitForFunction(() => /受け取った記録」が 1件あります/.test(document.body.textContent));
+        await b.page.evaluate(() => window.__jww.openFiles());
+        await b.page.click('#box-entry');
+        await waitText(b.page, '佐藤さんの記録 1件');
+        await act(b.page, 'in');
+        await waitText(b.page, '新しく入る　1件');
+        await act(b.page, 'take');
+        await count(b.page, 1);
+        check('開くと「受け取った記録」があると知らせ、入れると部分表示の印が付いたまま入る。位置は確かめられないので、図面の上には出さず一覧に残す', await b.page.evaluate(() => window.__jww.records[0].partial === true && window.__jww.records[0].unsure === true && window.__jww.recordBadges().length === 0), await b.page.evaluate(() => window.__jww.records));
+      } else {
+        await b.page.click('#partial-close');
+        await b.page.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 1);
+        check('開くのをやめたら、記録は「受け取った記録」に残る', same(await box(b.page), [['途中まで.jww', 1]]) && await b.page.evaluate(() => window.__jww.records.length === 0));
+      }
+      await b.ctx.close();
+    }
+    const c = await launch(profile());
+    await drop(c.page, cut);
+    await c.page.click('#partial-open');
+    await settled(c.page);
+    await drop(c.page, only);
+    await waitText(c.page, '新しく入る　1件');
+    await act(c.page, 'take');
+    await count(c.page, 1);
+    check('同じ切れた図面を「読めた所だけ」で開いていれば、記録だけでも入る（同じく一覧だけ）', await c.page.evaluate(() => window.__jww.records[0].partial === true && window.__jww.records[0].unsure === true && window.__jww.recordBadges().length === 0), await c.page.evaluate(() => window.__jww.records));
+    await c.ctx.close();
+    await a.ctx.close();
   },
 
   async 位置() {

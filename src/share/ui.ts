@@ -27,8 +27,8 @@ import { Cancelled } from './zipwrite.ts';
 
 /** 画面の側（main.ts）にしてもらうこと */
 export interface ShareHost {
-  /** いま開いている図面（無ければ null）。key は「最近開いた図面」の鍵、sample は見本の図面 */
-  current(): { id: string | null; name: string; size: number; key: string | null; sample: boolean } | null;
+  /** いま開いている図面（無ければ null）。key は「最近開いた図面」の鍵、sample は見本の図面、partial は「読めた所だけ見る」で開いたもの */
+  current(): { id: string | null; name: string; size: number; key: string | null; sample: boolean; partial?: boolean } | null;
   records(): LiveRecord[];
   recent(): RecentFile[];
   /** 図面の中身を端末から読む（無ければ null） */
@@ -67,6 +67,8 @@ interface Target {
   count: number;
   /** 図面の中身が端末にあるか */
   stored: boolean;
+  /** 途中で切れた図面を「読めた所だけ見る」で開いている（端末には残さないので、図面は渡せない） */
+  partial?: boolean;
   from: 'files' | 'records';
 }
 type What = 'both' | 'drawing' | 'records';
@@ -272,7 +274,7 @@ export class ShareUi {
   }
 
   private choose(t: Target, what: What = t.count === 0 ? 'drawing' : t.stored ? 'both' : 'records'): void {
-    const noDrawing = '図面が端末に残っていません。同じ図面を「ファイルから選ぶ」で開き直すと渡せます';
+    const noDrawing = t.partial ? '図面の一部だけを表示しているので、ここからは渡せません。元の図面のファイルを渡してください' : '図面が端末に残っていません。同じ図面を「ファイルから選ぶ」で開き直すと渡せます';
     const noRecords = 'この図面には、まだ計測の記録がありません';
     const pick = (v: What, main: string, sub: string, off: string): string => `<button class="share-row share-pick${what === v ? ' on' : ''}" data-act="what" data-arg="${v}" role="radio" aria-checked="${what === v}"${off ? ' disabled' : ''}>`
       + `<span class="rec-check" aria-hidden="true"></span><span class="share-text"><span class="share-main">${main}</span><span class="share-sub">${off || sub}</span></span></button>`;

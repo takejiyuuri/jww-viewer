@@ -1262,7 +1262,7 @@ export class App {
   /** 共有の画面（share/ui.ts）に、画面の側がすること */
   private shareHost(): ConstructorParameters<typeof ShareUi>[0] {
     return {
-      current: () => (this.scene && this.info ? { id: this.recStore?.id ?? null, name: this.info.name, size: this.shownSize, key: this.shownKey, sample: this.shownSample } : null),
+      current: () => (this.scene && this.info ? { id: this.recStore?.id ?? null, name: this.info.name, size: this.shownSize, key: this.shownKey, sample: this.shownSample, partial: !!this.scene.trust } : null),
       records: () => this.records,
       recent: () => this.recent,
       drawing: async (key, sample) => (sample ? fetchSample() : key === null ? null : loadRecent(key)),
@@ -5973,7 +5973,7 @@ export class App {
   /**
    * 下から出る一覧（記録・ファイル・図面情報）を、見出しを下へずらして閉じる。
    * 指を受けるのは見出しだけで、中身をずらしたときは中身を送るだけ（送りとぶつからない）。
-   * 少しだけずらして離したとき、途中で指を取られたときは元の位置へ戻す。見出しの中のボタンはボタンとして押せる
+   * 少しだけずらして離したとき、途中で指を取られたときは元の位置へ戻す。見出しの中のボタンはボタンとして押せ、ボタンの上から下へずらしても閉じられる
    */
   private makeDismissible(id: 'records-panel' | 'files-panel' | 'info-panel' | 'share-panel'): void {
     const panel = el(id);
@@ -5981,21 +5981,29 @@ export class App {
     if (!head) return;
     const docked = (): boolean => panel.classList.contains('rec-plus')
       && window.matchMedia('(orientation: landscape) and (min-width: 900px) and (min-height: 600px)').matches;
-    let drag: { id: number; x: number; y: number; axis: 'none' | 'down' | 'other' } | null = null;
+    let drag: { id: number; x: number; y: number; axis: 'none' | 'down' | 'other'; held: boolean } | null = null;
+    /** 下へずらした指を離したときの、ボタンの「押した」を 1 回だけ無しにする */
+    let hush = false;
     const release = (): void => {
       drag = null;
       panel.style.transform = '';
       panel.style.transition = '';
     };
-    head.addEventListener('pointerdown', (e) => {
-      // iPad の横で右に開いたままにする一覧は、下から出ていないので動かさない
-      if (drag || (e.target as HTMLElement).closest('button') || docked()) return;
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: 'none' };
+    const hold = (id: number): void => {
       try {
-        head.setPointerCapture(e.pointerId);
+        head.setPointerCapture(id);
       } catch {
         // 指を取り込めなくても、見出しの上で動かしているあいだは同じように働く
       }
+    };
+    head.addEventListener('pointerdown', (e) => {
+      // iPad の横で右に開いたままにする一覧は、下から出ていないので動かさない
+      if (drag?.held || docked()) return;
+      hush = false;
+      // ボタンの上から始めた指は、下へずらすと分かるまでボタンに任せる（ボタンが増えて、見出しの空いた所がせまいため）
+      const held = !(e.target as HTMLElement).closest('button');
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, axis: 'none', held };
+      if (held) hold(e.pointerId);
       panel.style.transition = 'none';
     });
     head.addEventListener('pointermove', (e) => {
@@ -6003,18 +6011,31 @@ export class App {
       const dx = e.clientX - drag.x;
       const dy = e.clientY - drag.y;
       // 動き始めの向きで決める。横や上へ動かし始めた指では閉じない
-      if (drag.axis === 'none' && Math.hypot(dx, dy) > 6) drag.axis = dy > Math.abs(dx) ? 'down' : 'other';
+      if (drag.axis === 'none' && Math.hypot(dx, dy) > 6) {
+        drag.axis = dy > Math.abs(dx) ? 'down' : 'other';
+        if (drag.axis === 'down' && !drag.held) {
+          drag.held = true;
+          hold(e.pointerId);
+        }
+      }
       if (drag.axis === 'down') panel.style.transform = `translateY(${Math.max(0, dy)}px)`;
     });
     head.addEventListener('pointerup', (e) => {
       if (!drag || e.pointerId !== drag.id) return;
       const close = drag.axis === 'down' && e.clientY - drag.y > SHEET_CLOSE_DRAG;
+      hush = drag.axis === 'down';
       release();
       if (!close) return;
       if (id === 'files-panel') this.closeFiles();
       else this.openSheet(null);
       if (id === 'share-panel' && !this.scene && !this.active) el('welcome').classList.remove('hidden');
     });
+    head.addEventListener('click', (e) => {
+      if (!hush || e.detail === 0) return;
+      hush = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
     head.addEventListener('pointercancel', (e) => {
       if (drag && e.pointerId === drag.id) release();
     });
