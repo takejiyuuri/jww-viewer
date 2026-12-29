@@ -388,6 +388,8 @@ await setDev({ releaseMinBytes: 0, freeMinBytes: 0 });
     { before: before3.slice(0, 300), after: after3.slice(0, 300) });
   check('G3 戻したことを知らせる', await hintHas(/前回の計測の記録（1 件）と累進の状態を戻しました/));
   // もう一度出し直せなくしてから、ほかの図面を開くと、控えは消えたと知らせる（これまでと同じ）
+  // 記録は端末に残るので、ふだんは消えない（e2e-recstore.mjs）。ここでは残す先がないときの、これまでの確かめ方を見る
+  await page.evaluate(() => window.__jww.recStore?.leave());
   await page.evaluate(() => {
     const get = IDBObjectStore.prototype.get;
     IDBObjectStore.prototype.get = function (...a) {

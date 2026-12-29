@@ -1,0 +1,57 @@
+# 計測の記録を端末に残す仕組みを、iPhone シミュレーターと WebKit で確かめる（1.7.0 段階 A、D-245）。
+# 作業用の枝 feature/170-records* への push だけで動く。公開・送信はしない（権限は読むだけ、秘密の情報は使わない。公開リポジトリなので費用はかからない）。
+# **main に取り込む前に、このファイルを消すこと**（D-245 の条件。未解決事項 I-138）
+name: 計測の記録の保存の検査（作業用）
+
+on:
+  push:
+    branches: ['feature/170-records*']
+    paths: ['src/records/**', 'src/main.ts', 'tools/*rec*', '.github/workflows/recstore-sim.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recstore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: iPhone シミュレータ（アプリの中のファイル）
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 検査を入れたアプリをシミュレータ向けに作る（署名なし）
+        run: |
+          set -eo pipefail
+          VITE_RECSIM=on npx vite build
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO -quiet build
+      - run: tools/recstore-sim.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recsim
+          path: recsim
+
+  webkit:
+    name: Web 版（Safari と同じ WebKit）
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install webkit
+      - run: node tools/verify-recstore.ts
+      - run: E2E_BROWSER=webkit node tools/e2e-recstore.mjs 基本 起点とDXF 二つの窓 強制終了 削除中の強制終了 遠い図面 読めた所だけ 先に閉じる 組み合わせ 上限 読めない記録

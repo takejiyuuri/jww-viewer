@@ -147,6 +147,8 @@ const confirmState = (page) => page.evaluate(() => {
   check('少し待って「消す」を押すと、記録をすべて消して窓を閉じる', cleared.records === 0 && !cleared.confirm, cleared);
   await page.click('#btn-records-close');
 
+  // 記録は端末に残るので、ふだんは消えない（e2e-recstore.mjs）。ここでは残す先がないときの、これまでの確かめ方を見る
+  await page.evaluate(() => window.__jww.recStore?.leave());
   // 別の図面を開く前の確認：記録があるときは窓、「消して開く」を押したその場でファイルの選択が出る
   await placePoints(page, 2);
   await page.click('#btn-record');
@@ -182,7 +184,7 @@ const confirmState = (page) => page.evaluate(() => {
   await placePoints(page, 2);
   await page.click('#btn-record');
   await frame(page);
-  await page.evaluate(() => { window.__jww.recent = []; });
+  await page.evaluate(() => { window.__jww.recent = []; window.__jww.recStore?.leave(); });
   await page.click('#btn-open');
   await wait(page, 400);
   const before = choosers;

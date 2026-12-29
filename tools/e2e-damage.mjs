@@ -135,8 +135,10 @@ async function start(on) {
   await p.page.click('#partial-close');
   check('「閉じる」で案内が消え、前の図面のまま使える', !await p.visible('#partial-offer') && await p.text('#title') === 'good.jww');
   // 前の図面に計測の記録があるとき
+  // 記録は端末に残るので、ふだんは消えない（e2e-recstore.mjs）。ここでは残す先がないときの、これまでの確かめ方を見る
   await p.measure([[0, 0], [600, 600]]);
   await p.page.click('#btn-record');
+  await p.page.evaluate(() => window.__jww.recStore?.leave());
   await p.open(cut, true);
   const n0 = await p.page.evaluate(() => window.__jww.records.length);
   await p.page.click('#partial-open');
@@ -227,7 +229,7 @@ async function start(on) {
   await p.measure([[0, 0], [300, 5600]]);
   await p.page.waitForTimeout(500);
   await p.page.click('#btn-record');
-  check('正常な図面の記録には「一部だけ」と書かない', await p.page.evaluate(() => { const r = window.__jww.records; return r.length === 1 && !('partial' in r[0]); }));
+  check('正常な図面の記録には「一部だけ」と書かない', await p.page.evaluate(() => { const r = window.__jww.records; return r.length >= 1 && r.every((x) => !('partial' in x)); }));
   check('入：エラーが出ていない', p.errors.length === 0, p.errors);
   await p.context.close();
 }

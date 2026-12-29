@@ -109,6 +109,8 @@ for (const [name, opt] of [['切', { on: false }], ['保存できている図面
   const p = await start();
   await p.pick(A);
   await p.work();
+  // 記録は端末に残るので、ふだんは消えない（e2e-recstore.mjs）。ここでは残す先がないときの、これまでの確かめ方を見る
+  await p.page.evaluate(() => window.__jww.recStore?.leave());
   const before = await p.state();
   check('用意：記録 1 件・測りかけ 1 つ・累進の起点を動かしてある', before.records.length === 1 && before.points.length === 2 && before.ruishin && before.origins.length === 1, before);
   // 2. やめる
