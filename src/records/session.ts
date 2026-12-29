@@ -392,6 +392,7 @@ export class RecordsSession {
     if (this.cur !== cur || !this.writable()) return false;
     const h = this.host;
     const before = h.records();
+    const nextBefore = h.nextNo();
     const have = new Set(before.map((r) => r.uid));
     const fresh = list.filter((r) => !have.has(r.uid));
     if (before.length + fresh.length > RECORDS_MAX) return false;
@@ -414,7 +415,9 @@ export class RecordsSession {
       if (this.cur !== cur) return;
       const out = new Set(uids);
       const was = new Map(gone);
-      h.setRecords(h.records().filter((r) => !out.has(r.uid!)).map((r) => (renamed.includes(r.uid!) && r.name === names.get(r.uid!) ? { ...r, name: '' } : r)), h.nextNo());
+      // 次の番号も、取り込む前に戻す（そのあとに自分で測った記録があれば、その続き）
+      const rest = h.records().filter((r) => !out.has(r.uid!));
+      h.setRecords(rest.map((r) => (renamed.includes(r.uid!) && r.name === names.get(r.uid!) ? { ...r, name: '' } : r)), Math.max(nextBefore, ...rest.map((r) => r.no + 1)));
       // 前に消した記録を選んで入れたものは、消した印も元に戻す
       this.save({ put: renamed, del: uids.filter((u) => was.has(u)).map((u) => [u, was.get(u)!] as const), drop: uids.filter((u) => !was.has(u)) });
       await this.keeper!.flush();

@@ -104,6 +104,8 @@ export interface RecordBadge {
   y: number;
   label: string;
   focused: boolean;
+  /** 受け取った記録（四角の札。自分の記録は丸） */
+  got?: boolean;
 }
 
 /** 属性で見ている図形を目立たせる色 */
@@ -245,7 +247,7 @@ export class Overlay {
     // 札を押して見せている記録。いま測っているものより下に描き、記録の色で見分ける
     if (s.focus) this.drawMeasure(view, s.focus, null, k, recordInk(this.background), -1);
     // 記録の札。線は引かず、番号だけを図面の上に浮かべる
-    for (const b of s.badges) this.badge(b.x * k, b.y * k, b.label, k, b.focused);
+    for (const b of s.badges) this.badge(b.x * k, b.y * k, b.label, k, b.focused, b.got);
 
     const ink = s.ink;
 
@@ -919,12 +921,13 @@ export class Overlay {
    * 記録の札。図面の線や計測の札に紛れないよう、濃い地に記録の色の太めの縁と文字にする。
    * 押して見せている記録の札は、地を記録の色で塗って（文字は濃く）どれを見ているかを示す
    */
-  private badge(x: number, y: number, text: string, k: number, focused: boolean): void {
+  private badge(x: number, y: number, text: string, k: number, focused: boolean, got = false): void {
     const ctx = this.ctx;
     ctx.font = `700 ${14 * k}px -apple-system, "Hiragino Sans", system-ui, sans-serif`;
     const h = 24 * k;
-    const w = Math.max(h, ctx.measureText(text).width + 14 * k);
-    this.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
+    const w = Math.max(h, ctx.measureText(text).width + (got ? 10 : 14) * k);
+    // 自分の記録は丸、受け取った記録は四角（D-240 の 6）
+    this.roundRect(x - w / 2, y - h / 2, w, h, got ? 4 * k : h / 2);
     ctx.fillStyle = focused ? RECORD_COLOR : 'rgba(11,12,16,0.92)';
     ctx.fill();
     ctx.strokeStyle = focused ? 'rgba(11,12,16,0.92)' : RECORD_COLOR;

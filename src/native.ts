@@ -17,7 +17,7 @@ export interface OpenHandlers {
    * 図面を開く。読み込みと端末への保存が済むと（失敗・中止でも）決着する Promise を返せば、
    * 渡されたときの写しはそれまで消さない（途中でアプリが落とされても、写しから開き直せるように）
    */
-  open: (buffer: ArrayBuffer, name: string, source: string) => void | Promise<unknown>;
+  open: (buffer: ArrayBuffer | Blob, name: string, source: string) => void | Promise<unknown>;
   fail: (message: string) => void;
   /**
    * 起動時の URL として届いた図面を、自動では開かずに止めておくか。前回その図面（source が同じ写し）を開いている途中で
@@ -29,7 +29,7 @@ export interface OpenHandlers {
 
 /** 受け取った図面を読む方法（テストで差し替えられるように分けておく） */
 export interface IncomingReader {
-  read: (url: string) => Promise<ArrayBuffer>;
+  read: (url: string) => Promise<ArrayBuffer | Blob>;
   /** 読み終えた写しを消す（アプリの中の Inbox に写されたもの） */
   remove: (url: string) => Promise<void>;
   /** 写しを見分ける印（作られた日時・更新日時・大きさ）。写しが無ければ null。省くと調べない */
@@ -113,7 +113,7 @@ export function incomingHandler(
       const source = handledId(url, stamp);
       const deliver = async (): Promise<boolean> => {
         h.receiving?.(name);
-        let buffer: ArrayBuffer;
+        let buffer: ArrayBuffer | Blob;
         try {
           buffer = await reader.read(url);
         } catch {
@@ -148,11 +148,14 @@ export function incomingHandler(
   };
 }
 
-/** 端末の中のファイルを読む。WebView から直接読める道を使い、だめなら Filesystem プラグインで読む */
-async function readFileUrl(url: string): Promise<ArrayBuffer> {
+/**
+ * 端末の中のファイルを読む。WebView から直接読める道を使い、だめなら Filesystem プラグインで読む。
+ * ZIP は、中の図面だけを取り出せるように Blob のまま渡す（ZIP と図面の両方をメモリに載せない）
+ */
+async function readFileUrl(url: string): Promise<ArrayBuffer | Blob> {
   try {
     const res = await fetch(Capacitor.convertFileSrc(url));
-    if (res.ok) return await res.arrayBuffer();
+    if (res.ok) return /\.zip$/i.test(fileNameOf(url)) ? await res.blob() : await res.arrayBuffer();
   } catch {
     // 下の方法で読む
   }

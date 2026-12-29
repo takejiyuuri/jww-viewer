@@ -27,12 +27,15 @@ import { entBlock, entText } from './render/entities.ts';
 import { segsOf } from './render/segs.ts';
 import { fetchSample } from './sample.ts';
 import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts';
-import { RECORDS_MAX } from './records/doc.ts';
+import { RECORDS_MAX, type SavedRecord } from './records/doc.ts';
 import { REC_STORE } from './records/index.ts';
+import { ShareUi } from './share/ui.ts';
+import { PackError, openPack } from './share/pack.ts';
+import { marksOf } from './share/people.ts';
 import { RecordsPanel } from './records/panel.ts';
 import { KEPT_AT, RecordsSession, type Fate, type LiveRecord } from './records/session.ts';
 import type { SimApp } from './records/simcheck.ts';
-import { OUTSIDE_NOTE, PARTIAL_NOTE, circled, recordLines } from './records/text.ts';
+import { OUTSIDE_NOTE, PARTIAL_NOTE, callNo, circled, recordLines, type Marks } from './records/text.ts';
 import { ViewBar } from './records/viewbar.ts';
 import {
   BACKGROUND_RGB, buildPalette, displayColor, type DisplaySettings,
@@ -105,16 +108,41 @@ const ABOUT_LINKS = '<p class="about-links">'
 /**
  * 使い方の説明。最初の画面と図面情報（上のバーの i）の「使い方を見る」で同じものを出す
  */
-const HOWTO_ITEMS = [
-  '1 本指で図面を動かし、2 本指で拡大・縮小します。「全体」で図面全体に戻ります',
-  '「計測」（最初はこれ）：タップで計測点を置き、距離・面積・体積・角度を測ります。長押しで拡大鏡、置いた点はつまんで動かせます。点は交点や線の上に吸い付きます。「すべて消去」で消した点は、次の点を置くまで「元に戻す」で戻せます',
-  '「累進」：パネルの「累進表示」を入れると、図面の寸法を起点からの累進寸法に直して表示します。「計測」に替えても累進寸法のまま測れます（「累進」ボタンの角に点が出ます）。「属性」のあいだと、「累進表示」を切ったときは元の寸法に戻ります',
-  '起点の移動：寸法の列をタップして選び、起点の丸を指で動かします。交点や線の上に吸い付きます。寸法線の外へ動かすと、寸法線が起点まで伸びて見えます（図面は変わりません）',
-  '「寸法線上のみ」：入れると、起点は寸法線の上だけを動き、寸法線がほかの線と交わる所に吸い付きます',
-  '戻る・進む：累進のパネル右上の ↶ で起点を 1 つ前に戻し、↷ で戻した操作をやり直します。「この列を戻す」「全列を戻す」で起点を最初の端に戻せます。「この列を反転」「全列を反転」で起点を列の反対の端にできます（全列はそれぞれの列の反対の端へ）。レイヤの ↶ ↷ はレイヤの表示だけを戻し・進めます',
-  '「属性」では図形をタップすると、レイヤ・線色・線種・長さが分かります',
-  '「レイヤ」でレイヤごとに表示を切り替えられます。最初は Jw_cad と同じ表示です。一覧を開いたまま図面の線をタップすると、その線のレイヤが黄色で分かります。重なった線は同じ所をもう一度タップすると次の線に、長押しすると拡大鏡で選べます。帯の「このレイヤだけ」「隠す」と、帯の下の「図形の情報」（属性と同じ内容、たためます）も使えます。「色・背景」を開いているあいだも同じように線をタップして、その色を選べます（「この色だけ」「隠す」）。一覧はつまみを上下にずらして好きな高さにできます。「色・背景」で背景の白黒と、線の色ごとの表示を切り替えられます（「反転」で表示中の色と隠している色を入れ替え、↶ ↷ で色の表示を戻し・進めます）',
-].map((t) => `<li>${t}</li>`).join('');
+const HOWTO: Array<[string, string[]]> = [
+  ['図面を見る', [
+    '1 本指で動かし、2 本指で拡大・縮小します。「全体」で図面全体に戻ります',
+    '「レイヤ」「色・背景」：表示を切り替えます。開いたまま図面の線をタップすると、その線のレイヤや色を選べます',
+    '「レイヤ」「色・背景」の一覧は、つまみを上下にずらすと高さが変わります。↶ ↷ で表示を戻し・やり直せます',
+    '「属性」：図形をタップすると、レイヤ・線色・線種・長さが分かります',
+  ]],
+  ['測る', [
+    '「計測」（最初はこれ）：タップで点を置くと、距離・面積・体積・角度を測れます。点は交点や線の上に吸い付きます',
+    '長押しで拡大鏡が出ます。置いた点は、つまんで動かせます',
+    '「すべて消去」で消した点は、次の点を置くまで「元に戻す」で戻せます',
+  ]],
+  ['累進寸法で見る', [
+    '「累進」のパネルの「累進表示」を入れると、図面の寸法を起点からの累進寸法に直します。「計測」に替えても、そのまま測れます',
+    '起点の移動：寸法の列をタップして選び、起点の丸を指で動かします。交点や線の上に吸い付きます',
+    '「寸法線上のみ」：起点が寸法線の上だけを動きます',
+    '戻る・進む：パネル右上の ↶ ↷ で起点を戻し・やり直せます。「反転」で起点を反対の端にできます',
+  ]],
+  ['記録する', REC_STORE ? [
+    `値の横の「記録」：①②… と残します（1 枚の図面に ${RECORDS_MAX} 件まで）。${KEPT_AT}`,
+    '上の「記録」：一覧です。押すとその場所を見せます。見終わったら「前の範囲」で元の所へ戻ります',
+    'ペンの印で名前を付けられます。「選ぶ」で、合計・コピー・消すができます',
+    '前に測った図面の記録は、「ファイル」の「残した計測の記録」にあります',
+  ] : [
+    `値の横の「記録」：①②… と記録します（${RECORDS_MAX} 件まで）。別の図面を開くと消えます`,
+    '上の「記録」：一覧です。押すとその場所を見せます',
+  ]],
+  ...(REC_STORE ? [['共有する', [
+    '渡す：「記録」の一覧や「ファイル」の一覧の「共有」から、図面と記録を AirDrop・LINE・メールなどで渡せます',
+    `受け取る：届いたファイル（ZIP）${isNative ? 'の共有ボタンから「ミテハカール」を選び' : 'を「ファイル」で選び'}、「受け取って開く」を押します。自分の記録は変わりません`,
+    '自分の記録は丸の印（⑤）、もらった記録は四角の印（佐5）です',
+    '入れなかった記録は、「ファイル」の「受け取った記録」にあります',
+  ]] as [string, string[]]] : []),
+];
+const HOWTO_ITEMS = HOWTO.map(([head, list]) => `<li class="tips-head">${head}</li>${list.map((t) => `<li>${t}</li>`).join('')}`).join('');
 
 /** 図面を開いた直後に、次にすることを知らせる案内（最初の数回だけ。回数は storage の takeTapGuide） */
 const TAP_GUIDE = 'タップで点を置くと測れます';
@@ -141,10 +169,10 @@ interface Insets {
   /** 右に寄せたパネルの上端（CSS ピクセル）。無ければ画面の高さ */
   rightTop: number;
 }
-type Sheet = 'info-panel' | 'display-panel' | 'layer-panel' | 'files-panel' | 'records-panel' | 'missing-panel';
+type Sheet = 'info-panel' | 'display-panel' | 'layer-panel' | 'files-panel' | 'records-panel' | 'missing-panel' | 'share-panel';
 /** 指で大きさを変えられるシート（レイヤと表示。操作は同じ） */
 type SizedSheet = 'layer-panel' | 'display-panel';
-const SHEETS: Sheet[] = ['info-panel', 'display-panel', 'layer-panel', 'files-panel', 'records-panel', 'missing-panel'];
+const SHEETS: Sheet[] = ['info-panel', 'display-panel', 'layer-panel', 'files-panel', 'records-panel', 'missing-panel', 'share-panel'];
 
 /** 記録を見始める前の表示。「前の範囲」で、場所・倍率と、「全体」のボタンの状態をそのまま戻す */
 interface SeenFrom {
@@ -190,7 +218,11 @@ interface MeasureRecord {
   raw?: number;
   by?: string;
   byNo?: number;
+  byId?: string;
+  /** 受け取った記録・いまの図面の上で位置を確かめられない・記録したときの DXF の単位と縮尺（段階 B） */
   got?: boolean;
+  unsure?: boolean;
+  unit?: string;
 }
 
 /** 覚えておける記録の数 */
@@ -767,6 +799,8 @@ export class App {
   /** 記録の一覧・名前・残した図面の一覧（端末に残すときだけ） */
   private readonly recPanel: RecordsPanel | null = this.recStore ? new RecordsPanel(this.panelHost(), this.recStore) : null;
   /** 記録を見ているあいだの帯（端末に残すときだけ） */
+  /** 共有（渡す・受け取る）。端末に残さない形では使わない */
+  private readonly shareUi: ShareUi | null = this.recStore ? new ShareUi(this.shareHost(), this.recStore) : null;
   private readonly viewBar: ViewBar | null = this.recStore ? new ViewBar({ step: (by) => this.stepRecord(by), close: () => this.clearFocus() }) : null;
   /** 押して見せている記録の番号。null なら無し */
   private focusNo: number | null = null;
@@ -1199,6 +1233,76 @@ export class App {
       openSheet: (id) => this.openSheet(id),
       openRecent: (key) => this.openRecent(key),
       recentKeys: () => this.recent.map((r) => r.key),
+      marks: () => this.marks(),
+      unit: () => this.dxfUnitNow(),
+      share: () => this.shareUi?.sendHere(),
+    };
+  }
+
+  /** DXF の、いまの単位と縮尺の言い方。DXF でなければ undefined */
+  private dxfUnitNow(): string | undefined {
+    const { dxf, dxfLabel } = this.recordsHost();
+    const d = dxf();
+    return d ? dxfLabel(d.unit, d.scale) : undefined;
+  }
+
+  /** 図面を開けたら出す知らせ（新しい版のアプリが作ったファイルだった、など） */
+  private openedNote: string | null = null;
+
+  private marksMemo: { of: LiveRecord[]; n: number; marks: Marks } | null = null;
+  /** 受け取った記録の印（四角の「佐5」）。1 こまごとに使うので、記録が変わるまで覚えておく */
+  private marks(): Marks {
+    const m = this.marksMemo;
+    if (m && m.of === this.records && m.n === this.records.length) return m.marks;
+    const marks = marksOf(this.records as SavedRecord[]);
+    this.marksMemo = { of: this.records, n: this.records.length, marks };
+    return marks;
+  }
+
+  /** 共有の画面（share/ui.ts）に、画面の側がすること */
+  private shareHost(): ConstructorParameters<typeof ShareUi>[0] {
+    return {
+      current: () => (this.scene && this.info ? { id: this.recStore?.id ?? null, name: this.info.name, size: this.shownSize, key: this.shownKey, sample: this.shownSample } : null),
+      records: () => this.records,
+      recent: () => this.recent,
+      drawing: async (key, sample) => (sample ? fetchSample() : key === null ? null : loadRecent(key)),
+      load: (buffer, name) => this.load(buffer, name),
+      openRecent: (key) => void this.loadRecentNow(key),
+      whenDiscardOk: (then) => this.whenDiscardOk(then),
+      open: () => {
+        el('welcome').classList.add('hidden');
+        if (el('share-panel').classList.contains('hidden')) this.openSheet('share-panel');
+      },
+      close: () => {
+        this.openSheet(null);
+        if (!this.scene && !this.active) el('welcome').classList.remove('hidden');
+      },
+      openFiles: () => this.openFiles(),
+      openRecords: () => {
+        this.openSheet('records-panel');
+        this.renderRecords();
+      },
+      loading: (name) => {
+        if (name === null) el('loading').classList.add('hidden');
+        else this.showLoading(name);
+      },
+      fail: (m) => this.fail(m),
+      hint: (text, ms) => this.hint(text, ms),
+      notice: (text, ms) => this.moreHint(text, ms),
+      confirm: (text, action) => this.askConfirm(text, action),
+      copy: (text, message) => this.copyText(text, message),
+      show: (list) => {
+        const first = list.find((r) => !r.outside);
+        if (first) this.focusRecord(this.records.find((r) => r.uid === first.uid)?.no ?? first.no, true);
+        else {
+          this.openSheet('records-panel');
+          this.renderRecords();
+        }
+      },
+      took: (text, undo) => this.recPanel?.took(text, undo),
+      refreshFiles: () => {
+        if (!el('files-panel').classList.contains('hidden')) this.renderRecent();
+      },
     };
   }
 
@@ -1345,6 +1449,7 @@ export class App {
     else if (!noK) this.openStartAt = Date.now();
     // 預けていた前の図面の出し直しは、この読み込みが引き継ぐ（開ければ要らない。開けなければ、この読み込みの失敗で出し直す）
     this.restoreAfterPick = null;
+    this.openedNote = null;
     this.lastMe = null;
     this.closePartialOffer();
     // 前の図面の読み込みはここで打ち切るので、待っている側には終わったと知らせる
@@ -1546,6 +1651,9 @@ export class App {
     if (this.recStore) {
       const read = this.recStore.open(docId, name, size, persist || this.recent.some((r) => r.key === key) ? key : null);
       void this.recPanel?.opened(docId, name, read);
+      void this.shareUi?.opened(docId, read);
+      if (this.openedNote) this.moreHint(this.openedNote, 8000);
+      this.openedNote = null;
     }
     // 前の図面にはもう戻らないので、控えも手放す
     this.released = null;
@@ -2221,7 +2329,7 @@ export class App {
     }
     // 選択が決まったらすぐ読み込み中を出す（D-151）
     const seq = await this.beginEarlyLoading(f.name, false, fileId);
-    let buffer: ArrayBuffer;
+    let buffer: ArrayBuffer | Blob;
     try {
       const head = new Uint8Array(await f.slice(0, DETECT_BYTES).arrayBuffer());
       // ZIP は中の図面を取り出してから確かめる（大きさだけ先に見る）
@@ -2231,7 +2339,8 @@ export class App {
         if (this.loadSeq === seq && !this.active) this.fail(reason);
         return;
       }
-      buffer = await f.arrayBuffer();
+      // ZIP は丸ごと読まずに渡す（中の図面だけを取り出す。ZIP と図面の両方をメモリに載せない）
+      buffer = isZipHead(head) ? f : await f.arrayBuffer();
     } catch {
       if (this.endEarlyReading(seq)) return;
       if (this.loadSeq === seq && !this.active) this.fail('ファイルを読み取れませんでした');
@@ -2249,10 +2358,39 @@ export class App {
    * 1 つならそのまま開き、いくつもあれば「図面を開く」の一覧に並べて選んでもらう。
    * agreed は、記録が消えることを確かめてあるか（一覧から選ぶときに聞き直さない）
    */
-  private async openBuffer(buffer: ArrayBuffer, name: string, agreed = false, source?: string): Promise<void> {
-    if (!isZipHead(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)))) return this.load(buffer, name, true, source);
-    this.loadSeq++;
+  private async openBuffer(buffer: ArrayBuffer | Blob, name: string, agreed = false, source?: string): Promise<void> {
+    if (buffer instanceof Blob) {
+      // 名前が .zip でも中身が ZIP でなければ、ふつうの図面として開く
+      const before = this.loadSeq;
+      const blob = buffer;
+      const zip = await blob.slice(0, 4).arrayBuffer().then((h) => isZipHead(new Uint8Array(h)), () => false);
+      if (!zip) buffer = await blob.arrayBuffer();
+      // 読むあいだに別の図面を開き始めていたら、こちらは開かない
+      if (this.loadSeq !== before) return;
+    }
+    if (!(buffer instanceof Blob) && !isZipHead(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)))) return this.load(buffer, name, true, source);
+    const seq = ++this.loadSeq;
     this.showLoading(name);
+    let newer = false;
+    if (this.shareUi) {
+      // ミテハカールの共有のファイルか（ふつうの ZIP なら null）
+      let pack: Awaited<ReturnType<typeof openPack>>;
+      try {
+        pack = await openPack(buffer);
+      } catch (e) {
+        if (this.loadSeq !== seq) return;
+        el('loading').classList.add('hidden');
+        this.fail(e instanceof PackError ? e.message : 'ファイルを読み取れませんでした');
+        return;
+      }
+      if (this.loadSeq !== seq) return;
+      newer = pack?.kind === 'newer';
+      if (pack?.kind === 'ok') {
+        el('loading').classList.add('hidden');
+        return this.shareUi.arrived(pack, agreed);
+      }
+    }
+    const NEWER = '新しい版のミテハカールで作ったファイルです。アプリを新しくすると、計測の記録も受け取れます';
     let entries: ZipEntry[];
     try {
       entries = await drawingsInZip(buffer, MAX_FILE_BYTES, OPEN_FORMATS);
@@ -2263,7 +2401,7 @@ export class App {
     }
     el('loading').classList.add('hidden');
     if (entries.length === 0) {
-      this.fail(`${name} の中に図面（${OPEN_EXTS.join('・')}）がありません`);
+      this.fail(newer ? NEWER : `${name} の中に図面（${OPEN_EXTS.join('・')}）がありません`);
       return;
     }
     if (entries.length === 1) {
@@ -2278,8 +2416,12 @@ export class App {
         this.fail(e instanceof Error && e.message ? e.message : 'ZIP を展開できませんでした');
         return;
       }
-      return this.load(data, entry.name, true, source);
+      const done = this.load(data, entry.name, true, source);
+      // 図面は開けるので開き、記録を受け取れないことを知らせる
+      if (newer) this.openedNote = NEWER;
+      return done;
     }
+    if (newer) this.hint(NEWER, 8000);
     this.zipChoices = entries;
     this.zipAgreed = agreed;
     const size = (b: number): string => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`);
@@ -5083,15 +5225,16 @@ export class App {
       const a = this.recordAnchor(r);
       let [x, y] = this.toCss(a.x, a.y);
       // 札そのものが丸いので、番号だけの札には丸数字でなくそのままの数字を書く（丸が二重に見えないように）
-      let label = String(r.no);
+      const m = this.marks().get(r.uid ?? '');
+      let label = m ? m.mark : String(r.no);
       if (focused) {
         const o = this.badgeShift(r);
         x += o.x;
         y += o.y;
         // 続けて測った距離は、区間の長さしか描かないので、合計を札に添える
-        if (r.mode === 'length' && r.points.length > 2) label = `${circled(r.no)} 合計 ${r.value}`;
+        if (r.mode === 'length' && r.points.length > 2) label = `${m ? m.mark : circled(r.no)} 合計 ${r.value}`;
       }
-      out.push({ no: r.no, x, y, label, focused });
+      out.push({ no: r.no, x, y, label, focused, got: m !== undefined });
     }
     return out;
   }
@@ -5148,7 +5291,8 @@ export class App {
     const r = this.records.find((x) => x.no === no);
     if (!r || !this.scene) return;
     if (r.outside) {
-      this.hint(`${circled(no)} は表示できなくなった図形の計測なので、図面の上には出せません（値は記録の一覧とコピーに残っています）`);
+      this.hint(r.unsure ? `${callNo(r, this.marks())} は、いまの図面の上で位置を確かめられないので、図面の上には出せません（値は記録の一覧とコピーに残っています）`
+        : `${callNo(r, this.marks())} は表示できなくなった図形の計測なので、図面の上には出せません（値は記録の一覧とコピーに残っています）`);
       return;
     }
     if (this.viewBar && !this.seenFrom) {
@@ -5169,7 +5313,7 @@ export class App {
     this.updateFitButton();
     this.renderRecords();
     // 帯が見えていれば、同じことを知らせで重ねて出さない
-    if (!fromList && (!this.viewBar || this.uiHidden())) this.hint(`${circled(no)} ${MODE_NAME[r.mode]} ${r.value}`);
+    if (!fromList && (!this.viewBar || this.uiHidden())) this.hint(`${callNo(r, this.marks())} ${MODE_NAME[r.mode]} ${r.value}`);
   }
 
   /** 帯の「前へ」「次へ」。一覧の並びで、図面の上に出せる記録だけをたどる */
@@ -5191,7 +5335,7 @@ export class App {
     el('shell').classList.toggle('rec-viewing', on && !inReadout);
     el('record-view').classList.toggle('hidden', !on || inReadout);
     if (on) this.recPanel?.endOffer();
-    this.viewBar.show(on ? list[at] : null, el(inReadout ? 'readout' : 'record-view'), at, list.length);
+    this.viewBar.show(on ? list[at] : null, el(inReadout ? 'readout' : 'record-view'), at, list.length, this.marks(), this.dxfUnitNow());
   }
 
   /** 記録を見終わり、見始める前の範囲・倍率に戻る（「前の範囲」） */
@@ -5831,7 +5975,7 @@ export class App {
    * 指を受けるのは見出しだけで、中身をずらしたときは中身を送るだけ（送りとぶつからない）。
    * 少しだけずらして離したとき、途中で指を取られたときは元の位置へ戻す。見出しの中のボタンはボタンとして押せる
    */
-  private makeDismissible(id: 'records-panel' | 'files-panel' | 'info-panel'): void {
+  private makeDismissible(id: 'records-panel' | 'files-panel' | 'info-panel' | 'share-panel'): void {
     const panel = el(id);
     const head = panel.querySelector<HTMLElement>('.sheet-head');
     if (!head) return;
@@ -5869,6 +6013,7 @@ export class App {
       if (!close) return;
       if (id === 'files-panel') this.closeFiles();
       else this.openSheet(null);
+      if (id === 'share-panel' && !this.scene && !this.active) el('welcome').classList.remove('hidden');
     });
     head.addEventListener('pointercancel', (e) => {
       if (drag && e.pointerId === drag.id) release();
@@ -6030,10 +6175,13 @@ export class App {
     const layerWasOpen = !el('layer-panel').classList.contains('hidden');
     const colorWasOpen = !el('display-panel').classList.contains('hidden');
     const recordsWereOpen = !el('records-panel').classList.contains('hidden');
+    const shareWasOpen = !el('share-panel').classList.contains('hidden');
     for (const s of SHEETS) el(s).classList.toggle('hidden', s !== id);
     if (recordsWereOpen && id !== 'records-panel') this.recPanel?.closed();
+    if (shareWasOpen && id !== 'share-panel') this.shareUi?.closed();
     if (id === 'records-panel') this.placeRecordsPanel();
     if (id === 'files-panel') void this.recPanel?.renderEntry();
+    if (id === 'files-panel' || id === 'records-panel') void this.shareUi?.refresh();
     const layerOpen = id === 'layer-panel';
     const colorOpen = id === 'display-panel';
     if (colorOpen !== colorWasOpen) {
@@ -6075,7 +6223,7 @@ export class App {
     // 前に外した図面の「元に戻す」と、前に開いた ZIP の中の図面は、一覧を出し直したら出さない
     this.undoRemove = null;
     this.clearZipChoices();
-    if (this.recent.length === 0 && !this.recPanel?.hasSaved()) {
+    if (this.recent.length === 0 && !this.recPanel?.hasSaved() && !this.shareUi?.hasBox()) {
       // 記録が消えることは、選択を出す前に聞く。iOS は押したその場でないと選択を出せないので、
       // 記録がなければこのタップで、あれば窓の「消して開く」を押したそのタップで選択を出す
       this.whenDiscardOk(() => this.pickFile());
@@ -6112,6 +6260,11 @@ export class App {
       return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${pad(d.getMinutes())}`;
     };
     const size = (b: number): string => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`);
+    // 残した計測の記録の数。どの図面を測ったかが、開かなくても分かるように
+    const records = (key: string): string => {
+      const n = this.shareUi?.countOf(key) ?? 0;
+      return n > 0 ? `・<span class="recent-records">記録 ${n}</span>` : '';
+    };
     const rows = this.recent.map((r) => {
       const name = escapeHtml(r.name);
       const key = escapeHtml(r.key);
@@ -6120,8 +6273,9 @@ export class App {
       return `<div class="recent-row${now ? ' current' : ''}">`
         + `<button class="recent-open" data-open="${key}">`
         + `<span class="recent-name">${name}</span>`
-        + `<span class="recent-meta">${when(r.openedAt)}・${size(r.size)}${now ? '・表示中' : ''}</span>`
+        + `<span class="recent-meta">${when(r.openedAt)}・${size(r.size)}${now ? '・表示中' : ''}${records(r.key)}</span>`
         + '</button>'
+        + (this.shareUi ? `<button class="chip small recent-share" data-share="${key}" aria-label="${name} を共有">共有</button>` : '')
         + `<button class="icon-btn recent-remove" data-remove="${key}" aria-label="${name} を一覧から外す">×</button>`
         + '</div>';
     });
@@ -6273,7 +6427,9 @@ export class App {
       const target = e.target as HTMLElement;
       const remove = target.closest<HTMLElement>('[data-remove]');
       const open = target.closest<HTMLElement>('[data-open]');
+      const share = target.closest<HTMLElement>('[data-share]');
       if (remove?.dataset.remove !== undefined) void this.forgetRecent(remove.dataset.remove);
+      else if (share?.dataset.share !== undefined) this.shareUi?.sendRecent(share.dataset.share);
       else if (open?.dataset.open !== undefined) this.openRecent(open.dataset.open);
       else if (target.closest('[data-undo]')) void this.undoForget();
     });
@@ -6409,7 +6565,7 @@ export class App {
     this.makeResizable('layer-panel');
     this.makeResizable('display-panel');
     // 記録・ファイル・図面情報は、見出しを下へずらすと閉じる（「閉じる」を押したときと同じ扱い）
-    for (const id of ['records-panel', 'files-panel', 'info-panel'] as const) this.makeDismissible(id);
+    for (const id of ['records-panel', 'files-panel', 'info-panel', 'share-panel'] as const) this.makeDismissible(id);
     // 帯の「重なり ▸」で、重なった次の線にする（帯は選ぶたびに作り直すので、帯で受ける）
     el('layer-pick').addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('.lp-next')) this.cycleOverlap();

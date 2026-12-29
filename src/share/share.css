@@ -1,0 +1,66 @@
+/* 共有のシート（ui.ts） */
+#share-panel { max-height: 78%; }
+#share-panel .sheet-body { flex: 1 1 auto; min-height: 0; padding-top: 10px; }
+#share-panel .sheet-head { gap: 10px; }
+#share-panel .sheet-head strong { min-width: 0; line-height: 1.4; }
+#share-panel .sheet-head .chip { flex: none; }
+#share-panel .recent-caption { margin: 10px 0 2px; }
+#share-panel .recent-caption:first-child { margin-top: 0; }
+
+.share-row {
+  appearance: none; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 0;
+  border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; text-align: left;
+}
+.share-row:disabled { opacity: 1; }
+.share-row:disabled .share-main, .share-row:disabled .rec-check { opacity: 0.4; }
+.share-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.share-main { font-size: 15px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.share-sub { font-size: 13px; line-height: 1.45; color: #aab2bf; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.share-row .chip, .share-total .chip { flex: none; min-height: 44px; }
+.share-go { flex: none; font-size: 22px; color: var(--dim); padding: 0 4px; }
+.share-way:active, .share-pick:active { background: rgba(255, 255, 255, 0.06); }
+.share-pick.on .rec-check { background: var(--accent); border-color: var(--accent); }
+.share-pick.on .rec-check::after {
+  content: ""; position: absolute; left: 6px; top: 1px; width: 6px; height: 12px; box-sizing: content-box;
+  border: solid #0b0c10; border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
+}
+[role="radio"].share-pick .rec-check { border-radius: 50%; }
+[role="radio"].share-pick.on .rec-check { background: transparent; }
+[role="radio"].share-pick.on .rec-check::after { left: 4px; top: 4px; width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--accent); transform: none; }
+.share-note { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: #aab2bf; }
+.share-note b { color: var(--fg); overflow-wrap: anywhere; }
+.share-note:empty { display: none; }
+.share-foot { flex: none; display: flex; gap: 10px; padding: 10px 16px 12px; border-top: 1px solid var(--line); }
+.share-foot.hidden { display: none; }
+.share-foot .pill { flex: 1; min-height: 48px; font-size: 15px; justify-content: center; }
+.share-foot .pill.on { background: var(--accent); border-color: var(--accent); color: #06281a; }
+.share-foot .pill:disabled { opacity: 0.4; }
+.share-wait { padding: 18px 0; }
+.share-bar { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.share-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+.share-group { display: flex; align-items: center; justify-content: space-between; }
+.share-group .recent-caption { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#share-panel .record-row .recent-name, .rec-taken .recent-name { white-space: normal; overflow-wrap: anywhere; }
+#share-panel .rec-act { width: 44px; height: 44px; min-width: 44px; padding: 0; }
+.share-total { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+
+/* 受け取った記録の印：自分の記録は丸、もらった記録は四角（図面の札・帯と同じ） */
+.record-no.sq { display: inline-block; padding: 0 5px; border: 1.5px solid var(--record); border-radius: 5px; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-view-no.sq { border-radius: 7px; font-size: 14px; white-space: nowrap; }
+#records-panel.rec-plus [data-untake], #recent-list .recent-share { min-height: 44px; }
+#recent-list .recent-share { flex: none; }
+#records-panel.rec-plus:not([data-view="list"]) #rec-box { display: none; }
+.rec-taken { background: rgba(53, 208, 127, 0.1); }
+.rec-sum-warn { color: #ffd166; }
+
+@media (orientation: landscape) and (max-height: 500px) {
+  #share-panel .sheet-head { padding-top: 6px; padding-bottom: 6px; }
+  .share-foot { padding: 6px 12px 8px; }
+  .share-foot .pill { min-height: 44px; }
+}
+/* 横向きの iPhone SE では、見出しの 3 つのボタンを詰めて「計測の記録」を切らさない */
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 700px) {
+  #records-panel.rec-plus .sheet-head { padding-left: 10px; padding-right: 8px; }
+  #records-panel.rec-plus .sheet-head-end { gap: 4px; }
+  #records-panel.rec-plus .sheet-head-end .chip { padding-left: 9px; padding-right: 9px; min-width: 44px; font-size: 12px; }
+}

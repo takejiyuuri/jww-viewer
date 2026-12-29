@@ -66,6 +66,10 @@ export class PackError extends Error {
 const die = (reason: string): never => { throw new PackError(reason); };
 
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+/** 名前などの文で使わない字。絵文字をつなぐ字（U+200C・200D）は、見た目を変えるだけで文を隠せないので許す */
+const HIDDEN_TEXT = /[\u0000-\u001f\u007f-\u009f\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+/** 自分の側の文から、渡せない字を取る（よそから写した名前に混じっていて、渡した相手に断られないように） */
+export const cleanText = (s: string): string => s.replace(new RegExp(HIDDEN_TEXT, 'g'), '');
 const EXT = /\.(jww|dxf|sfc|p21)$/i;
 const hex = (b: Uint8Array): string => Array.from(b, (n) => n.toString(16).padStart(2, '0')).join('');
 const sum = (b: Uint8Array): string => hex(sha256(b));
@@ -131,7 +135,7 @@ export interface NewerPack {
 }
 
 const num = (v: unknown, a: number, b: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= a && v <= b;
-const text = (v: unknown, n: number): v is string => typeof v === 'string' && v.length <= n * 4 && !HIDDEN.test(v) && Array.from(v).length <= n;
+const text = (v: unknown, n: number): v is string => typeof v === 'string' && v.length <= n * 8 && !HIDDEN_TEXT.test(v) && Array.from(v).length <= n;
 const KIND: ReadonlySet<string> = new Set(['endpoint', 'center', 'intersection', 'midpoint', 'online', 'quadrant', 'free']);
 const MIN: Record<string, number> = { length: 2, area: 3, volume: 3, angle: 3 };
 const PERSON = /^[0-9a-f]{12}$/;
