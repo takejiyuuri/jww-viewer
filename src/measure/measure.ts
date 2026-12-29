@@ -46,7 +46,7 @@ export function toReal(drawingDist: number, scale: number): number {
  * 値は [小さい単位の最後の桁, 単位を切り替える境目, 大きい単位の最後の桁]
  */
 const STEP = { length: [0.1, 1e3, 1], area: [0.1, 1e4, 1e3], volume: [100, 1e7, 1e6] } as const;
-const halfUp = (raw: number, step: number): number => Math.sign(raw) * Math.floor((Math.abs(raw) / step) * (1 + 2 ** -44) + 0.5) * step;
+export const halfUp = (raw: number, step: number): number => Math.sign(raw) * Math.floor((Math.abs(raw) / step) * (1 + 2 ** -44) + 0.5) * step;
 
 /** 画面に出す桁に丸めた値（mm・mm²・mm³）と、大きい単位（m・m²・m³）で出すか。単位は、小さい単位で丸めた後の値で決める */
 export function roundShown(mode: keyof typeof STEP, raw: number): { value: number; big: boolean } {
