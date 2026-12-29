@@ -197,7 +197,9 @@ const groups = {
     await waitText(page, '田中さんから');
     await act(page, 'yes');
     await page.waitForFunction(() => window.__jww.info?.name === '2階平面図.jww' && window.__jww.records.length === 1);
-    check('答える前に次のファイルが届いたら、あとのほうだけを受け取る', await page.evaluate(() => window.__jww.records[0].by) === '田中' && same(await box(page), [['1階平面図.jww', 2]]));
+    // 記録を書き終えてから「受け取った記録」を外すので、少し待つ（待っても残っていれば不合格）
+    await page.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 2).catch(() => {});
+    check('答える前に次のファイルが届いたら、あとのほうだけを受け取る', await page.evaluate(() => window.__jww.records[0].by) === '田中' && same(await box(page), [['1階平面図.jww', 2]]), { by: await page.evaluate(() => window.__jww.records.map((r) => r.by)), box: await box(page) });
     await ctx.close();
   },
 
