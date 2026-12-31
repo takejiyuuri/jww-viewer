@@ -209,9 +209,21 @@ async function look(app: SimApp, store: RecordsSession): Promise<unknown> {
     const bar = document.querySelector('.rec-view')!;
     nos.push(bar.querySelector('.rec-view-no')!.textContent!);
     const value = bar.querySelector('.rec-view-value')!;
-    bars.push({ bar: box(bar), toolbar: box(document.getElementById('toolbar')!), btns: [...bar.querySelectorAll('button')].map(box), cut: value.scrollWidth > value.clientWidth + 1 });
+    bars.push({ bar: box(bar), toolbar: box(document.getElementById('toolbar')!), btns: [...bar.querySelectorAll('.rec-view-btn')].map(box), cut: value.scrollWidth > value.clientWidth + 1 });
     if (i < 2) bar.querySelector<HTMLElement>('[data-by="1"]')!.click();
   }
+  // 見ている 3 件目をゴミ箱で消し、「元に戻す」で戻す
+  const bin = document.querySelector('.rec-view')!;
+  const row = (): number[][] => [bin, ...bin.querySelectorAll('.rec-view-btn')].slice(0, 3).map(box);
+  const [recs, at] = [view(app), row()];
+  bin.querySelector<HTMLElement>('[data-del]')!.click();
+  await wait(300);
+  const undo = bin.querySelector<HTMLElement>('[data-undo]')!;
+  const gone = { left: app.records.map((r) => r.no), text: bin.querySelector('.rec-view-value')!.textContent, undo: box(undo), prev: box(bin.querySelector('[data-by="-1"]')!), same: JSON.stringify(row()) === JSON.stringify(at) };
+  await put('look-gone', gone);
+  undo.click();
+  await wait(300);
+  const undone = JSON.stringify(view(app)) === JSON.stringify(recs) && bin.querySelector('.rec-view-no')!.textContent === '3';
   const fit = document.querySelector('#btn-fit span')!.textContent;
   await put('look-view', { nos });
   await wait(5000); // 外側が画面を写すあいだ待つ
@@ -225,7 +237,14 @@ async function look(app: SimApp, store: RecordsSession): Promise<unknown> {
   await wait(5000);
   document.querySelector<HTMLElement>('#seg-bg [data-value="dark"]')!.click();
   document.getElementById('btn-records')!.click();
-  return { list, nos, bars, fit, back, hits, after: document.querySelector('#btn-fit span')!.textContent };
+  await wait(300);
+  // 人が押していないので写せないことがある。写せたときだけボタンが変わるかを見る
+  const copy = document.getElementById('btn-records-copy')!;
+  const size = JSON.stringify(box(copy));
+  copy.click();
+  await wait(500);
+  const copied = { told: document.getElementById('hint')!.textContent, done: copy.classList.contains('done'), same: JSON.stringify(box(copy)) === size };
+  return { list, nos, bars, gone, undone, copied, fit, back, hits, after: document.querySelector('#btn-fit span')!.textContent };
 }
 
 /** 共有：iPhone の中のファイルに書き、読み戻して比べる。受け取った記録の置き場。最後に iOS の共有の画面を出す */
