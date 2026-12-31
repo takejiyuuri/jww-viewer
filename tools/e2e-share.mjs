@@ -41,6 +41,14 @@ const text = (page, id = 'share-panel') => page.evaluate((id) => document.getEle
 const waitText = (page, t) => page.waitForFunction((t) => !document.getElementById('share-panel').classList.contains('hidden') && document.getElementById('share-panel').textContent.includes(t), t);
 const waitHint = (page, t) => page.waitForFunction((t) => document.getElementById('hint').textContent.includes(t), t);
 const count = (page, n) => page.waitForFunction((n) => window.__jww.records.length === n, n);
+/** 「受け取った記録」が n 件になるまで待つ（waitForFunction は約束を返す関数の答えを待たないので、こちらから読みに行く） */
+const boxed = async (page, n) => {
+  for (let i = 0; i < 80; i++) {
+    if (await page.evaluate(async () => window.__jww.shareUi.box.count()) === n) return;
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`「受け取った記録」が ${n} 件にならない`);
+};
 const box = (page) => page.evaluate(async () => (await window.__jww.shareUi.box.all()).map((d) => [d.name, d.records.length]));
 const closeSheet = (page) => page.evaluate(() => window.__jww.openSheet(null));
 /** いまの図面・記録・起点・設定（受け取りをやめたとき、変わっていないことを見る） */
@@ -107,7 +115,7 @@ const groups = {
     await shot(q, '場面7_取り込んだあと');
     await q.click('[data-untake]');
     await count(q, 0);
-    await q.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 3);
+    await boxed(q, 3);
     check('「元に戻す」で全部外れ、「受け取った記録」に戻る', same(await box(q), [['1階平面図.jww', 3]]));
     await q.waitForFunction(() => !document.getElementById('rec-box').classList.contains('hidden'));
     await q.click('#rec-box');
@@ -198,7 +206,7 @@ const groups = {
     await act(page, 'yes');
     await page.waitForFunction(() => window.__jww.info?.name === '2階平面図.jww' && window.__jww.records.length === 1);
     // 記録を書き終えてから「受け取った記録」を外すので、少し待つ（待っても残っていれば不合格）
-    await page.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 2).catch(() => {});
+    await boxed(page, 2).catch(() => {});
     check('答える前に次のファイルが届いたら、あとのほうだけを受け取る', await page.evaluate(() => window.__jww.records[0].by) === '田中' && same(await box(page), [['1階平面図.jww', 2]]), { by: await page.evaluate(() => window.__jww.records.map((r) => r.by)), box: await box(page) });
     await ctx.close();
   },
@@ -631,7 +639,7 @@ const groups = {
         check('開くと「受け取った記録」があると知らせ、入れると部分表示の印が付いたまま入る。位置は確かめられないので、図面の上には出さず一覧に残す', await b.page.evaluate(() => window.__jww.records[0].partial === true && window.__jww.records[0].unsure === true && window.__jww.recordBadges().length === 0), await b.page.evaluate(() => window.__jww.records));
       } else {
         await b.page.click('#partial-close');
-        await b.page.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 1);
+        await boxed(b.page, 1);
         check('開くのをやめたら、記録は「受け取った記録」に残る', same(await box(b.page), [['途中まで.jww', 1]]) && await b.page.evaluate(() => window.__jww.records.length === 0));
       }
       await b.ctx.close();
@@ -692,8 +700,10 @@ const groups = {
     await see('受け取った人の一覧とコピーに、部分表示の注意が出る', b.page, 1);
     await b.page.click('[data-untake]');
     await count(b.page, 0);
-    await b.page.waitForFunction(async () => (await window.__jww.shareUi.box.count()) === 1);
+    await boxed(b.page, 1);
     check('元に戻して「受け取った記録」に戻っても、印が残る', await b.page.evaluate(async () => (await window.__jww.shareUi.box.all())[0].records[0].partial === true));
+    // 「ファイル」に入口が出るのは、画面が数を読み直してから（置き場に入った直後に押すと、まだ無いものとして選択が出る）
+    await b.page.waitForFunction(() => window.__jww.shareUi.hasBox());
     await b.page.evaluate(() => window.__jww.openFiles());
     await b.page.click('#box-entry');
     await waitText(b.page, '佐藤さんの記録 1件');
@@ -780,7 +790,7 @@ const groups = {
     await page.evaluate(() => window.__jww.focusRecord(3, true));
     check('帯の印も同じ', (await page.textContent('.rec-view-no')) === l[1] && await page.evaluate(() => document.querySelector('.rec-view-no').classList.contains('sq')));
     await shot(page, '印');
-    await page.click('.rec-view [data-close]');
+    await page.click('#btn-fit');
     await openList(page);
     await page.click(`#records-list .record-row:nth-child(3) [data-edit]`);
     check('名前の窓・消す確認でも「佐々木さんの ②」と呼ぶ', (await page.textContent('#rec-name-title')).includes('佐々木さんの ②'), await page.textContent('#rec-name-title'));

@@ -136,9 +136,19 @@
 .rec-view-btn:active { background: rgba(255, 255, 255, 0.18); }
 .rec-view-btn:disabled { opacity: 0.35; }
 .rec-view-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+/* 消すは「次へ」と押し間違えないよう、離して置く */
+.rec-view-del { margin-left: 18px; }
+/* 見ていた記録を消したとき：「元に戻す」を出す。「前へ」「次へ」は同じ所のまま、ゴミ箱の所は空けておく */
+.rec-view-undo { display: none; flex: none; min-height: 44px; padding: 0 12px; white-space: nowrap; }
+.rec-view.gone .rec-view-undo { display: inline-flex; align-items: center; }
+.rec-view.gone .rec-view-no { display: none; }
+.rec-view.gone .rec-view-del { visibility: hidden; }
+.rec-view.gone .rec-view-value { font-size: 15px; color: var(--fg); }
 /* 値がボタンと並んで入らない幅：ボタンを下の段に分ける */
 .rec-view.tall { flex-wrap: wrap; row-gap: 4px; }
 .rec-view.tall .rec-view-acts { flex: 1 0 100%; }
+/* 「元に戻す」が出ても段の高さが変わらないように */
+.rec-view.tall .rec-view-text { min-height: 44px; }
 .rec-view.tall .rec-view-btn { flex: 1; }
 body.ui-hidden #record-view { display: none; }
 
@@ -153,3 +163,12 @@ body.ui-hidden #record-view { display: none; }
   /* 知らせは、右に置いた一覧に重ならないよう、残りの所の真ん中に出す */
   #shell:has(> #records-panel.rec-plus:not(.hidden)) .hint { left: calc((100% - 394px) / 2); max-width: calc(100% - 430px); }
 }
+
+/* コピーできたことを、押したボタンに 2 秒ほど出す。文字は重ねて出すので、ボタンの位置と大きさは変わらない */
+.rec-copy { position: relative; }
+.rec-copied {
+  position: absolute; inset: -1px; display: none; place-content: center; border-radius: inherit; background: var(--accent); color: #0b0c10;
+  font-size: 12px; font-weight: 700; line-height: 1.25; text-align: center; word-break: keep-all; white-space: normal;
+}
+.rec-copy.done .rec-copied { display: grid; }
+.rec-copy.done .rec-copy-text { visibility: hidden; }

@@ -84,7 +84,7 @@ export class Inbox {
     return this.add(d, list.map((r) => ({ ...r, no: 1, at, from: from.name, fromId: from.id })));
   }
 
-  /** 取り込みを「元に戻す」で外した記録や、× で消した記録を戻す */
+  /** 取り込みを「元に戻す」で外した記録や、ゴミ箱で消した記録を戻す */
   putBack(d: { id: string; name: string; size: number }, list: readonly BoxRecord[]): Promise<number> {
     return this.add(d, list, false);
   }
@@ -109,7 +109,7 @@ export class Inbox {
     });
   }
 
-  /** 取り込んだ・× で消した記録を外す。消した印は付けない（まだ自分の記録ではないので、また受け取れば確認が出る） */
+  /** 取り込んだ・ゴミ箱で消した記録を外す。消した印は付けない（まだ自分の記録ではないので、また受け取れば確認が出る） */
   remove(id: string, uids: ReadonlySet<string>): Promise<void> {
     return this.turn(async (s) => {
       const doc = await Inbox.read(s, id);

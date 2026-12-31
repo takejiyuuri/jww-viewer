@@ -36,7 +36,7 @@ const look = (page) => page.evaluate(() => {
   const k = a.dpr / a.view.zoom;
   return {
     no: a.focusNo, on: !bar.classList.contains('hidden') && bar.getBoundingClientRect().height > 0, text: bar.textContent, bar: box(bar), value: box(value), cut: value.scrollWidth > value.clientWidth + 1,
-    btns: [...bar.querySelectorAll('button')].map(box), off: [...bar.querySelectorAll('button')].map((b) => b.disabled), pts,
+    btns: [...bar.querySelectorAll('.rec-view-btn')].map(box), off: [...bar.querySelectorAll('.rec-view-btn')].map((b) => b.disabled), pts,
     toolbar: seen('toolbar'), readout: seen('readout'), list: seen('records-panel'), other: seen('record-view'), topbar: seen('topbar'), w: innerWidth, h: innerHeight,
     fit: document.querySelector('#btn-fit span').textContent, room: { w: (area.right - area.left) * k, h: (area.bottom - area.top) * k },
   };
@@ -240,11 +240,13 @@ const groups = {
     await page.evaluate(() => window.__jww.focusRecord(5, false));
     await page.click('.rec-view [data-by="-1"]');
     check('「前へ」で 1 つ前の記録に戻る', (await look(page)).no === 4);
-    // × は図面を動かさない
+    // 札のない所を押しても、図面は動かない（計測のほかの操作で。計測中は点を置くと消える）
+    await page.click('#btn-tool-inspect');
     const at = await view(page);
-    await page.click('.rec-view [data-close]');
+    await page.evaluate(() => window.__jww.clearFocus());
     const closed = await look(page);
-    check('× で帯だけが消え、図面はその場所のまま。ボタンは「全体」', !closed.on && same(await view(page), at) && closed.fit === '全体');
+    await page.click('#btn-tool-measure');
+    check('帯だけを消しても、図面はその場所のまま。ボタンは「全体」', !closed.on && same(await view(page), at) && closed.fit === '全体');
 
     // 「全体」→「前の範囲」の途中から見始めても、戻れば同じ状態
     await page.evaluate((v) => { const a = window.__jww; a.view = { ...v }; a.updateFitButton(); }, from);
@@ -265,6 +267,185 @@ const groups = {
     await page.evaluate(() => { delete window.__jww.records[1].outside; });
     await page.click('#btn-fit');
     check('そのあとも元の範囲へ戻れる', same(await view(page), from));
+    await ctx.close();
+  },
+
+  async 帯で消す() {
+    const dir = profile();
+    let { ctx, page } = await launch(dir);
+    await openFile(page, A);
+    await put(page, EIGHT.slice(0, 4));
+    const all = await live(page);
+    await page.evaluate(() => { const a = window.__jww; a.view = { cx: 63.21, cy: 41.7, zoom: a.view.zoom * 2.3 }; a.requestDraw(true); });
+    await page.waitForTimeout(300);
+    const from = await view(page);
+    const nos = async () => (await live(page)).map((r) => r.no).join();
+    const by = (n) => page.click(`.rec-view [data-by="${n}"]`);
+    const bar = () => page.evaluate(() => { const b = document.querySelector('.rec-view'); return { gone: b.classList.contains('gone'), value: b.querySelector('.rec-view-value').textContent, meta: b.querySelector('.rec-view-meta').textContent, undo: b.querySelector('[data-undo]').offsetWidth > 0, bin: getComputedStyle(b.querySelector('[data-del]')).visibility }; });
+    const see = (no) => page.evaluate((no) => window.__jww.focusRecord(no, true), no);
+    await see(2);
+    const l0 = await look(page);
+    const v0 = await view(page);
+    await page.click('.rec-view [data-del]');
+    const l1 = await look(page);
+    const b1 = await bar();
+    check('帯のゴミ箱で、見ている記録だけが消える（聞かない）', await nos() === '1,3,4' && !await shown(page, 'confirm-dialog'), await nos());
+    check('同じ所に「消しました」と「元に戻す」が出て、図面は動かない', l1.on && b1.gone && b1.value === '消しました' && b1.meta.includes('②') && b1.undo && same(await view(page), v0) && !l1.cut, { b1, l1 });
+    check('消しても「前へ」「次へ」は同じ所のまま、ゴミ箱の所は空く', same(l0.btns.slice(0, 2), l1.btns.slice(0, 2)) && b1.bin === 'hidden' && l0.bar.h === l1.bar.h, { a: l0.btns, b: l1.btns });
+    // ゴミ箱のあった所をもう一度押しても何も起きない
+    await page.mouse.click(l0.btns[2].x + 22, l0.btns[2].y + 22);
+    check('続けて同じ所を押しても、ほかの記録は消えない', await nos() === '1,3,4' && (await bar()).gone);
+    await page.click('.rec-view [data-undo]');
+    const l2 = await look(page);
+    check('「元に戻す」で、番号・順番・名前まで元どおりになり、その記録をまた見せる', same(await live(page), all) && l2.no === 2 && !(await bar()).gone && same(await view(page), v0), l2);
+    // 消したあと、残りを続けて見る
+    await page.click('.rec-view [data-del]');
+    await by(1);
+    const l3 = await look(page);
+    check('消したあと「次へ」で、次の記録を続けて見られる', l3.no === 3 && l3.text.includes('2/3 件目') && !(await bar()).gone, l3.text);
+    await openList(page);
+    check('次へ進んだら、もう戻せない（一覧にも「元に戻す」は出ない）', !(await rows(page)).some((r) => r.includes('元に戻す')), await rows(page));
+    await page.click('#btn-records-close');
+    await see(3);
+    await page.click('.rec-view [data-del]');
+    await by(-1);
+    check('消したあと「前へ」で、前の記録を続けて見られる', (await look(page)).no === 1 && await nos() === '1,4');
+    await by(1);
+    await page.click('.rec-view [data-del]');
+    const l4 = await look(page);
+    check('最後に並ぶ記録を消したら「次へ」は押せず、「前へ」は押せる', same(l4.off.slice(0, 2), [false, true]), l4.off);
+    // 帯で消してから一覧を開いて戻す
+    await openList(page);
+    const inList = (await rows(page)).some((r) => r.includes('元に戻す'));
+    await page.click('#btn-records-close');
+    const still = (await bar()).undo && (await look(page)).on;
+    check('帯で消したものは一覧でも戻せ、一覧を閉じても帯で戻せる', inList && still, { inList, still });
+    await page.click('#btn-fit');
+    const l5 = await look(page);
+    check('消したあとも「前の範囲」で、見始める前の場所と倍率へぴったり戻る', same(await view(page), from) && !l5.on && l5.fit === '全体', { from, now: await view(page) });
+    // 最後の 1 件
+    await see(1);
+    await page.click('.rec-view [data-del]');
+    const ask = await shown(page, 'confirm-dialog') && (await page.textContent('#confirm-title')).startsWith('最後の記録（①');
+    await page.waitForTimeout(600);
+    await page.click('#btn-confirm-cancel');
+    check('最後の 1 件は確かめる。やめれば残り、帯もそのまま', ask && await nos() === '1' && (await look(page)).no === 1);
+    await page.click('.rec-view [data-del]');
+    await page.waitForTimeout(600);
+    await page.click('#btn-confirm-ok');
+    const zero = await look(page);
+    check('最後の 1 件を消しても「元に戻す」と「前の範囲」が残り、前へ・次へは押せない', await nos() === '' && (await bar()).undo && same(zero.off.slice(0, 2), [true, true]) && zero.fit === '前の範囲', zero);
+    await page.click('.rec-view [data-undo]');
+    check('最後の 1 件も元に戻せる', await nos() === '1' && (await look(page)).no === 1);
+    await page.click('.rec-view [data-del]');
+    await page.waitForTimeout(600);
+    await page.click('#btn-confirm-ok');
+    await page.click('#btn-fit');
+    check('全部消して見終わると、元の場所に戻り、次の記録は ① から', same(await view(page), from) && await page.evaluate(() => window.__jww.nextRecordNo) === 1);
+    await idle(page);
+    await ctx.close();
+    ({ ctx, page } = await launch(dir));
+    await settled(page);
+    check('帯で消した記録は、開き直しても戻らない', await nos() === '', await nos());
+    // 消したまま測り始める・別の図面を開く
+    await put(page, EIGHT.slice(0, 3));
+    await see(2);
+    await page.click('.rec-view [data-del]');
+    const p = await page.evaluate(() => { const a = window.__jww; a.showBadges = false; return a.toCss(80, 0); });
+    await page.touchscreen.tap(...p);
+    await page.waitForTimeout(400);
+    check('「元に戻す」が出ていても、点を置けば測り始め、帯は消える', !(await look(page)).on && await page.evaluate(() => window.__jww.points.length) === 1 && await nos() === '1,3', await look(page));
+    await see(1);
+    await page.click('.rec-view [data-del]');
+    await openFile(page, B);
+    const nb = await look(page);
+    check('「元に戻す」が出ていても、別の図面を開けば帯は消え、前の図面の記録は混ざらない', !nb.on && nb.fit === '全体' && await nos() === '', nb);
+    await openFile(page, A);
+    await idle(page);
+    check('前の図面に戻ると、消した記録は戻らず、残りだけが出る', await nos() === '3', await nos());
+    await ctx.close();
+    // iPad の横：一覧と帯が並んで見えるとき
+    ({ ctx, page } = await launch(profile(), { viewport: { width: 1133, height: 744 }, screen: { width: 1133, height: 744 }, deviceScaleFactor: 2 }));
+    await openFile(page, A);
+    await put(page, EIGHT.slice(0, 4));
+    const pad = await view(page);
+    await openList(page);
+    await page.click('#records-list [data-focus="2"]');
+    await page.click('#records-list [data-delete="2"]');
+    const two = await bar();
+    check('iPad 横：見ている記録を一覧のゴミ箱で消しても、帯に「元に戻す」が出る', two.gone && two.undo && (await rows(page)).some((r) => r.includes('元に戻す')), two);
+    await page.click('#records-list [data-undo]');
+    check('iPad 横：一覧の「元に戻す」で、帯もその記録に戻る', !(await bar()).gone && (await look(page)).no === 2 && await nos() === '1,2,3,4');
+    await page.click('#records-list [data-delete="4"]');
+    check('iPad 横：見ていない記録を消しても、帯はそのまま', !(await bar()).gone && (await look(page)).no === 2 && (await look(page)).text.includes('2/3'));
+    await page.click('.rec-view [data-del]');
+    await by(1);
+    check('iPad 横：一覧を開いたまま次へ進んだら、一覧ではまだ戻せる', (await look(page)).no === 3 && (await rows(page)).some((r) => r.includes('元に戻す')));
+    await page.click('#btn-fit');
+    check('iPad 横：そのあとも元の範囲へ戻る', same(await view(page), pad), { pad, now: await view(page) });
+    await ctx.close();
+  },
+
+  async コピーの知らせ() {
+    const { ctx, page } = await launch(profile());
+    await openFile(page, A);
+    await put(page, EIGHT.slice(0, 3));
+    await idle(page);
+    const mode = (m) => page.evaluate((m) => {
+      document.execCommand = () => false;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => (m === 'ok' ? (window.__copied = t, Promise.resolve()) : m === 'slow' ? new Promise((ok) => setTimeout(ok, 700)) : Promise.reject(new Error('x'))) } });
+    }, m);
+    const at = (id) => page.evaluate((id) => { const e = document.getElementById(id); const r = e.getBoundingClientRect(); const c = e.querySelector('.rec-copied'); const q = c.getBoundingClientRect(); const g = document.createRange(); g.selectNodeContents(c); const t = g.getBoundingClientRect(); return { box: [r.x, r.y, r.width, r.height], done: getComputedStyle(c).display !== 'none', text: c.textContent, fits: t.width <= q.width && t.height <= q.height }; }, id);
+    const one = async (id, name) => {
+      const b = await at(id);
+      const next = () => page.evaluate((id) => { const r = document.getElementById(id).nextElementSibling?.getBoundingClientRect(); return r ? [r.x, r.y, r.width, r.height] : null; }, id);
+      const n0 = await next();
+      await mode('ng');
+      await page.click(`#${id}`);
+      await page.waitForTimeout(150);
+      const ng = await at(id);
+      check(`${name}：写せなかったら「✓ コピーしました」は出ず、「コピーできませんでした」と知らせる`, !b.done && !ng.done && (await page.textContent('#hint')) === 'コピーできませんでした', { ng, hint: await page.textContent('#hint') });
+      await mode('ok');
+      const t0 = Date.now();
+      await page.click(`#${id}`);
+      await page.waitForFunction((id) => document.getElementById(id).classList.contains('done'), id);
+      const ok = await at(id);
+      check(`${name}：写せたら、押したボタンが「✓ コピーしました」に変わる（上の知らせも出る）`, ok.done && ok.text === '✓ コピーしました' && ok.fits && (await page.textContent('#hint')).includes('コピーしました'), ok);
+      check(`${name}：ボタンも、隣も、位置と大きさが変わらない`, same(ok.box, b.box) && same(await next(), n0), { ok, b });
+      await page.waitForFunction((id) => !document.getElementById(id).classList.contains('done'), id);
+      const ms = Date.now() - t0;
+      check(`${name}：約 2 秒で元の「コピー」に戻る`, ms >= 1900 && ms < 3500 && !(await at(id)).done, ms);
+    };
+    await openList(page);
+    await one('btn-records-copy', '一覧');
+    await mode('slow');
+    await page.click('#btn-records-copy');
+    await page.waitForTimeout(250);
+    const early = await at('btn-records-copy');
+    await page.waitForFunction(() => document.getElementById('btn-records-copy').classList.contains('done'));
+    check('写し終わるまでは「✓ コピーしました」を出さない', !early.done);
+    await page.click('#rec-pick');
+    await page.click('#rec-pick');
+    await one('rec-pick-copy', '選んだ分と合計');
+    await mode('ok');
+    await page.click('#rec-pick-copy');
+    await page.waitForFunction(() => document.getElementById('rec-pick-copy').classList.contains('done'));
+    await page.click('#records-list [data-pick] >> nth=0');
+    check('写したあとに選び直したら、すぐ「コピー」に戻る', !(await at('rec-pick-copy')).done);
+    await page.click('#btn-records-close');
+    await page.click('#btn-records-close');
+    await page.click('#btn-open');
+    await page.click('#rec-saved');
+    await page.click('#records-list [data-drawing]');
+    await page.waitForSelector('#rec-doc-copy');
+    await one('rec-doc-copy', '残した記録');
+    await mode('ok');
+    await page.click('#rec-doc-copy');
+    await page.waitForFunction(() => document.getElementById('rec-doc-copy').classList.contains('done'));
+    await page.evaluate(() => window.__jww.renderRecords());
+    check('一覧を書き直しても、出しているあいだは消えない', (await at('rec-doc-copy')).done);
+    const icons = await page.evaluate(() => [...document.querySelectorAll('.rec-view [data-del], #records-panel .recent-remove')].every((e) => e.querySelector('svg') && !e.textContent.includes('×')));
+    check('消すボタンは、帯も一覧もゴミ箱の印', icons);
     await ctx.close();
   },
 
@@ -366,7 +547,7 @@ const groups = {
             await page.evaluate((no) => window.__jww.focusRecord(no, true), no);
             const l = await look(page);
             const inside = l.bar.x >= 0 && l.bar.r <= l.w && l.bar.b <= l.h && (!l.toolbar || l.bar.b <= l.toolbar.y + 1 || l.bar.r <= l.toolbar.x + 1);
-            const press = l.btns.every((b) => b.w >= 44 && b.h >= 44) && l.btns.slice(1).every((b, i) => b.x >= l.btns[i].r);
+            const press = l.btns.every((b) => b.w >= 44 && b.h >= 44) && l.btns.slice(1).every((b, i) => b.x >= l.btns[i].r) && l.btns[2].x - l.btns[1].r >= 20;
             const apart = l.value.r <= l.btns[0].x + 1 || l.value.b <= l.btns[0].y + 1;
             if (!l.on || l.cut || !inside || !press || !apart || !clear(l)) bad.push({ no, inside, press, apart, clear: clear(l), l });
           }
@@ -374,6 +555,16 @@ const groups = {
           await page.click('#btn-fit');
           check(`${at} ${bg === 'dark' ? '黒' : '白'}：元の場所と倍率へ戻る`, same(await view(page), v0));
         }
+        // 見ている記録を消したとき（9 件目の体積がいちばん長い）
+        await page.evaluate(() => window.__jww.focusRecord(9, true));
+        const g0 = await look(page);
+        await page.click('.rec-view [data-del]');
+        const g1 = await look(page);
+        const undo = await page.evaluate(() => { const r = document.querySelector('.rec-view [data-undo]').getBoundingClientRect(); const t = document.querySelector('.rec-view-text').getBoundingClientRect(); return { x: r.x, r: r.right, y: r.y, b: r.bottom, w: r.width, h: r.height, text: t.right }; });
+        await page.click('.rec-view [data-undo]');
+        check(`${at}：消したときの「元に戻す」が 44 以上で、文字・ほかのボタンと重ならず、帯の高さと「前へ・次へ」の所は変わらない`, undo.w >= 44 && undo.h >= 44 && undo.x >= undo.text && !g1.cut
+          && (undo.r <= g1.btns[0].x || undo.b <= g1.btns[0].y) && undo.r <= g1.bar.r + 1 && same(g0.bar, g1.bar) && same(g0.btns.slice(0, 2), g1.btns.slice(0, 2)) && (await live(page)).length === 9, { undo, g0: [g0.bar, g0.btns], g1: [g1.bar, g1.btns, g1.cut] });
+        await page.click('#btn-fit');
         // 一覧から
         await openList(page);
         const cut = await page.evaluate(() => [...document.querySelectorAll('#records-panel button, #records-panel .rec-value, #records-panel .rec-name, #records-summary')].filter((e) => {

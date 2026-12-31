@@ -5,6 +5,7 @@
 import './panel.css';
 import { isNative } from '../native.ts';
 import { MODE_NAME, RECORDS_MAX, sumRecords, type DocSummary, type RecordDoc, type SavedRecord } from './doc.ts';
+import { PEN, TRASH } from './icons.ts';
 import { NAME_MAX, type LiveRecord, type RecordsSession } from './session.ts';
 import type { LoadResult } from './store.ts';
 import { marksOf } from '../share/people.ts';
@@ -16,12 +17,21 @@ export interface PanelHost {
   setRecords(list: LiveRecord[], nextNo: number): void;
   nextNo(): number;
   focusNo(): number | null;
+  /** 見ていた記録 no を消した。帯を「消しました・元に戻す」にして、そのまま前後の記録へ進めるようにする */
+  viewGone(no: number, text: string): void;
+  /** 帯に「消しました・元に戻す」を出しているか */
+  goneShown(): boolean;
+  /** 元に戻した（帯に出していたら、その記録をまた見せる） */
+  viewRestored(): void;
+  /** もう元に戻せない（帯に出していたら、しまう） */
+  goneOver(): void;
   /** 図面のその記録の所へ動く（一覧で押したとき） */
   focus(no: number): void;
   drawingName(): string;
   badges(): boolean;
   toggleBadges(): void;
-  copy(text: string, message: string): void;
+  /** 写せたら true（写せたときだけ、押したボタンを「✓ コピーしました」にする） */
+  copy(text: string, message: string): Promise<boolean>;
   hint(text: string, ms?: number): void;
   /** 図面を開いたときの大事な知らせが出ていれば、それを消さずに足す */
   notice(text: string, ms: number): void;
@@ -45,7 +55,10 @@ const KEPT = isNative
   ? '記録は、この iPhone・iPad のアプリの中に残ります。アプリを消すと記録も消えます。大事な値は「コピー」で控えてください'
   : '記録は、このブラウザの中だけに残ります。ブラウザのデータを消したとき、長期間利用しなかったとき、空き容量が不足したときなどに、消えることがあります。大事な値は「コピー」で控えてください';
 
-const PEN = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg>';
+/** コピーできたことを、押したボタンに出しておく時間 */
+const COPIED_MS = 2000;
+/** コピーのボタン。できたら同じ大きさのまま「✓ コピーしました」に変わる（狭いので 2 行にしてよい） */
+const copyButton = (attrs: string): string => `<button ${attrs}><span class="rec-copy-text">コピー</span><span class="rec-copied" aria-hidden="true">✓ コピー<wbr>しました</span></button>`;
 
 /** 印・名前・種類と値、その下の内訳 */
 export function rowBody(r: LiveRecord | SavedRecord, marks: Marks, unit?: string): string {
@@ -61,7 +74,7 @@ export class RecordsPanel {
   private readonly session: RecordsSession;
   /** 選んでいる記録（選んでいないときは null） */
   private picked: Set<string> | null = null;
-  /** 消した直後の記録（一覧を閉じるまで戻せる） */
+  /** 消した直後の記録（一覧を閉じるまで。帯で消したときは、次の記録へ進むか帯をしまうまで戻せる） */
   private removed: { list: LiveRecord[]; at: number } | null = null;
   /** 受け取った記録を入れた直後（一覧を閉じるまで、まとめて元に戻せる） */
   private taken: { text: string; undo: () => Promise<void> } | null = null;
@@ -73,6 +86,8 @@ export class RecordsPanel {
   private offered: string | null = null;
   /** 名前の窓を開いている記録 */
   private naming: string | null = null;
+  /** 「✓ コピーしました」を出しているボタン（残した記録の一覧は書き直すことがあるので、印で覚える） */
+  private copied: { id: string; timer: number } | null = null;
   /** 一覧にいま出しているもの（記録・残した図面の一覧・1 枚の中身） */
   private page = '';
 
@@ -103,7 +118,7 @@ export class RecordsPanel {
   /** 図面を画面から外した。選びかけ・元に戻すは、前の図面のものなので忘れる */
   leave(): void {
     this.picked = null;
-    this.removed = null;
+    this.forget();
     this.taken = null;
     this.endOffer();
     if (this.naming !== null) this.closeName(false);
@@ -116,7 +131,7 @@ export class RecordsPanel {
 
   /** 受け取った記録を入れた。一覧のいちばん上に「元に戻す」を出す */
   took(text: string, undo: () => Promise<void>): void {
-    this.removed = null;
+    this.forget();
     this.picked = null;
     this.taken = { text, undo };
     this.render();
@@ -126,7 +141,7 @@ export class RecordsPanel {
     const t = this.taken;
     if (!t) return;
     this.taken = null;
-    this.removed = null;
+    this.forget();
     await t.undo();
     this.render();
   }
@@ -135,7 +150,7 @@ export class RecordsPanel {
 
   /** 記録した直後。「元に戻す」と同じ段に、次の点を置くまで「名前」と「一覧」を出す（押さなくてよい） */
   added(r: LiveRecord): void {
-    this.removed = null;
+    this.forget();
     this.docs = Math.max(1, this.docs);
     this.offered = r.uid!;
     el('rec-named-main').textContent = this.title(r);
@@ -149,7 +164,7 @@ export class RecordsPanel {
   }
 
   /** 記録を消す。元に戻せるので聞かないが、この図面の記録が 1 件も残らなくなるときだけは確かめる */
-  private remove(uids: ReadonlySet<string>): void {
+  private remove(uids: ReadonlySet<string>, inBar = false): void {
     const list = this.host.records();
     const n = list.filter((r) => uids.has(r.uid!)).length;
     if (n === 0) return;
@@ -159,9 +174,15 @@ export class RecordsPanel {
     }
     this.host.confirm({
       title: n === 1 ? `最後の記録（${this.title(list[0])}）を消しますか？` : `計測の記録（${n} 件）をすべて消しますか？`,
-      text: '一覧を閉じるまでは元に戻せます。閉じると戻せません。ほかの図面の記録は消えません。',
+      text: `${inBar ? '消した直後は「元に戻す」で戻せます。次の操作をすると戻せません。' : '一覧を閉じるまでは元に戻せます。閉じると戻せません。'}ほかの図面の記録は消えません。`,
       ok: '消す',
     }, () => this.drop(uids));
+  }
+
+  /** 帯のゴミ箱。いま見ている記録を消す（決まりは一覧と同じ） */
+  removeShown(): void {
+    const r = this.host.records().find((x) => x.no === this.host.focusNo());
+    if (r) this.remove(new Set([r.uid!]), true);
   }
 
   private drop(uids: ReadonlySet<string>): void {
@@ -172,19 +193,46 @@ export class RecordsPanel {
     this.picked = null;
     this.removed = { list: gone, at: list.indexOf(gone[0]) };
     if (this.offered && uids.has(this.offered)) this.endOffer();
+    const seen = gone.find((r) => r.no === h.focusNo());
+    if (seen) h.viewGone(seen.no, gone.length === 1 ? this.title(seen) : `${gone.length} 件`);
     // 元に戻したときに番号が重ならないよう、番号の続きは、一覧を閉じるまで戻さない
     h.setRecords(list.filter((r) => !uids.has(r.uid!)), h.nextNo());
     this.session.removed(gone);
     this.render();
   }
 
-  private undo(): void {
+  /** 消した記録を、もう元に戻せないものとして忘れる */
+  private forget(): void {
+    if (!this.removed) return;
+    this.removed = null;
+    this.host.goneOver();
+  }
+
+  /** 消したままで次へ進む（一覧を閉じた・帯をしまった） */
+  private settle(): void {
+    if (!this.removed) return;
+    this.forget();
+    // すべて消してあれば、次の記録は ① から（これまでと同じ）
+    if (this.host.records().length === 0) {
+      this.host.setRecords([], 1);
+      this.session.renumbered();
+    }
+  }
+
+  /** 帯の「消しました・元に戻す」をしまった。一覧を開いていれば、そこではまだ戻せる */
+  goneClosed(): void {
+    if (el('records-panel').classList.contains('hidden')) this.settle();
+  }
+
+  /** 消した直後の記録を元に戻す（一覧と帯の「元に戻す」） */
+  undo(): void {
     const r = this.removed;
     if (!r) return;
     this.removed = null;
     const h = this.host;
     h.setRecords([...h.records(), ...r.list].sort((a, b) => a.no - b.no), h.nextNo());
     this.session.undone(r.list);
+    h.viewRestored();
     this.render();
   }
 
@@ -240,14 +288,14 @@ export class RecordsPanel {
     panel.querySelector('.sheet-head')!.innerHTML = '<strong id="rec-title">計測の記録</strong><span class="sheet-head-end">'
       + '<button id="rec-share" class="chip">共有</button><button id="rec-pick" class="chip">選ぶ</button><button id="btn-records-close" class="chip">閉じる</button></span>';
     panel.querySelector('.sheet-body')!.innerHTML = '<div id="rec-tools" class="sheet-toolbar"><div id="records-summary" class="sub"></div><div class="section-actions">'
-      + '<button id="btn-records-copy" class="chip small">コピー</button>'
+      + copyButton('id="btn-records-copy" class="chip small rec-copy"')
       + '<button id="btn-records-badges" class="chip small toggle" aria-pressed="true"><span class="tgl" aria-hidden="true"></span>札を表示</button></div></div>'
       + '<div id="rec-alert" class="rec-alert hidden" role="status"></div><div id="records-list" class="recent-list"></div>'
       + '<div id="rec-end" class="rec-end"><button id="btn-records-clear" class="chip small danger">この図面の記録をすべて消す</button></div>'
       + `<p id="rec-kept" class="sub rec-kept">${KEPT}</p>`;
     // 選んでいるあいだの合計と操作は、親指の届く下の端に置いたままにする（一覧だけが動く）
     panel.insertAdjacentHTML('beforeend', '<div id="rec-foot" class="rec-foot hidden"><div id="rec-sum" class="rec-sum" aria-live="polite"></div>'
-      + '<div class="rec-foot-acts"><button id="rec-pick-copy" class="pill">コピー</button><button id="rec-pick-del" class="pill danger-fill">消す</button></div></div>');
+      + `<div class="rec-foot-acts">${copyButton('id="rec-pick-copy" class="pill rec-copy"')}` + '<button id="rec-pick-del" class="pill danger-fill">消す</button></div></div>');
     el('readout').querySelector('.readout-undo')!.insertAdjacentHTML('afterend', '<div class="readout-undo rec-named-row"><div class="undo-text">'
       + '<span id="rec-named-main" class="undo-main"></span><span class="undo-sub">記録しました</span></div>'
       + '<button id="rec-named-btn" class="pill restore-btn" aria-label="いまの記録に名前を付ける">名前</button><button id="rec-named-list" class="pill restore-btn" aria-label="計測の記録の一覧を開く">一覧</button></div>');
@@ -267,19 +315,20 @@ export class RecordsPanel {
         const all = this.host.records().map((r) => r.uid!);
         this.picked = this.picked.size === all.length ? new Set() : new Set(all);
       }
-      this.removed = null;
+      this.uncopied();
+      this.forget();
       this.render();
     });
     on('btn-records-copy', () => {
       const list = this.host.records();
-      this.host.copy(this.copyText(list, false), `${list.length} 件の記録をコピーしました`);
+      this.copy('btn-records-copy', this.copyText(list, false), `${list.length} 件の記録をコピーしました`);
     });
     on('rec-share', () => this.host.share());
     on('btn-records-badges', () => this.host.toggleBadges());
     on('btn-records-clear', () => this.remove(new Set(this.host.records().map((r) => r.uid!))));
     on('rec-pick-copy', () => {
       const list = this.host.records().filter((r) => this.picked?.has(r.uid!));
-      if (list.length > 0) this.host.copy(this.copyText(list, true), `${list.length} 件と合計をコピーしました`);
+      if (list.length > 0) this.copy('rec-pick-copy', this.copyText(list, true), `${list.length} 件と合計をコピーしました`);
     });
     on('rec-pick-del', () => {
       if (this.picked && this.picked.size > 0) this.remove(this.picked);
@@ -317,6 +366,8 @@ export class RecordsPanel {
     const uid = at('pick');
     if (uid && this.picked) {
       const on = !this.picked.delete(uid);
+      // 写したときと選んだ記録が変わった
+      this.uncopied();
       if (on) this.picked.add(uid);
       // 押した行と合計だけを直す（一覧を毎回書き直さない）
       const row = t.closest<HTMLElement>('[data-pick]')!;
@@ -343,26 +394,38 @@ export class RecordsPanel {
     else if (open) this.host.openRecent(open);
     else if (t.closest('[data-copy-doc]') && this.saved?.doc) {
       const d = this.saved.doc;
-      this.host.copy(recordLines(d.name, d.records, marksOf(d.records)).join('\n'), `${d.records.length} 件の記録をコピーしました`);
+      this.copy('rec-doc-copy', recordLines(d.name, d.records, marksOf(d.records)).join('\n'), `${d.records.length} 件の記録をコピーしました`);
     }
+  }
+
+  /** 写して、できたときだけ押したボタンを「✓ コピーしました」にする */
+  private async copy(id: string, text: string, message: string): Promise<void> {
+    this.uncopied();
+    if (!await this.host.copy(text, message)) return;
+    this.uncopied();
+    document.getElementById(id)?.classList.add('done');
+    this.copied = { id, timer: window.setTimeout(() => this.uncopied(), COPIED_MS) };
+  }
+
+  private uncopied(): void {
+    if (!this.copied) return;
+    clearTimeout(this.copied.timer);
+    document.getElementById(this.copied.id)?.classList.remove('done');
+    this.copied = null;
   }
 
   /** 一覧を閉じた */
   closed(): void {
+    this.uncopied();
     this.picked = null;
     this.saved = null;
     this.taken = null;
-    if (this.removed) {
-      this.removed = null;
-      // すべて消してあれば、次の記録は ① から（これまでと同じ）
-      if (this.host.records().length === 0) {
-        this.host.setRecords([], 1);
-        this.session.renumbered();
-      }
-    }
+    // 帯に「元に戻す」を出しているあいだは、一覧を閉じても戻せる
+    if (!this.host.goneShown()) this.settle();
   }
 
   private back(): void {
+    this.uncopied();
     if (this.saved?.doc) this.saved.doc = null;
     else if (this.saved) {
       this.host.openSheet('files-panel');
@@ -381,7 +444,7 @@ export class RecordsPanel {
     }
     return `<div class="recent-row record-row${r.no === this.host.focusNo() ? ' current' : ''}"><button class="recent-open" data-focus="${r.no}">${body}</button>`
       + `<button class="icon-btn rec-act" data-edit="${r.uid}" aria-label="${no} の名前">${PEN}</button>`
-      + `<button class="icon-btn recent-remove rec-act" data-delete="${r.no}" aria-label="${no} を消す">×</button></div>`;
+      + `<button class="icon-btn recent-remove rec-act" data-delete="${r.no}" aria-label="${no} を消す">${TRASH}</button></div>`;
   }
 
   render(): void {
@@ -526,7 +589,7 @@ export class RecordsPanel {
       const marks = marksOf(d.records);
       const now = d.id === here;
       const canOpen = !now && d.recent !== null && this.host.recentKeys().includes(d.recent);
-      el('records-list').innerHTML = `<div class="rec-doc-acts"><button class="chip small" data-copy-doc>コピー</button>${canOpen ? `<button class="chip small" data-recent="${esc(d.recent!)}">この図面を開く</button>` : ''}`
+      el('records-list').innerHTML = `<div class="rec-doc-acts">${copyButton(`id="rec-doc-copy" class="chip small rec-copy${this.copied?.id === 'rec-doc-copy' ? ' done' : ''}" data-copy-doc`)}${canOpen ? `<button class="chip small" data-recent="${esc(d.recent!)}">この図面を開く</button>` : ''}`
         + `<span class="sub">${now ? '表示中の図面' : canOpen ? '' : '図面は端末に残っていません。同じ図面を開くと、図面の上に戻ります'}</span><span class="sub">図面の大きさ ${d.size >= 1048576 ? `${(d.size / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(d.size / 1024))}KB`}</span></div>`
         + d.records.map((r) => `<div class="recent-row record-row"><div class="recent-open">${rowBody(r, marks)}</div></div>`).join('');
       return;
@@ -543,7 +606,7 @@ export class RecordsPanel {
       const meta = [`${d.count} 件`, now ? '表示中' : '', names.get(d.name)! > 1 ? '同じ名前の別の図面あり' : ''].filter((x) => x);
       return `<div class="recent-row${now ? ' current' : ''}"><button class="recent-open" data-drawing="${d.id}"><span class="recent-name">${esc(d.name)}</span>`
         + `<span class="rec-doc-when">${dateTime(d.lastAt)}　<span class="rec-doc-label">${esc(d.label)}</span></span><span class="recent-meta">${esc(meta.join('・'))}</span></button>`
-        + `<button class="icon-btn recent-remove rec-act" data-drop="${d.id}" aria-label="${esc(d.name)} の記録を消す">×</button></div>`;
+        + `<button class="icon-btn recent-remove rec-act" data-drop="${d.id}" aria-label="${esc(d.name)} の記録を消す">${TRASH}</button></div>`;
     }).join('');
   }
 }

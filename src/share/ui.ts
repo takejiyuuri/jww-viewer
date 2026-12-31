@@ -13,6 +13,7 @@ import { isNative } from '../native.ts';
 import { MODE_NAME, NAME_MAX, RECORDS_MAX, cleanName, type DocSummary, type SavedRecord } from '../records/doc.ts';
 import { nativeFiles, FileRecordStore } from '../records/filestore.ts';
 import { drawingId, sha256 } from '../records/identity.ts';
+import { TRASH } from '../records/icons.ts';
 import { rowBody } from '../records/panel.ts';
 import type { LiveRecord, RecordsSession } from '../records/session.ts';
 import { circled, dateTime, recordLines } from '../records/text.ts';
@@ -132,7 +133,7 @@ export class ShareUi {
   private boxed = 0;
   /** 「最近開いた図面」の鍵 → 残した記録の図面と件数 */
   private docs = new Map<string, DocSummary>();
-  /** × で消した受け取った記録（一覧を閉じるまで戻せる） */
+  /** ゴミ箱で消した受け取った記録（一覧を閉じるまで戻せる） */
   private dropped: { d: BoxDrawing; list: BoxRecord[] }[] = [];
 
   constructor(host: ShareHost, session: RecordsSession, box?: Inbox) {
@@ -775,7 +776,7 @@ export class ShareUi {
     const total = list.reduce((n, d) => n + d.records.length, 0);
     const undo = this.dropped;
     const gone = undo.reduce((n, x) => n + x.list.length, 0);
-    const x = (arg: string, label: string): string => `<button class="icon-btn recent-remove rec-act" data-act="drop" data-arg="${arg}" aria-label="${label} を消す">×</button>`;
+    const x = (arg: string, label: string): string => `<button class="icon-btn recent-remove rec-act" data-act="drop" data-arg="${arg}" aria-label="${label} を消す">${TRASH}</button>`;
     const body = (gone > 0 ? line(`${gone}件を消しました`, 'この一覧を閉じるまで戻せます', '<button class="chip small" data-act="undo">元に戻す</button>') : '')
       + list.map((d) => {
         const p = people(d);
