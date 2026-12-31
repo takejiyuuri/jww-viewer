@@ -801,9 +801,11 @@ export class App {
   /** 記録を見ているあいだの帯（端末に残すときだけ） */
   /** 共有（渡す・受け取る）。端末に残さない形では使わない */
   private readonly shareUi: ShareUi | null = this.recStore ? new ShareUi(this.shareHost(), this.recStore) : null;
-  private readonly viewBar: ViewBar | null = this.recStore ? new ViewBar({ step: (by) => this.stepRecord(by), close: () => this.clearFocus() }) : null;
+  private readonly viewBar: ViewBar | null = this.recStore ? new ViewBar({ step: (by) => this.stepRecord(by), remove: () => this.recPanel?.removeShown(), undo: () => this.recPanel?.undo() }) : null;
   /** 押して見せている記録の番号。null なら無し */
   private focusNo: number | null = null;
+  /** 見ていて消した記録（帯に「消しました・元に戻す」を出しているあいだ）。無ければ null */
+  private gone: { no: number; text: string } | null = null;
   /** 記録を見始める前の表示（見ていないときは null） */
   private seenFrom: SeenFrom | null = null;
   /** 記録へ動かしたときの表示。画面の向きが変わったとき、指で動かしていなければ合わせ直す */
@@ -1223,6 +1225,20 @@ export class App {
     return {
       records, setRecords, nextNo, notice,
       focusNo: () => this.focusNo,
+      viewGone: (no, text) => { this.gone = { no, text }; },
+      goneShown: () => this.gone !== null,
+      viewRestored: () => {
+        if (!this.gone) return;
+        this.focusNo = this.gone.no;
+        this.gone = null;
+        this.updateViewBar();
+        this.requestDraw();
+      },
+      goneOver: () => {
+        if (!this.gone) return;
+        this.gone = null;
+        this.updateViewBar();
+      },
       focus: (no) => this.focusRecord(no, true),
       drawingName: () => this.info?.name ?? '',
       badges: () => this.showBadges,
@@ -5091,19 +5107,18 @@ export class App {
     const n = this.records.length;
     if (n === 0) return;
     const text = recordLines(this.info?.name ?? '', this.records).join('\n');
-    this.copyText(text, `${n} 件の記録をコピーしました`);
+    void this.copyText(text, `${n} 件の記録をコピーしました`);
   }
 
-  /** 文をコピーし、できたら message を知らせる */
-  copyText(text: string, message: string): void {
-    const done = (): void => this.hint(message);
-    const fallback = (): void => {
-      if (copyByCommand(text)) done();
-      else this.hint('コピーできませんでした');
+  /** 文をコピーし、できたら message を知らせる。できたかを返す */
+  copyText(text: string, message: string): Promise<boolean> {
+    const told = (ok: boolean): boolean => {
+      this.hint(ok ? message : 'コピーできませんでした');
+      return ok;
     };
     const clip = navigator.clipboard;
-    if (clip?.writeText) clip.writeText(text).then(done, fallback);
-    else fallback();
+    if (clip?.writeText) return clip.writeText(text).then(() => told(true), () => told(copyByCommand(text)));
+    return Promise.resolve(told(copyByCommand(text)));
   }
 
   /**
@@ -5302,6 +5317,7 @@ export class App {
       };
     }
     this.focusNo = no;
+    this.endGone();
     const sheet = el('records-panel');
     if (!sheet.classList.contains('hidden') && this.atBottom(sheet.getBoundingClientRect())) this.openSheet(null);
     // 帯を出してから、それに隠れない所へ合わせる
@@ -5319,7 +5335,9 @@ export class App {
   /** 帯の「前へ」「次へ」。一覧の並びで、図面の上に出せる記録だけをたどる */
   private stepRecord(by: -1 | 1): void {
     const list = this.records.filter((r) => !r.outside);
-    const r = list[list.findIndex((x) => x.no === this.focusNo) + by];
+    const g = this.gone;
+    const r = !g ? list[list.findIndex((x) => x.no === this.focusNo) + by]
+      : by < 0 ? list.filter((x) => x.no < g.no).at(-1) : list.find((x) => x.no > g.no);
     if (r) this.focusRecord(r.no, true);
   }
 
@@ -5328,14 +5346,17 @@ export class App {
     if (!this.viewBar) return;
     const list = this.records.filter((r) => !r.outside);
     const at = list.findIndex((r) => r.no === this.focusNo);
-    const on = at >= 0 && this.scene !== null;
+    const gone = this.gone;
+    const on = (at >= 0 || gone !== null) && this.scene !== null;
     // 計測のときは値の段の代わりに、ほかの操作のときはそのパネルの代わりに出す
     const inReadout = this.tool === 'measure';
     el('readout').classList.toggle('viewing', on && inReadout);
     el('shell').classList.toggle('rec-viewing', on && !inReadout);
     el('record-view').classList.toggle('hidden', !on || inReadout);
     if (on) this.recPanel?.endOffer();
-    this.viewBar.show(on ? list[at] : null, el(inReadout ? 'readout' : 'record-view'), at, list.length, this.marks(), this.dxfUnitNow());
+    const host = el(inReadout ? 'readout' : 'record-view');
+    if (on && gone) this.viewBar.showGone(gone.text, host, list.some((r) => r.no < gone.no), list.some((r) => r.no > gone.no));
+    else this.viewBar.show(on ? list[at] : null, host, at, list.length, this.marks(), this.dxfUnitNow());
   }
 
   /** 記録を見終わり、見始める前の範囲・倍率に戻る（「前の範囲」） */
@@ -5368,7 +5389,15 @@ export class App {
     this.focusNo = null;
     this.seenFrom = null;
     this.focusView = null;
+    this.endGone();
     this.updateViewBar();
+  }
+
+  /** 帯の「消しました・元に戻す」を終える（消したままで次へ進む） */
+  private endGone(): void {
+    if (!this.gone) return;
+    this.gone = null;
+    this.recPanel?.goneClosed();
   }
 
   /**

@@ -780,7 +780,7 @@ const groups = {
     await page.evaluate(() => window.__jww.focusRecord(3, true));
     check('帯の印も同じ', (await page.textContent('.rec-view-no')) === l[1] && await page.evaluate(() => document.querySelector('.rec-view-no').classList.contains('sq')));
     await shot(page, '印');
-    await page.click('.rec-view [data-close]');
+    await page.click('#btn-fit');
     await openList(page);
     await page.click(`#records-list .record-row:nth-child(3) [data-edit]`);
     check('名前の窓・消す確認でも「佐々木さんの ②」と呼ぶ', (await page.textContent('#rec-name-title')).includes('佐々木さんの ②'), await page.textContent('#rec-name-title'));
