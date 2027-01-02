@@ -166,15 +166,20 @@ async function nativeNearFiles(): Promise<NearFiles> {
  * 橋渡し。使えない（Web 版・切り替えが「切」）なら null。
  * 開発中（npm run dev と e2e）だけ、検査が用意した代わりの橋渡し（window.__near）を使える。本番の build では消える
  */
-export async function nearDeps(): Promise<NearDeps | null> {
-  if (!NEARBY) return null;
-  if (import.meta.env.DEV) {
-    const fake = (globalThis as { __near?: NearDeps }).__near;
-    if (fake) return fake;
-  }
-  if (!isNative) return null;
-  return { bridge: registerPlugin<NearBridge>('Nearby'), files: await nativeNearFiles() };
+export function nearDeps(): Promise<NearDeps | null> {
+  deps ??= (async () => {
+    if (!NEARBY) return null;
+    if (import.meta.env.DEV) {
+      const fake = (globalThis as { __near?: NearDeps }).__near;
+      if (fake) return fake;
+    }
+    if (!isNative) return null;
+    return { bridge: registerPlugin<NearBridge>('Nearby'), files: await nativeNearFiles() };
+  })();
+  return deps;
 }
+/** 橋渡しは 1 つだけ作る（同じ名前で 2 度は登録できない） */
+let deps: Promise<NearDeps | null> | null = null;
 
 // ---------- 運ぶ品 ----------
 
@@ -271,7 +276,8 @@ export interface Arrival {
   same: boolean;
 }
 
-const bad = (reason: string): never => { throw new PackError(reason); };
+/** 届いたものが決まりに合わない。画面には「開けません」と理由（かっこの中）を出す */
+const bad = (reason: string): never => { throw new PackError(reason, '届いたものがこわれているか、安全に開けない形のため、開けません'); };
 
 /**
  * 受け取り済みの置き場（dir）の品を、段階 B の「開いた包み」と同じ形にそろえる。

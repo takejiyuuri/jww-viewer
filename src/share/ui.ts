@@ -341,7 +341,7 @@ export class ShareUi {
     // 送っている途中・送りかけ（段階 D の場面 10）
     const busy = near?.sending ? line('近くのミテハカールへ送っている途中です', near.sending, '<button class="chip small" data-act="watch">見る</button>') : '';
     const kept = (near?.pending ?? []).map((p) => line(`${p.peer === '' ? '相手' : `${esc(p.peer)}さん`}への送りかけがあります`, `${sizeText(p.total)}・${keepText(p.left, '送れます')}`,
-      `<button class="chip small" data-act="resume" data-arg="${p.tid}">続きから送る</button><button class="icon-btn recent-remove rec-act" data-act="forget" data-arg="${p.tid}" aria-label="送りかけを消す">${TRASH}</button>`)).join('');
+      `<button class="chip small" data-act="resume" data-arg="${p.tid}">続きから送る</button><button class="icon-btn recent-remove rec-act" data-act="forget" data-arg="${p.tid}" aria-label="送りかけを消す">${TRASH}</button>`).replace('class="share-row"', 'class="share-row near-kept"')).join('');
     this.show({
       title: '共有',
       body: busy + kept + head('渡すもの') + '<div role="radiogroup" aria-label="渡すもの">'

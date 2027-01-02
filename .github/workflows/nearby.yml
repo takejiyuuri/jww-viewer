@@ -15,7 +15,7 @@ concurrency:
   group: nearby-${{ github.ref }}
   cancel-in-progress: true
 
-# コミットの説明に書く印：[kit-only]＝部品の検査だけ／[app-only]＝本体の組み立てとシミュレーターだけ／[repro]＝直す前の作りでの I-150 の再現も流す
+# コミットの説明に書く印：[kit-only]＝部品の検査だけ／[app-only]＝本体の組み立てだけ／[sim]＝シミュレーター 2 台どうしの検査も流す／[repro]＝直す前の作りでの I-150 の再現も流す
 jobs:
   kit:
     name: 部品の検査（Mac）
@@ -93,3 +93,31 @@ jobs:
           APP=build/derived/Build/Products/Debug-iphonesimulator/App.app
           /usr/libexec/PlistBuddy -c "Print :NSBonjourServices" -c "Print :NSLocalNetworkUsageDescription" -c "Print :ITSAppUsesNonExemptEncryption" -c "Print :MinimumOSVersion" "$APP/Info.plist"
           plutil -p "$APP/PrivacyInfo.xcprivacy"
+
+  sim:
+    name: シミュレーター 2 台どうし（iPhone と iPad、本物の橋渡しと通信の部品）
+    if: ${{ contains(github.event.head_commit.message, '[sim]') }}
+    runs-on: xcode-27
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 検査の手順を入れた本体を、シミュレーター向けに組み立てる（署名なし。どこにも送らない）
+        run: |
+          set -o pipefail
+          VITE_NEARSIM=on npx vite build
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: 使えるシミュレーター
+        run: xcrun simctl list devices available | grep -E "^--|iPhone|iPad" | head -60
+      - run: tools/nearby-sim.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nearsim
+          path: nearsim

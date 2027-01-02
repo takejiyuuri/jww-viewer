@@ -216,9 +216,13 @@ public final class LinkDesk {
     }
 
     private func mayResume(_ tid: Data) -> Bool {
-        let ok = locked { mine.contains(tid) || allowed.contains(tid) }
-        if !ok, let s = receiver.saved(tid) { onEvent(.wantsResume(tid: tid, peer: s.peer)) }
-        return ok
+        if locked({ mine.contains(tid) || allowed.contains(tid) }) { return true }
+        guard let s = receiver.saved(tid) else { return false }
+        // まだ「受け取る」と答えていない転送は、ここでは止めない。つながったあと、届くものを見せて同意を聞くまでは
+        // 1 バイトも受け取らない（同意は省かれない）。ここで止めると、人には押すものが無い（受け取りかけの一覧に出るのは、同意したものだけ）
+        if !s.consented { return true }
+        onEvent(.wantsResume(tid: tid, peer: s.peer))
+        return false
     }
 
     /// 人が「続きを受け取る」を押した（アプリを開き直したあとの受け取りかけ）

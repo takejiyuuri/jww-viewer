@@ -517,6 +517,30 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(arrived(r, p.out.tid, p.files))
     }
 
+    /// 6 桁のあと・「受け取る」の前に、受け取る側のアプリが終わった。開き直すと、押すものなしでつながるが、
+    /// 「受け取る」はもう一度聞く（同意は省かれない）。答えるまで 1 バイトも受け取らない
+    func testRestartBeforeConsentAsksAgain() async throws {
+        let r = try await rig(), p = try prepare(r, mb: 4)
+        r.consent = nil // 人がまだ押していない
+        r.sender.start(p.out.tid, peer: "desk")
+        try await eventually("問いが出る") { r.deskLog.contains("offer") }
+        XCTAssertEqual(r.desk.kept().map { $0.consented }, [false])
+        // 受け取る側のアプリを開き直した（答えないまま）
+        let d2 = try await r.reopenDesk()
+        try await eventually("もう一度聞かれる") { r.count(r.deskLog, "offer") == 2 }
+        XCTAssertFalse(r.deskLog.contains("wantsResume"), "同意の前なので、「続きを受け取る」は要らない")
+        XCTAssertFalse(r.sendLog.contains("state:waitingAllow"))
+        XCTAssertFalse(r.deskLog.contains { $0.hasPrefix("receiving") }, "答えるまで受け取らない")
+        XCTAssertEqual(d2.kept().first?.have ?? 0, 0)
+        XCTAssertFalse(r.sendLog.contains("done"))
+        // 人が「受け取る」を押した
+        d2.answerOffer(.accept(skip: []))
+        try await eventually("届く") { r.sendLog.contains("done") }
+        XCTAssertEqual(r.count(r.sendLog, "digits"), 1)
+        XCTAssertEqual(r.count(r.deskLog, "digits"), 1)
+        XCTAssertTrue(arrived(r, p.out.tid, p.files))
+    }
+
     // MARK: 続きの相手を見つける印
 
     func testResumeTagInAdvertisement() async throws {

@@ -62,7 +62,7 @@ export interface NearPart {
 
 const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const btn = (act: string, label: string, main = false, off = false): string => `<button class="pill${main ? ' on' : ''}" data-act="${act}"${off ? ' disabled' : ''}>${label}</button>`;
-const line = (main: string, sub: string, end = ''): string => `<div class="share-row"><div class="share-text"><span class="share-main">${main}</span>${sub ? `<span class="share-sub">${sub}</span>` : ''}</div>${end}</div>`;
+const line = (main: string, sub: string, end = '', cls = ''): string => `<div class="share-row${cls}"><div class="share-text"><span class="share-main">${main}</span>${sub ? `<span class="share-sub">${sub}</span>` : ''}</div>${end}</div>`;
 const head = (text: string): string => `<div class="recent-caption sub">${text}</div>`;
 const note = (text: string): string => `<p class="sub share-note">${text}</p>`;
 const ask = (text: string): string => `<p class="near-ask" role="status">${text}</p>`;
@@ -81,7 +81,7 @@ function offerLabel(o: Offer | null): string {
 /** 品の一覧から。読めない形なら空 */
 const label = (items: readonly NearItem[]): string => offerLabel(readOffer(items));
 
-const DENIED = note('この端末の設定で、近くの端末を探すことが許可されていません。')
+const DENIED = ask('近くの端末を探すことが、この端末の設定で許可されていません')
   + note('「設定」アプリ →「アプリ」→「ミテハカール」→「ローカルネットワーク」をオンにしてから、もう一度お試しください。');
 const TIPS = note('見つからないときは、次を確かめてください。')
   + note('・相手の画面に「近くから受け取る」が出ている<br>・2 台とも Wi-Fi と Bluetooth が入っている（Wi-Fi は、つながっていなくてもかまいません）<br>・2 台が近くにある');
@@ -182,7 +182,8 @@ export class NearUi {
     const before = this.pendingList.map((p) => p.tid).join();
     this.pendingList = (s.pending ?? []).filter((p) => p.paired);
     if (before !== this.pendingList.map((p) => p.tid).join()) this.host.changed();
-    this.kept = s.kept ?? [];
+    // 一覧に出すのは、受け取ることに同意したものだけ（同意の前のものは、つながり直したときにもう一度聞く）
+    this.kept = (s.kept ?? []).filter((k) => k.consented);
     this.left = s.arrived ?? [];
     this.activeTid = s.active ?? '';
     return s;
@@ -557,7 +558,7 @@ export class NearUi {
         const on = this.allowed.has(k.tid);
         const wants = this.wants.has(k.tid) && !on;
         return line(`${who(k.peer)}から受け取りかけ`, `${label(k.items)}・${sizeMB(k.have)}／${sizeMB(k.total)}・${keepText(k.left, '受け取れます')}${on ? '<br>送る人が「続きから送る」を押すのを待っています' : wants ? '<br>送る人が、続きを送ろうとしています' : ''}`,
-          (on ? '' : chip('allow', k.tid, '続きを受け取る')) + chip('forget', k.tid, '消す'));
+          (on ? '' : chip('allow', k.tid, '続きを受け取る')) + chip('forget', k.tid, '消す'), ' near-kept');
       }).join('');
       const leftRows = this.left.map((a) => line('受け取り済み', 'まだ開いていません', chip('open', a.tid, '開く') + chip('discard', a.tid, '消す'))).join('');
       return {

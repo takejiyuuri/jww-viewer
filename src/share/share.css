@@ -61,6 +61,10 @@
 .near-entry .sub { font-size: 12px; font-weight: 400; }
 .near-entry.hidden { display: none; }
 .near-entry:active { background: rgba(255, 255, 255, 0.06); }
+/* 送りかけ・受け取りかけの行：文が長いので、ボタンは文の下の段に右寄せで並べる */
+.share-row.near-kept { flex-wrap: wrap; row-gap: 6px; }
+.share-row.near-kept .share-text { flex: 1 0 100%; }
+.share-row.near-kept .share-text + * { margin-left: auto; }
 .near-digits { margin: 14px 0 4px; text-align: center; font-size: 44px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .near-ask { margin: 14px 0 0; font-size: 16px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
 .near-go { padding-bottom: 6px; }

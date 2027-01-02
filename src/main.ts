@@ -31,6 +31,7 @@ import { RECORDS_MAX, type SavedRecord } from './records/doc.ts';
 import { REC_STORE } from './records/index.ts';
 import { ShareUi } from './share/ui.ts';
 import { NEAR_BUILT } from './share/near.ts';
+import type { NearSimApp } from './share/nearsim.ts';
 import { PackError, openPack } from './share/pack.ts';
 import { marksOf } from './share/people.ts';
 import { RecordsPanel } from './records/panel.ts';
@@ -1098,6 +1099,11 @@ export class App {
     if (import.meta.env.VITE_RECSIM === 'on' && this.recStore) {
       const { runSimCheck } = await import('./records/simcheck.ts');
       void runSimCheck(this as unknown as SimApp, this.recStore);
+    }
+    // シミュレーター 2 台の間の検査（tools/nearby-sim.sh）のビルドだけ。製品のビルドには入らない
+    if (import.meta.env.VITE_NEARSIM === 'on') {
+      const { runNearSim } = await import('./share/nearsim.ts');
+      void runNearSim(this as unknown as NearSimApp);
     }
     void this.refreshRecent();
     // ページを閉じる・読み込み直すときは、開いている途中でも落ちたのではないので印を消す（落ちたときはこれが届かない）。
