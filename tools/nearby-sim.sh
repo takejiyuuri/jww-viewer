@@ -211,7 +211,7 @@ T0=$(date +%s)
 sim 60 launch "$A" com.apple.Preferences >/dev/null
 GONE=no
 for _ in $(seq 300); do nowseen 0 && { GONE=yes; break; }; sleep 0.2; done
-say "  ほかのアプリに切り替えたあと、窓口が近くから見えなくなった：$GONE（$(( $(date +%s) - T0 )) 秒）"
+say "  ほかのアプリに切り替えたあと、窓口が近くから見えなくなった：${GONE}（$(( $(date +%s) - T0 )) 秒）"
 kill -9 "$PL" 2>/dev/null; wait "$PL" 2>/dev/null
 peer 6-mac send "$W/m6" --pattern "$SMALL" --name 佐藤
 sleep 10
