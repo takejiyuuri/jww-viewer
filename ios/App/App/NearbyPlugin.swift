@@ -278,10 +278,22 @@ public class NearbyPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
+    /// 「開く」と「閉じる」が続けて来ても、来た順に 1 つずつ行う（閉じている途中で開くと、窓口が残らない）
+    private var chain: Task<Void, Never> = Task {}
+    private func inOrder(_ work: @escaping () async -> Void) {
+        lock.lock()
+        let before = chain
+        chain = Task {
+            await before.value
+            await work()
+        }
+        lock.unlock()
+    }
+
     @objc func recvOpen(_ call: CAPPluginCall) {
         guard ready() else { return call.reject("使えません") }
         guard let desk else { return call.reject("使えません") }
-        Task {
+        inOrder {
             do {
                 try await desk.open()
                 call.resolve()
@@ -291,11 +303,17 @@ public class NearbyPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// 人が受け取る画面を閉じた。受け取っている途中なら、相手に「休みます」と知らせてから閉じる
+    /// （知らせずに閉じると、送る側には「通信が途切れた」としか分からない）
     @objc func recvClose(_ call: CAPPluginCall) {
         guard ready() else { return call.reject("使えません") }
-        desk?.close()
+        guard let desk else { return call.reject("使えません") }
         setReceiving(false)
-        call.resolve()
+        inOrder {
+            await desk.rest()
+            desk.close()
+            call.resolve()
+        }
     }
 
     @objc func recvDigits(_ call: CAPPluginCall) {
