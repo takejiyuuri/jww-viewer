@@ -3,14 +3,6 @@ import XCTest
 import Network
 @testable import LinkKit
 
-/// 数える入れ物（別の流れから足しても、こわれない）
-final class Count {
-    private let lock = NSLock()
-    private var n = 0
-    func add() { lock.lock(); n += 1; lock.unlock() }
-    var value: Int { lock.lock(); defer { lock.unlock() }; return n }
-}
-
 /// 通信の部分の検査。同じ計算機の中で、受け取る側と送る側を本物の通信でつなぐ（クラウドの Mac で流す）。
 /// ここで見られるのは「暗号・続き・断り方・同意・引き継ぎが決めたとおりか」まで。端末どうしの直接の道（Wi-Fi）は実機でしか見られない
 final class NetTests: XCTestCase {

@@ -342,6 +342,20 @@ public final class LinkReceiver {
         }
     }
 
+    /// 続きの相手がこの端末を見つけるための印の元（途中のものと、受け取り終わった控えの鍵）
+    func keys() -> [Data] {
+        sync {
+            var out: [Data] = []
+            for name in ((try? fm.contentsOfDirectory(atPath: transfers.path)) ?? []).sorted() {
+                if let tid = Data(hex: name), let s = read(tid) { out.append(s.key) }
+            }
+            for name in ((try? fm.contentsOfDirectory(atPath: finishedDir.path)) ?? []).sorted() {
+                if let d = try? Data(contentsOf: finishedDir.appendingPathComponent(name)), let f = try? JSONDecoder().decode(Finished.self, from: d) { out.append(f.key) }
+            }
+            return out
+        }
+    }
+
     /// 期限を過ぎた途中のものと控えを消す。戻り値は消した途中のものの数
     @discardableResult
     public func purge(wall: Date = Date(), mono: TimeInterval = LinkStamp.monoNow()) -> Int {

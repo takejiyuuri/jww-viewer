@@ -55,3 +55,15 @@ enum Pairing {
         return LinkSession(digits: "", psk: psk, resume: resumeKey, sid: sid)
     }
 }
+
+/// 続きの相手を見つけるための印。受け取る側は、周りに流す知らせにこの印を入れる。
+/// 続きの鍵を持つ送る側だけが、同じ印を作って見分けられる。鍵を持たない人には、でたらめな文字にしか見えない。
+/// 名札（id）は受け取る側が開くたびに変わるので、印も毎回変わる（あとをつけられない）
+public enum LinkFind {
+    public static func tag(key: Data, id: String) -> String {
+        Data(hmac(key, pack(utf8(LinkProto.label + " find"), utf8(id))).prefix(4)).hex
+    }
+
+    /// 知らせに入れる印は、この数まで
+    static let maxTags = 12
+}

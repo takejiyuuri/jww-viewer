@@ -32,6 +32,8 @@ final class LinkClient {
         var dataEndpoint: (String, UInt16) -> NWEndpoint = { sid, _ in .service(name: sid, type: LinkProto.dataService, domain: "local.", interface: nil) }
         var confirm: (String) async -> Bool = { _ in true }
         var timeout: TimeInterval = 20
+        /// 最初につながるまでを待つ秒数（直接の道だけを短く試すとき）。nil なら timeout と同じ
+        var openTimeout: TimeInterval?
         /// 送っている間、この秒数 1 バイトも届かなければ（相手の答えを待っているとき）、切れたとみなす
         var idle: TimeInterval = 8
         /// 相手の人が「受け取る」を押すのを待つ秒数
@@ -73,6 +75,7 @@ final class LinkClient {
 
     var options: Options
     private let pausing = LinkBoxed(false)
+    private let switching = LinkBoxed(false)
     private let cancelling = LinkBoxed(false)
     private let chans = LinkBoxed<[LinkChannel]>([])
 
@@ -80,6 +83,9 @@ final class LinkClient {
 
     /// 休む（画面が閉じた・ほかのアプリに切り替えた）。次の区切りの前に、相手に「休みます」と知らせて閉じる
     func pause() { pausing.value = true }
+
+    /// 道を選び直すために、いったん閉じる。次の区切りの前に、相手に「すぐ戻ります」と知らせる
+    func handover() { switching.value = true }
 
     /// やめる。次の区切りの前に、相手に知らせて閉じる
     func cancel() { cancelling.value = true }
@@ -107,6 +113,10 @@ final class LinkClient {
             try? await d.send(LinkFrame(.pause), timeout: 2)
             throw LinkError.paused("自分")
         }
+        if switching.value {
+            try? await d.send(LinkFrame(.pause, utf8("switch")), timeout: 2)
+            throw LinkError.paused("自分・道")
+        }
     }
 
     /// 送っている最中に通信が閉じたとき。相手が「休みます」「やめます」と言ってから閉じたのなら、そちらを理由にする
@@ -131,7 +141,7 @@ final class LinkClient {
         let ch = LinkChannel(NWConnection(to: pair, using: LinkNet.plain(options.route, options.interface)))
         chans.value.append(ch)
         defer { ch.cancel() }
-        try await ch.open(timeout: options.timeout)
+        try await ch.open(timeout: options.openTimeout ?? options.timeout)
         let tOpen = LinkNet.nowMs()
         for (k, x) in ch.path { out.v["確かめ・" + k] = x }
         let tid = offer?.catalog.tid ?? randomBytes(16)

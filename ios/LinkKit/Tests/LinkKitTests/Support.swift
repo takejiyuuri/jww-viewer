@@ -35,3 +35,11 @@ enum LinkPayload {
         utf8("{\"試験\":\(seed),\"記録\":[" + (0..<count).map { "{\"番号\":\($0),\"値\":\(Double($0) * 1.5)}" }.joined(separator: ",") + "]}")
     }
 }
+
+/// 数える入れ物（別の流れから足しても、こわれない）
+final class Count {
+    private let lock = NSLock()
+    private var n = 0
+    func add() { lock.lock(); n += 1; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+}

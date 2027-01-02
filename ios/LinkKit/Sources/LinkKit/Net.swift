@@ -241,7 +241,8 @@ final class LinkPump {
 
     static func meaning(_ f: LinkFrame) -> LinkError {
         let why = String(data: f.payload, encoding: .utf8) ?? ""
-        return f.kind == .pause ? .paused("相手") : .refused(why)
+        // 「休みます」の中身が switch なら、道の選び直しのための休み（すぐ戻ってくる）
+        return f.kind == .pause ? .paused(why == "switch" ? "相手・道" : "相手") : .refused(why)
     }
 
     private func signal(_ e: Error) {
@@ -424,6 +425,8 @@ final class LinkBrowser {
         let name: String
         /// "phone" か "pad"
         let kind: String
+        /// 続きの相手が見分けるための印（LinkFind）
+        let tags: [String]
         let endpoint: NWEndpoint
         let interfaces: [NWInterface]
         /// 直接の道（ルーターを通らない）のインターフェース。見えていなければ nil
@@ -431,8 +434,8 @@ final class LinkBrowser {
     }
 
     /// 周りに流す知らせ。本人が入れた名前と、iPhone か iPad かだけ
-    static func txt(name: String, kind: String) -> [String: String] {
-        ["n": String(name.prefix(24)), "k": kind, "v": "2"]
+    static func txt(name: String, kind: String, tags: [String] = []) -> [String: String] {
+        ["n": String(name.prefix(24)), "k": kind, "v": "2", "r": tags.suffix(LinkFind.maxTags).joined(separator: ",")]
     }
 
     private var browser: NWBrowser?
@@ -463,7 +466,8 @@ final class LinkBrowser {
                 guard case .bonjour(let txt) = r.metadata, case .service(let id, _, _, _) = r.endpoint else { continue }
                 let d = txt.dictionary
                 guard d["v"] == "2" else { continue }
-                peers.append(Peer(id: id, name: d["n"] ?? "", kind: d["k"] ?? "", endpoint: r.endpoint, interfaces: r.interfaces))
+                let tags = (d["r"] ?? "").split(separator: ",").map(String.init)
+                peers.append(Peer(id: id, name: d["n"] ?? "", kind: d["k"] ?? "", tags: tags, endpoint: r.endpoint, interfaces: r.interfaces))
             }
             self?.onChange(peers)
         }

@@ -64,7 +64,7 @@ public struct LinkPace {
 
     /// いまの速さ（1 秒あたりのバイト数）。測れるだけたっていなければ nil
     public func rate(at t: TimeInterval) -> Double? {
-        guard let last = samples.last, let first = samples.first(where: { $0.t >= t - rule.window }) ?? samples.first, last.t - first.t >= 1 else { return nil }
+        guard let last = samples.last, let first = samples.first(where: { $0.t >= t - rule.window }) ?? samples.first, last.t - first.t >= min(1, rule.window / 2) else { return nil }
         return Double(last.sent - first.sent) / (last.t - first.t)
     }
 

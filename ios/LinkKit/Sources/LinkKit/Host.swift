@@ -269,7 +269,10 @@ final class LinkHost {
             let v = try await session(ch, hello, tid, &mine)
             options.onEvent("終わり", v.merging(["番号": tidHex]) { a, _ in a })
         } catch {
-            options.onEvent("失敗", ["理由": "\(error)", "種類": LinkWhy.kind(error), "番号": tidHex])
+            var v = ["理由": "\(error)", "種類": LinkWhy.kind(error), "番号": tidHex]
+            if case LinkError.refused(let why) = error { v["わけ"] = why }
+            if case LinkError.paused(let who) = error { v["わけ"] = who }
+            options.onEvent("失敗", v)
         }
         ch.cancel()
         untrack(ch)
@@ -407,7 +410,7 @@ final class LinkHost {
             v["受け取り"] = "つなぐだけ"
             return v
         }
-        if f.kind == .pause { throw LinkError.paused("相手") }
+        if f.kind == .pause { throw LinkPump.meaning(f) }
         guard f.kind == .catalog, let p = unpack(f.payload), p.count == 3, p[1].count == 32, p[2].count == 32 else { throw LinkError.malformed("目録") }
         let cat = try LinkCatalog(decoding: p[0])
         let na = p[1], proof = p[2]
@@ -483,7 +486,7 @@ final class LinkHost {
             case .done:
                 break loop
             case .pause:
-                throw LinkError.paused("相手")
+                throw LinkPump.meaning(f)
             case .bye:
                 let why = String(data: f.payload, encoding: .utf8) ?? ""
                 // 相手がやめた。続きの鍵と途中のデータを消す
