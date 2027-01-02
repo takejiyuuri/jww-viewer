@@ -4,6 +4,8 @@
 //       前の回の受け取りかけがあれば「続きを受け取る」を押したことにする。届いたら、ファイルの大きさと SHA-256 を書いて終わる（0）
 //   linkpeer send <置き場> (--from <受け取り済みのフォルダ> | --pattern <4MB の個数>) [--name 名前]
 //       送りかけがあれば続きから。無ければ品を用意して、最初に見つかった相手へ送る。6 桁には「同じ」と答える。届いたら終わる（0）
+//   linkpeer look <置き場> [--secs 秒]
+//       近くに見えている相手の数を書き続けるだけ（何も送らない）
 // 起きたことは、1 行ずつ JSON で標準出力に書く（{"t": 秒, "type": …}）。
 import CryptoKit
 import Foundation
@@ -42,7 +44,7 @@ func fail(_ why: String) -> Never {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
-guard args.count >= 2 else { fail("使い方: linkpeer recv|send <置き場> …") }
+guard args.count >= 2 else { fail("使い方: linkpeer recv|send|look <置き場> …") }
 let mode = args[0]
 let base = URL(fileURLWithPath: args[1], isDirectory: true)
 func option(_ name: String) -> String? {
@@ -215,6 +217,17 @@ if mode == "recv" {
         }
         sender.browse()
     }
+    dispatchMain()
+} else if mode == "look" {
+    // 近くに見えている相手の数を書き続けるだけ（何も送らない）。--secs 秒で終わる
+    guard let sender = try? LinkSender(config: .init(name: myName, base: base.appendingPathComponent("out", isDirectory: true))) else { fail("探す用意ができない") }
+    sender.onEvent = { e in
+        if case .peers(let list) = e { say(["type": "peers", "n": list.count, "names": list.map { $0.name }]) }
+        if case .denied = e { say(["type": "denied"]) }
+    }
+    say(["type": "start", "mode": "look"])
+    sender.browse()
+    DispatchQueue.main.asyncAfter(deadline: .now() + (Double(option("--secs") ?? "") ?? 60)) { exit(0) }
     dispatchMain()
 } else {
     fail("知らない手順 \(mode)")

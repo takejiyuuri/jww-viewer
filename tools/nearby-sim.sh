@@ -200,10 +200,21 @@ stop; keep 5; peer_stop
 
 say "== 6 相手役が送る → アプリ。アプリをほかのアプリ（設定）に切り替えている間は受け取らず、戻ると受け取る"
 wipe
-launch big-recv; sleep 10
-sim 60 launch "$A" com.apple.Preferences >/dev/null; sleep 4
+launch big-recv
+# 見張り役：近くに見えている相手の数を書き続ける。アプリの窓口が見えてから切り替え、見えなくなるまでの秒数を測る
+"$PEER" look "$W/m6look" --secs 150 >> "$OUT/6-look.log" 2>> "$OUT/6-look.err" & PL=$!
+nowseen() { tail -1 "$OUT/6-look.log" 2>/dev/null | grep -q "\"n\":$1[,}]"; }
+for _ in $(seq 150); do nowseen 1 && break; sleep 0.2; done
+nowseen 1 && say "  アプリの窓口が、近くから見えた" || say "  アプリの窓口が、近くから見えない"
+sleep 2
+T0=$(date +%s)
+sim 60 launch "$A" com.apple.Preferences >/dev/null
+GONE=no
+for _ in $(seq 300); do nowseen 0 && { GONE=yes; break; }; sleep 0.2; done
+say "  ほかのアプリに切り替えたあと、窓口が近くから見えなくなった：$GONE（$(( $(date +%s) - T0 )) 秒）"
+kill -9 "$PL" 2>/dev/null; wait "$PL" 2>/dev/null
 peer 6-mac send "$W/m6" --pattern "$SMALL" --name 佐藤
-sleep 8
+sleep 10
 say "  切り替えている間：相手役が相手を見つけた回数 $(grep -c '"startTo"' "$OUT/6-mac.log" 2>/dev/null)、アプリに届いている量 $(mb "$DA/Library/Nearby/in")MB"
 sim 60 launch "$A" "$BUNDLE" >/dev/null
 say "  アプリに戻した"
@@ -292,7 +303,8 @@ check('5 6 桁は 1 回だけ。同意も 1 回だけ', count(m5, 'digits') == 1
 
 r, m6, a6, p6 = j('6-app-big-recv'), mac(6), app(6), part(6)
 print('--- 6'); print(p6.strip()); print(json.dumps({k: v for k, v in r.items() if k != 'log'}, ensure_ascii=False)[:1500])
-check('6 アプリがほかのアプリに切り替わっている間は、近くから見えず、何も受け取らない', '相手を見つけた回数 0、アプリに届いている量 0MB' in p6 and count(m6, 'startTo') == 1, [p6, [x for x in m6 if x.get('type') in ('peers', 'startTo')]])
+check('6 アプリをほかのアプリに切り替えると、窓口が近くから見えなくなる', '窓口が、近くから見えた' in p6 and '見えなくなった：yes' in p6, [p6, rows('6-look.log')[-6:]])
+check('6 切り替わっている間は、あとから探しに来た相手にも見えず、何も受け取らない', '相手を見つけた回数 0、アプリに届いている量 0MB' in p6 and count(m6, 'startTo') == 1, [p6, [x for x in m6 if x.get('type') in ('peers', 'startTo')]])
 check('6 アプリに戻すと窓口が開き直り、届いた 2 つのファイルが送ったものと 1 バイトも違わない', r.get('arrived') is True and 'APP_SAME' in p6 and count(m6, 'done') == 1 and [x.get('type') for x in a6 if x.get('side') == 'app'][:2] == ['rest', 'back'], [r.get('arrived'), r.get('error'), p6, [x for x in a6 if x.get('side') == 'app'], m6[-4:]])
 
 s7, m7, a7, p7 = j('7-app-big-send'), mac(7), app(7), part(7)

@@ -101,7 +101,8 @@ public class NearbyPlugin: CAPPlugin, CAPBridgedPlugin {
         task = app.beginBackgroundTask(withName: "nearby-rest", expirationHandler: end)
         let d = desk, s = sender
         s?.rest()
-        Task {
+        // 「開く」「閉じる」と同じ列に並べる（戻った知らせが先に走って、前にいるのに窓口が閉じたまま、を起こさない）
+        inOrder {
             await d?.rest()
             try? await Task.sleep(nanoseconds: 800_000_000)
             await MainActor.run { end() }
@@ -115,7 +116,7 @@ public class NearbyPlugin: CAPPlugin, CAPBridgedPlugin {
         guard desk != nil || sender != nil else { return }
         sender?.comeBack()
         let d = desk
-        Task { try? await d?.comeBack() }
+        inOrder { try? await d?.comeBack() }
         send(["side": "app", "type": "back"])
     }
 
@@ -296,6 +297,8 @@ public class NearbyPlugin: CAPPlugin, CAPBridgedPlugin {
         inOrder {
             do {
                 try await desk.open()
+                // 開く操作と、ほかのアプリへの切り替えが重なったとき：前にいないなら、近くから見えるままにしない（戻れば開き直す）
+                if await MainActor.run(body: { !self.front }) { await desk.rest() }
                 call.resolve()
             } catch {
                 call.reject("\(error)")
