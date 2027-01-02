@@ -1,230 +1,292 @@
 #!/bin/bash
-# 「近くのミテハカールへ」を、シミュレーター 2 台（iPhone と iPad）の間で、本物の橋渡しと通信の部品で確かめる
-# （.github/workflows/nearby.yml が動かす）。先に VITE_NEARSIM=on の Web を入れた App.app をシミュレーター向けに作っておくこと。
-#   1 画面から送る（iPhone → iPad）：見本の図面と記録 3 件。6 桁が 2 台で同じか・同意・届いた中身を見る
-#   2 画面から送る（iPad → iPhone）：6 桁のあと・「受け取る」の前に、受け取る側を強制終了。開き直すと、もう一度聞かれるか
-#   3 大きなデータ（iPhone → iPad）：受け取っている途中で、受け取る側を強制終了。開き直して続きから
-#   4 大きなデータ：送っている途中で、送る側を強制終了。開き直して続きから（I-150 の順番）
-#   5 大きなデータ：送っている途中で、受け取る側・送る側を代わる代わるほかのアプリに切り替えて戻す
-# 出力：nearsim/ に結果の JSON・起きたことの記録・画面の写し。シミュレーターどうしなので、電波（直接の道）・許可の窓・速さは確かめられない
+# 「近くのミテハカールへ」を、シミュレーターの中の本体のアプリ（本物の橋渡しと通信の部品）と、
+# Mac の上の相手役（tools/linkpeer。同じ通信の部品）との間で確かめる（.github/workflows/nearby.yml が動かす）。
+# クラウドの Mac は、シミュレーターを 2 台同時に動かすと重すぎてアプリを入れる所で止まるので、シミュレーターは 1 台だけ使う。
+# 先に、VITE_NEARSIM=on の Web を入れた App.app（シミュレーター向け）と、相手役 linkpeer を作っておくこと。
+#   1 アプリが画面から送る → 相手役が受け取る：見本の図面と記録 3 件。6 桁が両方で同じか
+#   2 相手役が送る（1 で受け取ったものをそのまま）→ アプリが画面から受け取る：同意・届いた中身
+#   3 相手役が送る → アプリ：6 桁のあと・「受け取る」の前にアプリを強制終了。開き直すと、もう一度聞かれるか
+#   4 大きなデータ：アプリが送る → 相手役。途中で相手役（受け取る側）を強制終了 → 続きから。つづけてアプリ（送る側）を強制終了 → 続きから（I-150 の順番）
+#   5 大きなデータ：相手役が送る → アプリ。途中でアプリ（受け取る側）を強制終了 → 続きから。つづけて相手役（送る側）を強制終了 → 続きから
+#   6 大きなデータ：相手役が送る → アプリ。途中で、アプリをほかのアプリ（設定）に切り替えて戻す（2 回）
+# 出力：nearsim/ に結果の JSON・起きたことの記録・画面の写し。同じ Mac の中なので、電波（直接の道）・許可の窓・速さは確かめられない
 set -uo pipefail
 BUNDLE=io.github.takejiyuuri.mitehakaru
 APP=${SIM_APP:-build/derived/Build/Products/Debug-iphonesimulator/App.app}
+PEER=${SIM_PEER:-tools/linkpeer/.build/release/linkpeer}
 OUT=${SIM_OUT:-nearsim}
 CHUNKS=${SIM_CHUNKS:-75}   # 品 1 つ＝4MB × この数。品は 2 つ
 ITEM_MB=$((CHUNKS * 4))
+W=$(mktemp -d)             # 相手役の置き場
 mkdir -p "$OUT"
+NOTES="$OUT/notes.txt"; : > "$NOTES"
+T0=$(date +%s)
+say() { echo "[$(( $(date +%s) - T0 ))秒] $*" | tee -a "$NOTES"; }
 
 # 決まった秒数で終わらない simctl は止める（1 つが止まって、全体が待ち続けないように）
 sim() { local sec=$1; shift; perl -e 'alarm shift; exec @ARGV' "$sec" xcrun simctl "$@"; }
-pick() { xcrun simctl list devices available -j | python3 -c '
+A=$(xcrun simctl list devices available -j | python3 -c '
 import json, re, sys
-want, like = sys.argv[1], sys.argv[2]
 best = None
 for rt, devs in json.load(sys.stdin)["devices"].items():
     m = re.search(r"\.iOS-(\d+)-(\d+)$", rt)   # 機種専用の特別な版は使わない
     if not m: continue
     ver = (int(m.group(1)), int(m.group(2)))
     for d in devs:
-        if not d["name"].startswith(want): continue
-        rank = (re.fullmatch(like, d["name"]) is not None, ver)
+        if not d["name"].startswith("iPhone"): continue
+        rank = (re.fullmatch(r"iPhone \d+ Pro", d["name"]) is not None, ver)
         if best is None or rank > best[0]: best = (rank, d["udid"], d["name"], rt)
-if best: print(best[1]); print(best[2:], file=sys.stderr)' "$1" "$2"; }
-A=$(pick iPhone 'iPhone \d+ Pro'); B=$(pick iPad 'iPad mini.*')
-[ -z "$A" ] || [ -z "$B" ] && { echo "シミュレーターが 2 台そろいません"; exit 1; }
-for U in "$A" "$B"; do sim 300 boot "$U" 2>/dev/null || true; done
-sim 600 bootstatus "$A" -b; sim 600 bootstatus "$B" -b
-echo "起動した"
+if best: print(best[1]); print(best[2:], file=sys.stderr)')
+[ -z "$A" ] && { echo "シミュレーターがありません"; exit 1; }
+[ -x "$PEER" ] || { echo "相手役がありません $PEER"; exit 1; }
+echo "Mac の芯の数とメモリ：$(sysctl -n hw.ncpu hw.memsize 2>/dev/null | tr '\n' ' ')"
+trap 'kill -9 $(jobs -p) 2>/dev/null; xcrun simctl shutdown "$A" >/dev/null 2>&1' EXIT
+sim 900 boot "$A" 2>/dev/null || true
+sim 900 bootstatus "$A" -b | tail -2
+say "起動した"
+sim 600 install "$A" "$APP" || { echo "アプリを入れられない"; exit 1; }
+DA=$(sim 120 get_app_container "$A" "$BUNDLE" data)
+[ -n "$DA" ] || { echo "アプリの置き場が分からない"; exit 1; }
+say "アプリを入れた"
 
-DA=; DB=
-fresh() { # アプリを入れ直す（前の回の図面・記録・送りかけを残さない）
-  for U in "$A" "$B"; do sim 60 terminate "$U" "$BUNDLE" >/dev/null 2>&1; sim 120 uninstall "$U" "$BUNDLE" >/dev/null 2>&1; sim 300 install "$U" "$APP" || echo "入れられない $U"; done
-  DA=$(sim 60 get_app_container "$A" "$BUNDLE" data); DB=$(sim 60 get_app_container "$B" "$BUNDLE" data)
-  [ -n "$DA" ] && [ -n "$DB" ] || { echo "アプリの置き場が分からない"; exit 1; }
-  mkdir -p "$DA/Documents" "$DB/Documents"
-  echo "  入れ直した"
+PA=
+wipe() { # アプリを止めて、前の回の図面・記録・送りかけ・受け取りかけを消す（入れ直すより軽い）
+  [ -n "$PA" ] && kill -9 "$PA" 2>/dev/null
+  sim 60 terminate "$A" "$BUNDLE" >/dev/null 2>&1
+  sleep 1
+  local d
+  for d in Documents tmp Library/Nearby Library/WebKit Library/Caches Library/NoCloud "Library/Application Support"; do rm -rf "${DA:?}/$d"; done
+  mkdir -p "${DA:?}/Documents"
 }
-launch() { printf '%s' "$3" > "$2/Documents/nearsim-mode.txt"; sim 120 launch "$1" "$BUNDLE" | awk '{print $NF}'; }
-stop() { kill -9 "$1" 2>/dev/null; sleep 0.6; }
-result() {
-  for _ in $(seq "$3"); do [ -s "$1/Documents/nearsim-$2.json" ] && return 0; sleep 1; done
-  echo "== $2 の結果が来ません。起きたことの終わりの 6 行："; tail -6 "$1/Documents/nearsim-log.txt" 2>/dev/null | cut -c1-400; return 1
+launch() { printf '%s' "$1" > "$DA/Documents/nearsim-mode.txt"; PA=$(sim 120 launch "$A" "$BUNDLE" | awk '{print $NF}'); [ -n "$PA" ] || say "  アプリを開けなかった（$1）"; }
+stop() { [ -n "$PA" ] && kill -9 "$PA" 2>/dev/null; PA=; sleep 0.6; }
+result() { # $1 名前 $2 秒
+  for _ in $(seq "$2"); do [ -s "$DA/Documents/nearsim-$1.json" ] && return 0; sleep 1; done
+  say "  $1 の結果が来ません。アプリの記録の終わり："; tail -5 "$DA/Documents/nearsim-log.txt" 2>/dev/null | cut -c1-400 | tee -a "$NOTES"; return 1
 }
-shots() { sim 60 io "$A" screenshot "$OUT/$1-iphone.png" >/dev/null 2>&1; sim 60 io "$B" screenshot "$OUT/$1-ipad.png" >/dev/null 2>&1; }
-keep() { # $1 番号。結果と記録を残して、次の回のために結果を消す
-  for f in "$DA"/Documents/nearsim-*.json; do [ -e "$f" ] && cp "$f" "$OUT/$1-iphone-$(basename "$f" | sed 's/^nearsim-//')"; done
-  for f in "$DB"/Documents/nearsim-*.json; do [ -e "$f" ] && cp "$f" "$OUT/$1-ipad-$(basename "$f" | sed 's/^nearsim-//')"; done
-  cp "$DA/Documents/nearsim-log.txt" "$OUT/$1-iphone-log.txt" 2>/dev/null; cp "$DB/Documents/nearsim-log.txt" "$OUT/$1-ipad-log.txt" 2>/dev/null
-  rm -f "$DA"/Documents/nearsim-*.json "$DB"/Documents/nearsim-*.json "$DA"/Documents/nearsim-log.txt "$DB"/Documents/nearsim-log.txt
+shot() { sim 60 io "$A" screenshot "$OUT/$1.png" >/dev/null 2>&1; }
+keep() { # $1 番号。アプリの結果と記録を残して、次の回のために消す
+  local f
+  for f in "${DA:?}"/Documents/nearsim-*.json; do [ -e "$f" ] && cp "$f" "$OUT/$1-app-$(basename "$f" | sed 's/^nearsim-//')"; done
+  [ -e "$DA/Documents/nearsim-log.txt" ] && cat "$DA/Documents/nearsim-log.txt" >> "$OUT/$1-app-log.txt"
+  for f in "${DA:?}"/Documents/nearsim-*.json "${DA:?}/Documents/nearsim-log.txt"; do [ -e "$f" ] && rm -f "$f"; done
 }
-# 受け取る側の置き場に届いている量（MB）。$1＝受け取る側のデータの場所
-got() { du -sk "$1/Library/Nearby/in" 2>/dev/null | awk '{print int($1/1024)}'; }
-# 届いている量が $2 MB を超えるまで待つ（$3 秒まで）。超えたら 0
-grown() { for _ in $(seq $(( $3 * 50 ))); do [ "$(got "$1")" -ge "$2" ] 2>/dev/null && return 0; sleep 0.02; done; return 1; }
-# 届いたファイル（$1＝受け取る側のデータの場所）が、決まった模様と同じか
-same() { python3 - "$1/Library/Nearby/in/done" "$CHUNKS" <<'PY'
-import hashlib, os, sys
-root, n = sys.argv[1], int(sys.argv[2])
+# 相手役。$1 記録の名前、残りは linkpeer に渡す。PP に番号
+PP=
+peer() { local log=$1; shift; "$PEER" "$@" >> "$OUT/$log.log" 2>> "$OUT/$log.err" & PP=$!; }
+peer_stop() { [ -n "$PP" ] && kill -9 "$PP" 2>/dev/null; wait "$PP" 2>/dev/null; PP=; }
+peer_wait() { # $1 秒。相手役が終わるのを待つ。0 で終わったら 0
+  local c
+  for _ in $(seq $(( $1 * 5 ))); do
+    if ! kill -0 "$PP" 2>/dev/null; then wait "$PP"; c=$?; [ "$c" = 0 ] || say "  相手役が $c で終わった"; PP=; return "$c"; fi
+    sleep 0.2
+  done
+  say "  相手役が終わらない"; peer_stop; return 1
+}
+seen() { # $1 記録の名前 $2 探す文字 $3 秒
+  for _ in $(seq $(( $3 * 5 ))); do grep -q "$2" "$OUT/$1.log" 2>/dev/null && return 0; sleep 0.2; done
+  say "  相手役の記録に $2 が出ない"; tail -3 "$OUT/$1.log" "$OUT/$1.err" 2>/dev/null | cut -c1-300 | tee -a "$NOTES"; return 1
+}
+mb() { du -sk "$1" 2>/dev/null | awk '{print int($1/1024)}'; }
+# $1 の大きさが $2 MB を超えるまで待つ（$3 秒まで）
+grown() { for _ in $(seq $(( $3 * 50 ))); do [ "$(mb "$1")" -ge "$2" ] 2>/dev/null && return 0; sleep 0.02; done; return 1; }
+WANT=$(python3 - "$CHUNKS" <<'PY'
+import hashlib, sys
 one = bytes(((i * 31 + (i >> 8) * 17 + 7) & 0xff) for i in range(4 << 20))
-want = hashlib.sha256()
-for _ in range(n): want.update(one)
-want = want.hexdigest()
-dirs = [d for d in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, d))] if os.path.isdir(root) else []
-ok = len(dirs) == 1
-for d in dirs:
-    for name in ('0', '1'):
-        h = hashlib.sha256()
-        try:
-            with open(os.path.join(root, d, name), 'rb') as f:
-                for part in iter(lambda: f.read(1 << 20), b''): h.update(part)
-            good = h.hexdigest() == want
-        except OSError as e:
-            good = False; print('  読めない', name, e)
-        print('  届いたファイル', d[:8], name, os.path.getsize(os.path.join(root, d, name)) if os.path.exists(os.path.join(root, d, name)) else '-', '同じ' if good else '違う')
-        ok = ok and good
-print('SAME' if ok else 'DIFFERENT', len(dirs))
-sys.exit(0 if ok else 1)
+h = hashlib.sha256()
+for _ in range(int(sys.argv[1])): h.update(one)
+print(h.hexdigest())
 PY
+)
+app_same() { # アプリに届いた 2 つのファイルが、決まった模様と同じか
+  local root="$DA/Library/Nearby/in/done" ok=1 n=0 d f got
+  for d in "$root"/*/; do
+    [ -d "$d" ] || continue; n=$((n + 1))
+    for f in 0 1; do
+      got=$(shasum -a 256 "$d$f" 2>/dev/null | awk '{print $1}')
+      [ "$got" = "$WANT" ] || ok=0
+      echo "  アプリに届いたファイル $f $(stat -f %z "$d$f" 2>/dev/null) $([ "$got" = "$WANT" ] && echo 同じ || echo 違う)"
+    done
+  done
+  if [ "$ok" = 1 ] && [ "$n" = 1 ]; then echo "APP_SAME"; else echo "APP_DIFFERENT $n"; fi
 }
-leftover() { # 送りかけ・受け取りかけ・作りかけの残り（MB と数）
-  echo "  送る側の置き場 $(du -sk "$1/Library/Nearby/out" 2>/dev/null | awk '{print int($1/1024)}')MB／受け取る側の置き場 $(du -sk "$2/Library/Nearby/in" 2>/dev/null | awk '{print int($1/1024)}')MB"
-}
-NOTES="$OUT/notes.txt"; : > "$NOTES"
-say() { echo "$*" | tee -a "$NOTES"; }
 
-say "== 1 画面から送る（iPhone → iPad）"
-fresh
-PB=$(launch "$B" "$DB" ui-recv); sleep 8
-PA=$(launch "$A" "$DA" ui-send)
-echo "  2 台とも開いた（$PB・$PA）"
-result "$DA" ui-send 240 && result "$DB" ui-recv 120; sleep 1; shots 1
-stop "$PA"; stop "$PB"; keep 1
+say "== 1 アプリが画面から送る → 相手役が受け取る"
+wipe
+peer 1-mac recv "$W/m1" --name 田中
+seen 1-mac '"opened"' 30
+launch ui-send
+result ui-send 240 && peer_wait 30; shot 1
+stop; keep 1
+DONE=$(ls -d "$W"/m1/in/done/*/ 2>/dev/null | head -1)
 GO=true
-if ! [ -s "$OUT/1-iphone-ui-send.json" ] || ! [ -s "$OUT/1-ipad-ui-recv.json" ]; then
+if ! [ -s "$OUT/1-app-ui-send.json" ] || [ -z "$DONE" ]; then
   GO=false
-  say "  1 が終わらなかったので、2〜5 は流さない（アプリの記録の終わりを残す）"
-  sim 180 spawn "$A" log show --last 8m --style compact --predicate 'process == "App"' 2>/dev/null | tail -200 > "$OUT/1-iphone-oslog.txt"
-  sim 180 spawn "$B" log show --last 8m --style compact --predicate 'process == "App"' 2>/dev/null | tail -200 > "$OUT/1-ipad-oslog.txt"
+  say "  1 が終わらなかったので、2〜6 は流さない（アプリの記録の終わりを残す）"
+  sim 180 spawn "$A" log show --last 8m --style compact --predicate 'process == "App"' 2>/dev/null | tail -300 > "$OUT/1-app-oslog.txt"
 fi
+peer_stop
 
 if $GO; then
+say "== 2 相手役が送る（1 で受け取った図面と記録）→ アプリが画面から受け取る"
+wipe
+launch ui-recv; sleep 8
+peer 2-mac send "$W/m2" --from "$DONE" --name 佐藤
+result ui-recv 240 && peer_wait 60; shot 2
+stop; keep 2; peer_stop
 
-say "== 2 画面から送る（iPad → iPhone）。6 桁のあと・「受け取る」の前に、受け取る側を強制終了"
-fresh
-PA=$(launch "$A" "$DA" ui-recv-hold); sleep 8
-PB=$(launch "$B" "$DB" ui-send)
-if result "$DA" ui-recv-hold 240; then
-  shots 2a
-  say "  受け取る側（iPhone）を強制終了。届いている量 $(got "$DA")MB"
-  stop "$PA"; sleep 2
-  PA=$(launch "$A" "$DA" ui-recv)
-  result "$DB" ui-send 240 && result "$DA" ui-recv 120; sleep 1; shots 2b
+say "== 3 相手役が送る → アプリ。6 桁のあと・「受け取る」の前に、アプリを強制終了"
+wipe
+launch ui-recv-hold; sleep 8
+peer 3-mac send "$W/m3" --from "$DONE" --name 佐藤
+if result ui-recv-hold 240; then
+  shot 3a
+  say "  アプリ（受け取る側）を強制終了。届いている量 $(mb "$DA/Library/Nearby/in")MB"
+  stop; sleep 2
+  launch ui-recv
+  result ui-recv 240 && peer_wait 120; shot 3b
 fi
-stop "$PA"; stop "$PB"; keep 2
+stop; keep 3; peer_stop
 
-big() { # $1 番号 $2 説明 $3 途中ですること（関数の名前）
-  say "== $1 大きなデータ ${ITEM_MB}MB × 2（iPhone → iPad）。$2"
-  fresh
-  PB=$(launch "$B" "$DB" big-recv); sleep 6
-  PA=$(launch "$A" "$DA" "big-send:$CHUNKS")
-  if result "$DA" big-send-digits 400; then
-    "$3"
-    result "$DA" big-send 600 && result "$DB" big-recv 300
-  fi
-  shots "$1"
-  say "$(same "$DB")"
-  say "$(leftover "$DA" "$DB")"
-  stop "$PA"; stop "$PB"; keep "$1"
-}
-kill_receiver() {
-  if grown "$DB" 80 120; then
-    say "  受け取る側（iPad）を強制終了。届いている量 $(got "$DB")MB／$((ITEM_MB * 2))MB"
-    stop "$PB"; sleep 2
-    PB=$(launch "$B" "$DB" big-recv)
-  else say "  途中で止められなかった（届いている量 $(got "$DB")MB）"; fi
-}
-kill_sender() {
-  if grown "$DB" 80 120; then
-    say "  送る側（iPhone）を強制終了。届いている量 $(got "$DB")MB／$((ITEM_MB * 2))MB"
-    stop "$PA"; sleep 2
-    PA=$(launch "$A" "$DA" "big-send:$CHUNKS")
-  else say "  途中で止められなかった（届いている量 $(got "$DB")MB）"; fi
-}
-switch_apps() { # ほかのアプリ（設定）を前に出して、戻す。受け取る側・送る側を代わる代わる
-  local n=0
-  for side in B A B A; do
-    [ -s "$DB/Documents/nearsim-big-recv.json" ] && break
-    grown "$DB" $(( $(got "$DB") + 30 )) 60 || break
-    local at; at=$(got "$DB")
-    if [ "$side" = B ]; then sim 60 launch "$B" com.apple.Preferences >/dev/null; else sim 60 launch "$A" com.apple.Preferences >/dev/null; fi
-    sleep 3
-    local held; held=$(got "$DB")
-    sleep 2
-    say "  $([ "$side" = B ] && echo 受け取る側 || echo 送る側)をほかのアプリに切り替えた。切り替えた時 ${at}MB、3 秒後 ${held}MB、5 秒後 $(got "$DB")MB／$((ITEM_MB * 2))MB"
-    if [ "$side" = B ]; then sim 60 launch "$B" "$BUNDLE" >/dev/null; else sim 60 launch "$A" "$BUNDLE" >/dev/null; fi
-    n=$((n + 1))
+say "== 4 大きなデータ ${ITEM_MB}MB × 2：アプリが送る → 相手役。受け取る側・送る側の順に強制終了"
+wipe
+peer 4-mac recv "$W/m4" --name 田中
+seen 4-mac '"opened"' 30
+launch "big-send:$CHUNKS"
+if result big-send-digits 400; then
+  if grown "$W/m4/in" 80 180; then
+    say "  相手役（受け取る側）を強制終了。届いている量 $(mb "$W/m4/in")MB／$((ITEM_MB * 2))MB"
+    peer_stop; sleep 2
+    peer 4-mac recv "$W/m4" --name 田中
+    AT=$(mb "$W/m4/in")
+    if grown "$W/m4/in" $((AT + 80)) 240; then
+      say "  アプリ（送る側）を強制終了。届いている量 $(mb "$W/m4/in")MB／$((ITEM_MB * 2))MB"
+      stop; sleep 2
+      launch "big-send:$CHUNKS"
+    else say "  2 回目は途中で止められなかった（届いている量 $(mb "$W/m4/in")MB）"; fi
+  else say "  途中で止められなかった（届いている量 $(mb "$W/m4/in")MB）"; fi
+  result big-send 600 && peer_wait 120
+fi
+shot 4
+say "  アプリの送りかけ $(mb "$DA/Library/Nearby/out")MB／相手役の受け取りかけ $(mb "$W/m4/in/transfers")MB"
+stop; keep 4; peer_stop
+
+say "== 5 大きなデータ ${ITEM_MB}MB × 2：相手役が送る → アプリ。受け取る側・送る側の順に強制終了"
+wipe
+launch big-recv; sleep 8
+peer 5-mac send "$W/m5" --pattern "$CHUNKS" --name 佐藤
+if result big-recv-digits 400; then
+  if grown "$DA/Library/Nearby/in" 80 180; then
+    say "  アプリ（受け取る側）を強制終了。届いている量 $(mb "$DA/Library/Nearby/in")MB／$((ITEM_MB * 2))MB"
+    stop; sleep 2
+    launch big-recv
+    AT=$(mb "$DA/Library/Nearby/in")
+    if grown "$DA/Library/Nearby/in" $((AT + 80)) 240; then
+      say "  相手役（送る側）を強制終了。届いている量 $(mb "$DA/Library/Nearby/in")MB／$((ITEM_MB * 2))MB"
+      peer_stop; sleep 2
+      peer 5-mac send "$W/m5" --name 佐藤
+    else say "  2 回目は途中で止められなかった（届いている量 $(mb "$DA/Library/Nearby/in")MB）"; fi
+  else say "  途中で止められなかった（届いている量 $(mb "$DA/Library/Nearby/in")MB）"; fi
+  result big-recv 600 && peer_wait 120
+fi
+shot 5
+say "$(app_same)"
+say "  アプリの受け取りかけ $(mb "$DA/Library/Nearby/in/transfers")MB／相手役の送りかけ $(mb "$W/m5/out")MB"
+stop; keep 5; peer_stop
+
+say "== 6 大きなデータ ${ITEM_MB}MB × 2：相手役が送る → アプリ。途中で、アプリをほかのアプリ（設定）に切り替えて戻す"
+wipe
+launch big-recv; sleep 8
+peer 6-mac send "$W/m6" --pattern "$CHUNKS" --name 佐藤
+N=0
+if result big-recv-digits 400; then
+  for _ in 1 2; do
+    [ -s "$DA/Documents/nearsim-big-recv.json" ] && break
+    grown "$DA/Library/Nearby/in" $(( $(mb "$DA/Library/Nearby/in") + 60 )) 120 || break
+    AT=$(mb "$DA/Library/Nearby/in")
+    sim 60 launch "$A" com.apple.Preferences >/dev/null
+    sleep 3; HELD=$(mb "$DA/Library/Nearby/in"); sleep 2
+    say "  アプリ（受け取る側）をほかのアプリに切り替えた。切り替えた時 ${AT}MB、3 秒後 ${HELD}MB、5 秒後 $(mb "$DA/Library/Nearby/in")MB／$((ITEM_MB * 2))MB"
+    sim 60 launch "$A" "$BUNDLE" >/dev/null
+    N=$((N + 1))
   done
-  say "  切り替えた回数 $n"
-}
-big 3 "受け取っている途中で、受け取る側を強制終了 → 開き直して続きから" kill_receiver
-big 4 "送っている途中で、送る側を強制終了 → 開き直して続きから" kill_sender
-big 5 "送っている途中で、ほかのアプリに切り替えて戻す（受け取る側・送る側を代わる代わる）" switch_apps
+  say "  切り替えた回数 $N"
+  result big-recv 600 && peer_wait 120
+fi
+shot 6
+say "$(app_same)"
+stop; keep 6; peer_stop
 fi
 
-sim 120 shutdown "$A" || true; sim 120 shutdown "$B" || true
+sim 120 shutdown "$A" >/dev/null 2>&1 || true
 
-python3 - "$OUT" <<'PY'
+python3 - "$OUT" "$WANT" <<'PY'
 import json, os, re, sys
-o = sys.argv[1]
+o, want = sys.argv[1], sys.argv[2]
 def j(n):
     try: return json.load(open(f'{o}/{n}.json'))
     except Exception as e: return {'error': f'結果が無い {e}'}
-def log(n):
-    try: return [json.loads(x) for x in open(f'{o}/{n}-log.txt') if x.strip()]
+def rows(n):
+    try: return [json.loads(x) for x in open(f'{o}/{n}') if x.strip().startswith('{')]
     except Exception: return []
+mac = lambda n: rows(f'{n}-mac.log')
+app = lambda n: rows(f'{n}-app-log.txt')
 notes = open(f'{o}/notes.txt').read()
+part = lambda n: notes.split(f'== {n} ')[1].split('== ')[0] if f'== {n} ' in notes else ''
 bad = 0
 def check(name, ok, info=''):
     global bad
     bad += not ok
     print('ok:' if ok else 'NG:', name, '' if ok else json.dumps(info, ensure_ascii=False)[:1500])
-digits = lambda s: re.fullmatch(r'\d{3} \d{3}', s or '') is not None
+num = lambda s: re.sub(r'\D', '', s or '')
+first = lambda l, t: next((x for x in l if x.get('type') == t), {})
+count = lambda l, t: sum(x.get('type') == t for x in l)
+cont = lambda l: sum(x.get('type') == 'receiving' and x.get('got', 0) > 0 for x in l)
 
-s, r = j('1-iphone-ui-send'), j('1-ipad-ui-recv')
-print(json.dumps([s, r], ensure_ascii=False)[:3000])
-check('1 iPhone → iPad：2 台に同じ 6 桁が出た', digits(s.get('digits')) and s.get('digits') == r.get('digits'), [s.get('digits'), r.get('digits')])
-check('1 受け取る側に、届くもの（図面の名前・記録 3 件）を見せた', '計測の記録 3件' in r.get('offer', '') and '.jww' in r.get('offer', ''), r.get('offer'))
-check('1 送る側「送れました」。受け取る側に図面が開き、同じ 3 件が入った（もう一度は聞かれない）', s.get('result') == '送れました' and [x['value'] for x in r.get('records', [])] == [x['value'] for x in s.get('mine', [])] and len(r.get('records', [])) == 3 and r.get('reconfirmed') is False, [s.get('result'), r.get('records'), s.get('mine'), r.get('reconfirmed')])
-check('1 終わったあと、置き場に何も残らない', not (r.get('status') or {}).get('kept') and not (r.get('status') or {}).get('arrived'), r.get('status'))
-print('  1 で見えた道：送る側', s.get('paths'), '受け取る側', r.get('paths'), '／状態：', s.get('states'), r.get('states'))
+s, m = j('1-app-ui-send'), mac(1)
+print(json.dumps(s, ensure_ascii=False)[:2000]); print(json.dumps(m, ensure_ascii=False)[:2500])
+arr, offer = first(m, 'arrived'), first(m, 'offer')
+check('1 アプリ → 相手役：両方に同じ 6 桁が出た', len(num(s.get('digits'))) == 6 and num(s.get('digits')) == num(first(m, 'digits').get('digits')), [s.get('digits'), first(m, 'digits')])
+check('1 相手役に届くものは、図面そのものと記録の包みの 2 つ（別々の品）', [x.get('kind') for x in offer.get('items', [])] == ['drawing', 'records'] and offer.get('peer') == '佐藤', offer)
+check('1 アプリ「送れました」。相手役に 2 つとも届いた（大きさが目録と同じ）', s.get('result') == '送れました' and len(arr.get('files', [])) == 2 and [f.get('size') for f in arr.get('files', [])] == [int(x.get('size')) for x in offer.get('items', [])], [s.get('result'), s.get('body'), arr, s.get('states')])
+print('  1 で見えた道：', s.get('paths'), '／状態：', s.get('states'), '／相手役から見た道（直接か）：', [x.get('direct') for x in m if x.get('type') == 'receiving'])
 
-h, s, r = j('2-iphone-ui-recv-hold'), j('2-ipad-ui-send'), j('2-iphone-ui-recv')
-print(json.dumps([h, s, r], ensure_ascii=False)[:3000])
-check('2 iPad → iPhone：2 台に同じ 6 桁が出た。届くものを見せた所で、まだ何も入っていない', digits(h.get('digits')) and h.get('digits') == s.get('digits') and h.get('held') is True and h.get('records') == [] and h.get('scene') is False, h)
-check('2 開き直した受け取る側に、もう一度「受け取る」を聞いた（6 桁は聞き直さない）', '計測の記録 3件' in r.get('offer', '') and r.get('digits') == '', [r.get('offer'), r.get('digits')])
-check('2 送る側「送れました」。受け取る側に同じ 3 件が入った', s.get('result') == '送れました' and [x['value'] for x in r.get('records', [])] == [x['value'] for x in s.get('mine', [])] and len(r.get('records', [])) == 3, [s.get('result'), r.get('records'), s.get('mine'), s.get('states')])
+r, m2 = j('2-app-ui-recv'), mac(2)
+print(json.dumps(r, ensure_ascii=False)[:2500]); print(json.dumps(m2, ensure_ascii=False)[:2000])
+check('2 相手役 → アプリ：両方に同じ 6 桁が出た', len(num(r.get('digits'))) == 6 and num(r.get('digits')) == num(first(m2, 'digits').get('digits')), [r.get('digits'), first(m2, 'digits')])
+check('2 アプリに、届くもの（図面の名前・記録 3 件）を見せた', '計測の記録 3件' in r.get('offer', '') and '.jww' in r.get('offer', ''), r.get('offer'))
+check('2 アプリに図面が開き、1 で送ったのと同じ 3 件が入った（もう一度は聞かれない）。相手役「届いた」', len(r.get('records', [])) == 3 and [x['value'] for x in r.get('records', [])] == [x['value'] for x in s.get('mine', [])] and r.get('reconfirmed') is False and count(m2, 'done') == 1, [r.get('records'), s.get('mine'), r.get('reconfirmed'), m2[-3:]])
+check('2 終わったあと、アプリの置き場に何も残らない', not (r.get('status') or {}).get('kept') and not (r.get('status') or {}).get('arrived'), r.get('status'))
 
-def big(n, what, need):
-    s, r = j(f'{n}-iphone-big-send'), j(f'{n}-ipad-big-recv')
-    ls, lr = log(f'{n}-iphone'), log(f'{n}-ipad')
-    part = notes.split(f'== {n} ')[1].split('== ')[0] if f'== {n} ' in notes else ''
-    print(f'--- {n}'); print(part.strip())
-    print('  送る側の流れ：', ' '.join(str(x.get('state') or x.get('type') or x.get('start') or x.get('say') or '') for x in ls if x.get('type') != 'progress')[:1200])
-    print('  受け取る側の流れ：', ' '.join((str(x.get('type')) + (f":{x.get('got')}" if x.get('type') == 'receiving' else '')) if x.get('type') else str(x.get('start') or x.get('say') or '') for x in lr if x.get('type') != 'progress')[:1200])
-    check(f'{n} {what}：送る側は「届いた」、受け取る側は受け取り済み', s.get('done') is True and r.get('arrived') is True, [s.get('error'), r.get('error'), s.get('log', [])[-6:], r.get('log', [])[-6:]])
-    check(f'{n} 届いた 2 つのファイルが、送ったものと 1 バイトも違わない', 'SAME 1' in part, part)
-    check(f'{n} 6 桁は 1 回だけ。同意も 1 回だけ', sum(x.get('type') == 'digits' for x in ls) == 1 and sum(x.get('type') == 'offer' for x in lr) == 1, [sum(x.get('type') == 'digits' for x in ls), sum(x.get('type') == 'offer' for x in lr)])
-    check(f'{n} 送り終えたあと、送る側の置き場は空', not (s.get('status') or {}).get('pending'), (s.get('status') or {}).get('pending'))
-    if need: check(f'{n} {need[0]}', need[1](s, r, ls, lr, part), [part, [x for x in lr if x.get('type') == 'receiving']])
-    return s, r, ls, lr, part
-mid = lambda part: '強制終了。届いている量' in part
-cont = lambda lr: any(x.get('type') == 'receiving' and x.get('got', 0) > 0 for x in lr)
-big(3, '受け取る側を強制終了', ('途中で強制終了でき、開き直したあとは届いた所から続きを受け取った（最初からではない）', lambda s, r, ls, lr, part: mid(part) and r.get('resumed') is True and cont(lr)))
-big(4, '送る側を強制終了', ('途中で強制終了でき、開き直した送る側は送りかけを見つけて、届いた所から続きを送った', lambda s, r, ls, lr, part: mid(part) and s.get('resumed') is True and cont(lr)))
-s, r, ls, lr, part = big(5, 'ほかのアプリに切り替えて戻す', None)
-n = int((re.search(r'切り替えた回数 (\d+)', part) or [0, 0])[1])
-print(f'  5：切り替えた回数 {n}、続きから受け取った回数 {sum(x.get("type") == "receiving" and x.get("got", 0) > 0 for x in lr)}、「休みます」が相手に届いた回数 送る側 {sum(x.get("type") == "peerPaused" for x in ls)}・受け取る側 {sum(x.get("type") == "peerPaused" for x in lr)}')
-check('5 送っている途中で 1 回以上切り替えられ、戻ったあと続きから受け取った', n >= 1 and cont(lr), [n, [x for x in lr if x.get('type') in ('receiving', 'peerPaused', 'lost')]])
+h, r, m3 = j('3-app-ui-recv-hold'), j('3-app-ui-recv'), mac(3)
+print(json.dumps([h, r], ensure_ascii=False)[:3000]); print(json.dumps(m3, ensure_ascii=False)[:2000])
+check('3 6 桁は同じ。届くものを見せた所で、アプリにはまだ何も入っていない', len(num(h.get('digits'))) == 6 and num(h.get('digits')) == num(first(m3, 'digits').get('digits')) and h.get('held') is True and h.get('records') == [] and h.get('scene') is False, h)
+check('3 開き直したアプリに、もう一度「受け取る」を聞いた（6 桁は聞き直さない）', '計測の記録 3件' in r.get('offer', '') and r.get('digits') == '' and count(m3, 'digits') == 1, [r.get('offer'), r.get('digits'), count(m3, 'digits')])
+check('3 アプリに同じ 3 件が入った。相手役「届いた」', len(r.get('records', [])) == 3 and [x['value'] for x in r.get('records', [])] == [x['value'] for x in s.get('mine', [])] and count(m3, 'done') == 1, [r.get('records'), m3[-4:]])
+
+s4, m4, a4, p4 = j('4-app-big-send'), mac(4), app(4), part(4)
+print('--- 4'); print(p4.strip()); print(json.dumps({k: v for k, v in s4.items() if k != 'log'}, ensure_ascii=False)[:1500])
+arr = first(m4, 'arrived')
+check('4 アプリ「届いた」。相手役に届いた 2 つのファイルが、送ったものと 1 バイトも違わない', s4.get('done') is True and [f.get('sha') for f in arr.get('files', [])] == [want, want], [s4.get('done'), s4.get('error'), arr, m4[-4:]])
+check('4 受け取る側を強制終了 → 開き直したあと、届いた所から続きを受け取った', '相手役（受け取る側）を強制終了' in p4 and cont(m4) >= 1, [p4, [x for x in m4 if x.get('type') in ('receiving', 'start', 'lost')]])
+check('4 送る側を強制終了 → 開き直したアプリは送りかけを見つけて、続きから送った（I-150 の順番）', 'アプリ（送る側）を強制終了' in p4 and s4.get('resumed') is True and cont(m4) >= 2, [p4, s4.get('resumed'), [x for x in m4 if x.get('type') in ('receiving', 'lost', 'ended')], [x for x in a4 if x.get('type') in ('state', 'stopped', 'needRestart', 'lost') or 'start' in x][-12:]])
+check('4 6 桁は 1 回だけ。同意も 1 回だけ', count(m4, 'digits') == 1 and count(m4, 'offer') == 1, [count(m4, 'digits'), count(m4, 'offer')])
+check('4 送り終えたあと、アプリの送りかけは空', not (s4.get('status') or {}).get('pending'), (s4.get('status') or {}).get('pending'))
+
+r, m5, a5, p5 = j('5-app-big-recv'), mac(5), app(5), part(5)
+print('--- 5'); print(p5.strip()); print(json.dumps({k: v for k, v in r.items() if k != 'log'}, ensure_ascii=False)[:1500])
+check('5 アプリに届いた 2 つのファイルが、送ったものと 1 バイトも違わない。相手役「届いた」', r.get('arrived') is True and 'APP_SAME' in p5 and count(m5, 'done') == 1, [r.get('arrived'), r.get('error'), p5, m5[-4:]])
+check('5 アプリ（受け取る側）を強制終了 → 開き直したあと、届いた所から続きを受け取った', 'アプリ（受け取る側）を強制終了' in p5 and r.get('resumed') is True and cont(a5) >= 1, [p5, r.get('resumed'), [x for x in a5 if x.get('type') in ('receiving', 'lost', 'ended', 'wantsResume') or 'start' in x]])
+check('5 相手役（送る側）を強制終了 → 開き直した相手役が、続きから送った', '相手役（送る側）を強制終了' in p5 and count(m5, 'resume') == 1 and cont(a5) >= 2, [p5, [x for x in m5 if x.get('type') in ('resume', 'start', 'stopped', 'needRestart')], [x for x in a5 if x.get('type') == 'receiving']])
+check('5 6 桁は 1 回だけ。同意も 1 回だけ', count(m5, 'digits') == 1 and count(a5, 'offer') == 1, [count(m5, 'digits'), count(a5, 'offer')])
+
+r, m6, a6, p6 = j('6-app-big-recv'), mac(6), app(6), part(6)
+print('--- 6'); print(p6.strip()); print(json.dumps({k: v for k, v in r.items() if k != 'log'}, ensure_ascii=False)[:1500])
+n = int((re.search(r'切り替えた回数 (\d+)', p6) or [0, 0])[1])
+print(f'  6：切り替えた回数 {n}、続きから受け取った回数 {cont(a6)}、相手役に「相手が休んだ」が届いた回数 {count(m6, "peerPaused")}、「途切れた」{count(m6, "lost")}')
+check('6 アプリに届いた 2 つのファイルが、送ったものと 1 バイトも違わない', r.get('arrived') is True and 'APP_SAME' in p6, [r.get('arrived'), r.get('error'), p6])
+check('6 途中で 1 回以上切り替えられ、戻ったあと続きから受け取った', n >= 1 and cont(a6) >= 1, [n, [x for x in a6 if x.get('type') in ('receiving', 'lost', 'ended') or x.get('side') == 'app'], [x for x in m6 if x.get('type') in ('peerPaused', 'lost', 'state')][-12:]])
+check('6 アプリが休んだことが、相手役に「相手が休んだ」として届いた（「途切れた」ではなく）', count(m6, 'peerPaused') >= 1, [x for x in m6 if x.get('type') in ('peerPaused', 'lost')])
 print('NG', bad) if bad else print('全部 OK')
 sys.exit(1 if bad else 0)
 PY
