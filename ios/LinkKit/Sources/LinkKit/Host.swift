@@ -238,7 +238,10 @@ final class LinkHost {
     private func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func refuse(_ ch: LinkChannel, _ why: String) async -> LinkError {
-        try? await ch.send(LinkFrame(.bye, utf8(why)), timeout: 5)
+        // 空きの量から分かったことは、端末の外へ出さない（Apple の決まり：空き容量を見る理由 E174.1）。
+        // 相手には「受け取れない」とだけ伝え、空きが足りないことは、この端末の画面にだけ出す
+        let wire = why == LinkWhy.noSpace ? LinkWhy.cannot : why
+        try? await ch.send(LinkFrame(.bye, utf8(wire)), timeout: 5)
         return LinkError.refused(why)
     }
 
@@ -533,7 +536,10 @@ public enum LinkWhy {
     public static let changed = "目録ちがい"
     public static let stranger = "相手ちがい"
     public static let digits = "数字が合わない"
+    /// 空きが足りない。この端末の中だけで使う（相手には cannot を送る）
     public static let noSpace = "空きが足りない"
+    /// 受け取れない（理由は言わない）
+    public static let cannot = "受け取れない"
     public static let declined = "受け取らない"
     public static let noAnswer = "答えがなかった"
     public static let cancelled = "やめた"

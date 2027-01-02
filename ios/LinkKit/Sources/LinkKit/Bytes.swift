@@ -42,7 +42,14 @@ public enum LinkRoute: String, Codable, CaseIterable {
 
 /// 途中のものを残しておく期限のための時計。
 /// 起算点は「6 桁を両方が確かめたとき」。続きから送っても延びない。
-/// 端末の時計が戻された・アプリが終了していた、で期限が延びないように、たった時間を足し込んで覚える
+/// たった時間は、端末を起動してからの秒数（眠っている間も進む。端末の時計を変えても変わらない）だけで数える。
+/// ただしこの時計は、端末を起動し直すと 0 に戻る。起動し直したあとは、たった時間を確かめる手だてが無い
+/// （端末の時計は人が変えられる）。だから、起動し直した・端末の時計が変えられた、のどちらかが
+/// 分かったら、期限切れにする（安全に判断できないときは、続きを許さない）。
+/// 見分け方：「端末の時計 − 起動してからの秒数」（＝起動した時刻）が、前に見たときと同じか。
+/// 起動し直しても、時計を変えても、この値が動く（Apple の技術サポートが勧めている見分け方と同じ考え）。
+/// 見分けられないのは、起動し直したうえで、端末の時計を「前の起動の時刻に合う」ように 2 分以内の正確さで
+/// 戻したときだけ（端末の中だけで起動のし直しを確実に見分ける、公開された方法は無い）
 public struct LinkStamp: Codable, Equatable {
     /// 途中のまま残してよい秒数（24 時間）
     public static let keep: TimeInterval = 24 * 3600
@@ -55,7 +62,7 @@ public struct LinkStamp: Codable, Equatable {
     private(set) var wall: Date
     /// 最後に見た、戻らない時計（端末を起動してからの秒数）
     private(set) var mono: TimeInterval
-    /// 時計が戻されたと分かった
+    /// 起動し直した・端末の時計が変えられた、と分かった（たった時間を安全に判断できない）
     private(set) var broken = false
 
     public init(wall: Date = Date(), mono: TimeInterval = LinkStamp.monoNow()) {
@@ -74,21 +81,18 @@ public struct LinkStamp: Codable, Equatable {
     }
 
     /// いまの時刻を見て、たった時間を足す。期限の内なら true。
-    /// 2 つの時計のうち、長くたったと言うほうを信じる（短いほうを信じると、時計を戻して延ばせてしまう）。
-    /// 端末の時計が前に見たときより戻っていたら、期限切れにする
+    /// 起動し直した・端末の時計が変えられた、と分かったら期限切れにする（そのあと時計を元に戻しても、戻らない）
     public mutating func advance(wall now: Date = Date(), mono m: TimeInterval = LinkStamp.monoNow()) -> Bool {
         if broken { return false }
         let dWall = now.timeIntervalSince(wall)
-        if dWall < -LinkStamp.slack {
+        let dMono = m - mono
+        // 起動してからの秒数が戻った＝起動し直した。2 つの時計の進み方が違う＝端末の時計が変えられたか、起動し直した
+        if dMono < 0 || abs(dWall - dMono) > LinkStamp.slack {
             broken = true
             return false
         }
-        var d = max(0, dWall)
-        // 起動し直したあとは戻らない時計が小さくなる。そのときは端末の時計だけを使う
-        let dMono = m - mono
-        if dMono > 0 { d = max(d, dMono) }
-        age += d
-        if now > wall { wall = now }
+        age += dMono
+        wall = now
         mono = m
         return age <= LinkStamp.keep
     }

@@ -360,22 +360,39 @@ final class RulesTests: XCTestCase {
         XCTAssertFalse(s.advance(wall: w + 1 * h, mono: 1000 + 2 * h + 10))
         XCTAssertFalse(s.advance(wall: w + 3 * h, mono: 1000 + 3 * h))
         XCTAssertEqual(s.left, 0)
-        // 時計を少しずつ戻して延ばすこともできない（戻らない時計のほうが長くたったと言う）
+        // 時計を少しずつ（見のがす幅の内で）戻して延ばすこともできない。たった時間は、起動してからの秒数で数える
         s = LinkStamp(wall: w, mono: 1000)
-        for n in 1...30 { _ = s.advance(wall: w + Double(n % 2) * 60, mono: 1000 + Double(n) * h) }
-        XCTAssertFalse(s.advance(wall: w + 60, mono: 1000 + 31 * h))
-        // 自動の時刻合わせの小さな戻り（2 分まで）は見のがす。たった時間は戻らない時計で数える
+        for n in 1...24 { XCTAssertTrue(s.advance(wall: w + Double(n) * (h - 100), mono: 1000 + Double(n) * h)) }
+        XCTAssertFalse(s.advance(wall: w + 25 * (h - 100), mono: 1000 + 25 * h))
+        // 自動の時刻合わせの小さなずれ（2 分まで）は見のがす
         s = LinkStamp(wall: w, mono: 1000)
-        XCTAssertTrue(s.advance(wall: w - 90, mono: 1000 + h))
+        XCTAssertTrue(s.advance(wall: w + h - 90, mono: 1000 + h))
         XCTAssertEqual(s.left, 23 * h, accuracy: 1)
-        // 端末の時計を進めた：長くたったと言うほうを信じる（延びることはない）
+        XCTAssertTrue(s.advance(wall: w + 2 * h + 20, mono: 1000 + 2 * h))
+        XCTAssertEqual(s.left, 22 * h, accuracy: 1)
+        // 端末の時計を進めた：起動のし直しと見分けられないので、期限切れにする
         s = LinkStamp(wall: w, mono: 1000)
         XCTAssertFalse(s.advance(wall: w + 25 * h, mono: 1010))
-        // アプリが終了していた間も数える。端末を起動し直すと戻らない時計は小さくなるが、端末の時計で数える
+        s = LinkStamp(wall: w, mono: 1000)
+        XCTAssertFalse(s.advance(wall: w + 1 * h, mono: 1010))
+        // アプリが終了していた間も数える（同じ起動の内なら、開き直しても続けて数える）
         s = LinkStamp(wall: w, mono: 50_000)
-        XCTAssertTrue(s.advance(wall: w + 10 * h, mono: 30))
+        XCTAssertTrue(s.advance(wall: w + 10 * h, mono: 50_000 + 10 * h))
         XCTAssertEqual(s.left, 14 * h, accuracy: 1)
-        XCTAssertFalse(s.advance(wall: w + 25 * h, mono: 40))
+        // 端末を起動し直した：たった時間を確かめられないので、期限の内に見えても続きを許さない。そのあとも戻らない
+        s = LinkStamp(wall: w, mono: 50_000)
+        XCTAssertFalse(s.advance(wall: w + 10 * h, mono: 30))
+        XCTAssertEqual(s.left, 0)
+        XCTAssertFalse(s.advance(wall: w + 10 * h + 60, mono: 90))
+        // 起動し直して、動いている時間が前より長くなったあとでも同じ（端末の時計は正しいまま）
+        s = LinkStamp(wall: w, mono: 1000)
+        XCTAssertFalse(s.advance(wall: w + 10 * h, mono: 1000 + 5 * h))
+        // 起動し直したうえで、端末の時計を前に見た時刻のすぐ後ろへ戻した（前の作りでは延ばせた穴）
+        s = LinkStamp(wall: w, mono: 50_000)
+        XCTAssertFalse(s.advance(wall: w + 60, mono: 30))
+        XCTAssertFalse(s.advance(wall: w + 120, mono: 90))
+        s = LinkStamp(wall: w, mono: 1000)
+        XCTAssertFalse(s.advance(wall: w + 60, mono: 1000 + 3 * h))
         // 何度見ても、たった時間より多くは減らない・増えない
         s = LinkStamp(wall: w, mono: 1000)
         for n in 1...1000 { XCTAssertTrue(s.advance(wall: w + Double(n), mono: 1000 + Double(n))) }

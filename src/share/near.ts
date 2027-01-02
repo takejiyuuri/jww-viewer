@@ -359,7 +359,9 @@ export function whyText(why: string, side: 'send' | 'recv'): string {
   const other = side === 'send' ? '相手' : '送った人';
   if (why.includes('数字が合わない')) return '数字が違ったので、やめました';
   if (why.includes('受け取らない')) return `${other}が受け取りませんでした`;
-  if (why.includes('空きが足りない')) return side === 'send' ? '相手の端末の空きが足りません' : 'この端末の空きが足りません';
+  // 空きが足りないことは、受け取る端末の画面にだけ出す。送った人には「受け取れない」とだけ届く（空きの量から分かったことは端末の外へ出さない）
+  if (why.includes('空きが足りない')) return side === 'send' ? '相手の端末で受け取れませんでした。相手の画面を見てください' : 'この端末の空きが足りません';
+  if (why.includes('受け取れない')) return side === 'send' ? '相手の端末で受け取れませんでした。相手の画面を見てください' : 'この端末で受け取れませんでした';
   if (why.includes('やめた')) return `${other}がやめました`;
   if (why.includes('答えがなかった')) return side === 'send' ? '相手の返事がありませんでした' : '時間内に返事をしなかったので、やめました';
   if (why.includes('見つからない')) return '相手が見つかりませんでした';

@@ -793,7 +793,8 @@ final class NetTests: XCTestCase {
         let asked = Count()
         let base = tmp(), h = try await host(base) { $0.freeSpace = { 20 << 20 }; $0.consent = { _, _ in asked.add(); return .accept(skip: []) } }, o = try offer(tmp(), mb: 5)
         let r = await refusal { _ = try await self.client().run(to: self.endpoint(h.port), offer: o) }
-        XCTAssertEqual(r, "空きが足りない")
+        // 相手には「受け取れない」とだけ伝わる（空きの量から分かったことは、端末の外へ出さない）
+        XCTAssertEqual(r, "受け取れない")
         try await idle(h)
         // 入らないものについて、人に聞かない。何も残さない
         XCTAssertEqual(asked.value, 0)

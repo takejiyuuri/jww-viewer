@@ -445,7 +445,7 @@ public final class LinkSender {
                 case LinkWhy.cancelled + "（自分）":
                     return stop(tid, LinkWhy.cancelled, keep: false)
                 default:
-                    // 数字が合わない・受け取らない・空きが足りない・相手がやめた・中身が合わない など。続きからは送れない
+                    // 数字が合わない・受け取らない・受け取れない・相手がやめた・中身が合わない など。続きからは送れない
                     return stop(tid, why, keep: false)
                 }
             default:
