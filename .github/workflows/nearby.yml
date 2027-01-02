@@ -108,6 +108,23 @@ jobs:
           APP=build/derived/Build/Products/Debug-iphonesimulator/App.app
           /usr/libexec/PlistBuddy -c "Print :NSBonjourServices" -c "Print :NSLocalNetworkUsageDescription" -c "Print :ITSAppUsesNonExemptEncryption" -c "Print :MinimumOSVersion" "$APP/Info.plist"
           plutil -p "$APP/PrivacyInfo.xcprivacy"
+      # 確認用ビルドの準備：送信用のビルドと同じ手順（検査 → Web のビルド → 写す）と、同じ「実機向け・Release」の形で、署名なしで組み立てられるか
+      - name: 送信用と同じ形（実機向け・Release）で組み立てられるか（署名なし。どこにも送らない）
+        run: |
+          set -o pipefail
+          npm run check
+          npm run verify:area
+          npm run build
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > device.log 2>&1 || true
+          grep -E "error:|warning: .*(Nearby|LinkKit)|BUILD (SUCCEEDED|FAILED)" device.log | sort -u | tail -60
+          grep -q "BUILD SUCCEEDED" device.log
+          APP=build/device/Build/Products/Release-iphoneos/App.app
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" -c "Print :MinimumOSVersion" -c "Print :NSBonjourServices" "$APP/Info.plist"
+          lipo -archs "$APP/App"
+          # 検査用の手順（nearsim）が、送信用の形に入っていないこと
+          if grep -rl "nearsim" "$APP/public" 2>/dev/null | head -3 | grep -q .; then echo "検査用の手順が入っている"; exit 1; else echo "検査用の手順は入っていない"; fi
 
   sim:
     name: シミュレーター 2 台どうし（iPhone と iPad、本物の橋渡しと通信の部品）
