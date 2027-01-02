@@ -16,9 +16,11 @@ import { LIMIT, PackError, cleanText, openPack, safeName, type Pack } from './pa
 
 /**
  * 切り替え。false にすると「近くのミテハカールへ」「近くから受け取る」が出ず、橋渡しも呼ばない（段階 A・B だけの版になる）。
- * 実機で不合格だったときは、この 1 行を false にして作り直す（D-235 の方針）
+ * 実機で不合格だったときは、この 1 行を false にして作り直す（D-235 の方針）。
+ * 検査で「切」の版を作るときは、ソースを変えずに VITE_NEARBY=off を付けて build する（付けなければ「入」）
  */
-export const NEARBY = true;
+// location が無い所（node で動かす検査 tools/verify-near.ts）では import.meta.env が無いので、見ない
+export const NEARBY: boolean = typeof location === 'undefined' || import.meta.env.VITE_NEARBY !== 'off';
 
 /** この版に、近くへ送る機能が入っているか（使い方の説明に出すか）。Web 版と、切り替えが「切」の版では false */
 export const NEAR_BUILT = NEARBY && isNative;

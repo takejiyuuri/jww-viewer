@@ -68,6 +68,8 @@ final class LinkHost {
         var consentWait: TimeInterval = 120
         /// 検査用
         var cut: LinkCut?
+        /// 検査用：受け取り終える（まとめて移す）直前に待つ
+        var beforeFinish: (() async -> Void)?
     }
 
     /// 受け取りの途中で空きがなくならないように残しておく量
@@ -260,6 +262,8 @@ final class LinkHost {
             guard let tid = Data(hex: hello.tid), tid.count == 16 else { throw LinkError.malformed("番号") }
             tidHex = tid.hex
             mine = claim(tid)
+            // 同じ転送の前の通信が、ちょうどいま終わった所なら、もう一度場所を取る（「使用中」と断らない）
+            if mine == nil, hello.mode == "resume", liveTid() == nil { mine = claim(tid) }
             if let m = mine {
                 attach(ch, to: m)
             } else {
@@ -356,6 +360,10 @@ final class LinkHost {
             mine = await takeover(tid)
             guard let m = mine else { throw await refuse(d, LinkWhy.busy) }
             attach(ch, to: m)
+            // 引き継ぎを待つ間に、前の通信が受け取り終えていることがある（送る側が最後の区切りを送った直後に終了して、
+            // すぐ続きを申し込んだとき）。あいさつの時に読んだ「途中」はもう無く、同じ鍵の「受け取り終わった控え」がある。
+            // 「知らない転送」と断らずに、「もう届いています」と答える
+            if !already, receiver.saved(tid) == nil, let f = receiver.finishedKey(tid), sameBytes(f.key, key) { already = true }
         }
         if let m = mine { attach(d, to: m, data: true) }
         try die(at: .secure)
@@ -497,6 +505,7 @@ final class LinkHost {
             }
         }
         try die(at: .allSent)
+        await options.beforeFinish?()
         let out: URL
         do {
             out = try receiver.finish()

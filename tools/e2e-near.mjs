@@ -721,4 +721,20 @@ const groups = {
   },
 };
 
-await runGroups(groups);
+// 切り替えを「切」にして作った版（VITE_NEARBY=off）：橋渡しがあっても入口を出さず、橋渡しを 1 度も呼ばない
+const off = {
+  async 切り替えが切() {
+    const a = await start(profile());
+    const p = a.page;
+    await measured(p);
+    await openShare(p);
+    check('切り替えが「切」：橋渡しがあっても、渡し方に「近くのミテハカールへ」が出ない', !/近く/.test(await text(p)) && await has(p, '#share-panel [data-act="go"][data-arg="save"]'));
+    await closeSheet(p);
+    await p.evaluate(() => window.__jww.openFiles());
+    check('切り替えが「切」：「近くから受け取る」が出ない', await p.evaluate(() => document.getElementById('btn-near-recv').classList.contains('hidden')));
+    check('切り替えが「切」：橋渡しを 1 度も呼ばない', await p.evaluate(() => window.__nearCtl.calls.length === 0 && window.__nearCtl.log.length === 0));
+    await a.ctx.close();
+  },
+};
+
+await runGroups(process.env.VITE_NEARBY === 'off' ? off : groups);

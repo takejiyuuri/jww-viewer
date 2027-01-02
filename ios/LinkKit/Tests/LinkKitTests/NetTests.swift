@@ -208,6 +208,35 @@ final class NetTests: XCTestCase {
         }
     }
 
+    /// 送る側が最後の区切りを送った直後に終了して、すぐ続きを申し込んだ。受け取る側の前の通信は、まだ受け取り終える途中。
+    /// 引き継ぎを待つ間に受け取り終わるので、「知らない転送」と断らずに「もう届いています」と答える
+    /// （2027-01-02 の Mac の検査で、testSenderKilledAtEveryStage がまれに落ちた順番を、必ず起きるようにしたもの）
+    func testResumeWhilePreviousSessionIsFinishing() async throws {
+        let base = tmp(), digits = Count(), asked = Count(), o = try offer(tmp(), mb: 6)
+        let h = try await host(base) {
+            $0.confirm = { _, _ in digits.add(); return true }
+            $0.consent = { _, _ in asked.add(); return .accept(skip: []) }
+            $0.beforeFinish = { _ = try? await Task.sleep(nanoseconds: 500_000_000) }
+        }
+        var key: Data?
+        let first = try await client { $0.cut = .finished; $0.onKey = { key = $0 } }.run(to: endpoint(h.port), offer: o)
+        XCTAssertTrue(first.cut)
+        XCTAssertNotNil(key)
+        // 受け取る側は、まだ受け取り終えていない（途中のものが残っている）
+        XCTAssertEqual(arrivedCount(base), 0)
+        let second = try await client { $0.confirm = { _ in digits.add(); return true } }.run(to: endpoint(h.port), offer: o, resumeKey: key)
+        XCTAssertTrue(second.finished)
+        XCTAssertTrue(second.already, "前の通信が受け取り終えたので、送り直さない")
+        XCTAssertEqual(second.sent, 0)
+        XCTAssertTrue(arrived(base, o))
+        XCTAssertEqual(arrivedCount(base), 1)
+        XCTAssertEqual(digits.value, 1)
+        XCTAssertEqual(asked.value, 1)
+        try await idle(h)
+        XCTAssertEqual(h.receiver.kept().count, 0)
+        print("受け取り終える途中に続きを申し込む：前に受け取り済み \(second.already)・送り直し \(second.sent)／\(chunks(o))")
+    }
+
     /// 受け取る側のアプリが急に終了 → 開き直す → 送る側が続きを申し込む
     func testReceiverKilledAtEveryStage() async throws {
         for cut in NetTests.stages {
