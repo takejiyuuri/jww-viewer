@@ -55,6 +55,13 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mhk-near._tcp</string>
+		<string>_mhk-near2._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>近くの iPhone・iPad のミテハカールと、図面や計測の記録を直接やり取りするために使います。</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>LSRequiresIPhoneOS</key>

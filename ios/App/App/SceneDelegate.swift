@@ -41,7 +41,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let windowScene = scene as? UIWindowScene else { return }
 
         window = UIWindow(windowScene: windowScene)
-        window?.rootViewController = CAPBridgeViewController()
+        // 近くへ送る機能の橋渡し（NearbyPlugin.swift）を組み込んだ入れ物
+        window?.rootViewController = MainViewController()
         window?.makeKeyAndVisible()
 
         // 起動したばかりでは Web 側の受け取り口がまだないので、画面が出てから渡す（Capacitor と同じ）

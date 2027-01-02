@@ -95,7 +95,7 @@ public final class LinkSender {
 
     public var onEvent: (Event) -> Void = { _ in }
     public let outbox: LinkOutbox
-    private let config: Config
+    private var config: Config
     var timing = Timing()
     var paceRule = LinkPace.Rule()
     /// 自動検査用の差し替え（nil なら、近くの端末を本当に探す）
@@ -131,6 +131,12 @@ public final class LinkSender {
 
     private func nap(_ s: TimeInterval) async {
         try? await Task.sleep(nanoseconds: UInt64(max(0, s) * 1_000_000_000))
+    }
+
+    /// 本人が入れた名前（相手の画面に出る）。変えると、次につなぐときから使う
+    public var name: String {
+        get { locked { config.name } }
+        set { locked { config.name = newValue } }
     }
 
     // MARK: 相手を探す
@@ -322,7 +328,7 @@ public final class LinkSender {
             for route in routes {
                 let aim = find(want, route) ?? target
                 var o = LinkClient.Options()
-                o.name = config.name
+                o.name = name
                 o.route = route
                 o.interface = route == .direct ? aim.direct : nil
                 o.timeout = timing.connectWait

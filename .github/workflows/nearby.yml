@@ -6,7 +6,7 @@ name: 近くへ送る部品の検査（作業用）
 on:
   push:
     branches: ['feature/170-nearby*']
-    paths: ['ios/LinkKit/**', '.github/workflows/nearby.yml']
+    paths: ['ios/LinkKit/**', 'ios/App/**', 'src/**', 'index.html', 'package.json', 'tools/*near*', '.github/workflows/nearby.yml']
 
 permissions:
   contents: read
@@ -15,11 +15,11 @@ concurrency:
   group: nearby-${{ github.ref }}
   cancel-in-progress: true
 
-# 片方だけを流し直すとき：コミットの説明に [kit-only]（部品の検査だけ）か [repro-only]（前の作りでの再現だけ）と書く
+# コミットの説明に書く印：[kit-only]＝部品の検査だけ／[app-only]＝本体の組み立てとシミュレーターだけ／[repro]＝直す前の作りでの I-150 の再現も流す
 jobs:
   kit:
     name: 部品の検査（Mac）
-    if: ${{ !contains(github.event.head_commit.message, '[repro-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[app-only]') }}
     # Codemagic の送信用ビルドと同じ世代の Xcode（27）で確かめる
     runs-on: xcode-27
     timeout-minutes: 40
@@ -42,7 +42,7 @@ jobs:
 
   repro:
     name: I-150 の再現（実機で使った前の作り）
-    if: ${{ !contains(github.event.head_commit.message, '[kit-only]') }}
+    if: ${{ contains(github.event.head_commit.message, '[repro]') }}
     runs-on: xcode-27
     timeout-minutes: 25
     env:
@@ -66,3 +66,30 @@ jobs:
         if: always()
         run: |
           grep -E "Executed|passed \(|failed \(|error:|I-150 再現" "$RUNNER_TEMP/old/linktest/test.log" | tail -40 || true
+
+  app:
+    name: 本体の組み立て（シミュレーター向け・署名なし）
+    if: ${{ !contains(github.event.head_commit.message, '[kit-only]') }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 近くへ送る機能を入れた本体を、シミュレーター向けに組み立てる（署名なし。どこにも送らない）
+        run: |
+          set -o pipefail
+          npx vite build
+          npx cap sync ios
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || true
+          grep -E "error:|warning: .*(Nearby|LinkKit)|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | tail -60
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: 組み立てたアプリの中身（設定とプライバシーの申告）
+        run: |
+          APP=build/derived/Build/Products/Debug-iphonesimulator/App.app
+          /usr/libexec/PlistBuddy -c "Print :NSBonjourServices" -c "Print :NSLocalNetworkUsageDescription" -c "Print :ITSAppUsesNonExemptEncryption" -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          plutil -p "$APP/PrivacyInfo.xcprivacy"

@@ -30,6 +30,7 @@ import { isNative, listenForFiles, statusBarFor, tapFeedback } from './native.ts
 import { RECORDS_MAX, type SavedRecord } from './records/doc.ts';
 import { REC_STORE } from './records/index.ts';
 import { ShareUi } from './share/ui.ts';
+import { NEAR_BUILT } from './share/near.ts';
 import { PackError, openPack } from './share/pack.ts';
 import { marksOf } from './share/people.ts';
 import { RecordsPanel } from './records/panel.ts';
@@ -137,6 +138,7 @@ const HOWTO: Array<[string, string[]]> = [
   ]],
   ...(REC_STORE ? [['共有する', [
     '渡す：「記録」の一覧や「ファイル」の一覧の「共有」から、図面と記録を AirDrop・LINE・メールなどで渡せます',
+    ...(NEAR_BUILT ? ['近くの人へ：「共有」の「近くのミテハカールへ」を押し、相手に「ファイル」の「近くから受け取る」を開いてもらいます。2 台に同じ数字が出たら「同じ数字です」を押します。途中で切れても、続きから送れます（24 時間まで）'] : []),
     `受け取る：届いたファイル（ZIP）${isNative ? 'の共有ボタンから「ミテハカール」を選び' : 'を「ファイル」で選び'}、「受け取って開く」を押します。自分の記録は変わりません`,
     '自分の記録は丸の印（⑤）、もらった記録は四角の印（佐5）です',
     '入れなかった記録は、「ファイル」の「受け取った記録」にあります',
@@ -6273,7 +6275,7 @@ export class App {
     // 前に外した図面の「元に戻す」と、前に開いた ZIP の中の図面は、一覧を出し直したら出さない
     this.undoRemove = null;
     this.clearZipChoices();
-    if (this.recent.length === 0 && !this.recPanel?.hasSaved() && !this.shareUi?.hasBox()) {
+    if (this.recent.length === 0 && !this.recPanel?.hasSaved() && !this.shareUi?.hasBox() && !this.shareUi?.canReceiveNear()) {
       // 記録が消えることは、選択を出す前に聞く。iOS は押したその場でないと選択を出せないので、
       // 記録がなければこのタップで、あれば窓の「消して開く」を押したそのタップで選択を出す
       this.whenDiscardOk(() => this.pickFile());

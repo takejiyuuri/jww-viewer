@@ -23,7 +23,7 @@ public final class LinkDesk {
     }
 
     public enum Event {
-        /// 窓口のようす。"open"：近くの相手から見える、"closed"：見えない
+        /// 窓口のようす。"open"：近くの相手から見える、"closed"：見えない、"denied"：近くの端末を探す許可が無い
         case desk(String)
         /// 6 桁を見せて、相手の画面と同じかを聞く
         case digits(tid: Data, digits: String, peer: String)
@@ -49,7 +49,7 @@ public final class LinkDesk {
 
     public var onEvent: (Event) -> Void = { _ in }
     public let receiver: LinkReceiver
-    private let config: Config
+    private var config: Config
     private let lock = NSLock()
     private var host: LinkHost?
     private var id = ""
@@ -72,6 +72,12 @@ public final class LinkDesk {
     private func locked<T>(_ f: () -> T) -> T {
         lock.lock(); defer { lock.unlock() }
         return f()
+    }
+
+    /// 本人が入れた名前（周りに流れる）。変えると、次に窓口を開くときから使う
+    public var name: String {
+        get { locked { config.name } }
+        set { locked { config.name = newValue } }
     }
 
     /// 自動検査用：いまの窓口の番号
@@ -122,7 +128,7 @@ public final class LinkDesk {
 
     func txt() -> [String: String] {
         let me = locked { id }
-        return LinkBrowser.txt(name: config.name, kind: config.kind, tags: receiver.keys().map { LinkFind.tag(key: $0, id: me) })
+        return LinkBrowser.txt(name: name, kind: config.kind, tags: receiver.keys().map { LinkFind.tag(key: $0, id: me) })
     }
 
     private func startHost() async throws {
@@ -144,6 +150,10 @@ public final class LinkDesk {
         o.consent = { [weak self] cat, peer in await self?.askOffer(cat, peer) ?? .decline }
         o.mayResume = { [weak self] tid in self?.mayResume(tid) ?? false }
         o.onEvent = { [weak self] name, v in self?.handle(name, v) }
+        // この端末の設定で、近くの端末とのやり取りが許されていない（iOS が返す番号。-65570・-65555）
+        o.onState = { [weak self] s in
+            if ["-65570", "PolicyDenied", "-65555", "NoAuth"].contains(where: { s.contains($0) }) { self?.onEvent(.desk("denied")) }
+        }
         let h = LinkHost(receiver: receiver, options: o)
         try await h.start()
         let keep: Bool = locked {
