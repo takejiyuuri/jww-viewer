@@ -418,11 +418,21 @@ final class LinkListener {
 /// 近くの端末を探す
 final class LinkBrowser {
     struct Peer {
-        let ad: LinkAd
+        /// 受け取る側が、開くたびにでたらめに決める名札（端末に付けた名前ではない）
+        let id: String
+        /// 本人が入れた名前
+        let name: String
+        /// "phone" か "pad"
+        let kind: String
         let endpoint: NWEndpoint
         let interfaces: [NWInterface]
         /// 直接の道（ルーターを通らない）のインターフェース。見えていなければ nil
         var direct: NWInterface? { interfaces.first { $0.name.hasPrefix("awdl") } }
+    }
+
+    /// 周りに流す知らせ。本人が入れた名前と、iPhone か iPad かだけ
+    static func txt(name: String, kind: String) -> [String: String] {
+        ["n": String(name.prefix(24)), "k": kind, "v": "2"]
     }
 
     private var browser: NWBrowser?
@@ -450,8 +460,10 @@ final class LinkBrowser {
         b.browseResultsChangedHandler = { [weak self] results, _ in
             var peers: [Peer] = []
             for r in results {
-                guard case .bonjour(let txt) = r.metadata, let ad = LinkAd(txt: txt.dictionary) else { continue }
-                peers.append(Peer(ad: ad, endpoint: r.endpoint, interfaces: r.interfaces))
+                guard case .bonjour(let txt) = r.metadata, case .service(let id, _, _, _) = r.endpoint else { continue }
+                let d = txt.dictionary
+                guard d["v"] == "2" else { continue }
+                peers.append(Peer(id: id, name: d["n"] ?? "", kind: d["k"] ?? "", endpoint: r.endpoint, interfaces: r.interfaces))
             }
             self?.onChange(peers)
         }
