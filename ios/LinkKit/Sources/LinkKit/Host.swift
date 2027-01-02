@@ -129,9 +129,7 @@ final class LinkHost {
 
     /// 休む（画面が閉じた・ほかのアプリに切り替えた）。相手に「休みます」と知らせてから、窓口と通信を閉じる。届いた分は残る
     func pause() async {
-        lock.lock()
-        let l = live, d = live?.data
-        lock.unlock()
+        let (l, d) = locked { (live, live?.data) }
         if let l, let d {
             try? await d.send(LinkFrame(.pause), timeout: 2)
             // 相手が読んで閉じるのを少し待つ（すぐ閉じると、知らせが届く前に「切れた」ように見える）
@@ -142,16 +140,14 @@ final class LinkHost {
 
     /// やめる。相手に知らせて、続きの鍵と途中のデータを消す
     func cancel(_ tid: Data) async {
-        lock.lock()
-        let l = live?.tid == tid ? live : nil, d = l?.data
-        lock.unlock()
+        let (l, d) = locked { () -> (Live?, LinkChannel?) in
+            let l = live?.tid == tid ? live : nil
+            return (l, l?.data)
+        }
         if let l {
             if let d { try? await d.send(LinkFrame(.bye, utf8(LinkWhy.cancelled)), timeout: 2) }
             if (try? await l.ended.take(timeout: 1.5)) == nil {
-                lock.lock()
-                let chans = l.channels
-                lock.unlock()
-                chans.forEach { $0.cancel() }
+                locked { l.channels }.forEach { $0.cancel() }
                 _ = try? await l.ended.take(timeout: 5)
             }
         }
@@ -195,6 +191,11 @@ final class LinkHost {
     /// いま 1 件を受け付けている最中か
     var isBusy: Bool { lock.lock(); defer { lock.unlock() }; return live != nil }
 
+    private func locked<T>(_ f: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return f()
+    }
+
     private func gated<T>(_ f: (inout LinkGate) -> T) -> T {
         lock.lock(); defer { lock.unlock() }
         return f(&gate)
@@ -224,15 +225,9 @@ final class LinkHost {
     /// 同じ転送の前の通信が残っていれば切り、片づくのを待ってから場所を取る。
     /// 呼んでよいのは、相手が続きの鍵を持っていると確かめたあとだけ
     private func takeover(_ tid: Data) async -> Live? {
-        lock.lock()
-        let old = live
-        lock.unlock()
-        if let old {
+        if let old = locked({ live }) {
             guard old.tid == tid else { return nil }
-            lock.lock()
-            let chans = old.channels
-            lock.unlock()
-            chans.forEach { $0.cancel() }
+            locked { old.channels }.forEach { $0.cancel() }
             _ = try? await old.ended.take(timeout: 5)
         }
         return claim(tid)

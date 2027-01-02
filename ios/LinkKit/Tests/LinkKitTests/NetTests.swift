@@ -69,7 +69,7 @@ final class NetTests: XCTestCase {
     }
 
     /// 条件がそろうまで待つ
-    func eventually(_ what: String, seconds: Double = 15, _ cond: () -> Bool) async throws {
+    func eventually(_ what: String, seconds: Double = 15, _ cond: @escaping () -> Bool) async throws {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
             if cond() { return }

@@ -431,6 +431,142 @@ final class RulesTests: XCTestCase {
         for i in from..<(from + count) { XCTAssertEqual(try r.put(item: 0, index: i, data: piece(k, 0, i)), .ok) }
     }
 
+    // MARK: 送る側の置き場
+
+    func testOutbox() throws {
+        let base = tmp(), src = tmp(), w = Date(timeIntervalSince1970: 1_800_000_000), h = 3600.0
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let d = randomBytes(700_000), rec = utf8(#"{"記録":[1,2,3]}"#)
+        try d.write(to: src.appendingPathComponent("現場A.jww"))
+        try rec.write(to: src.appendingPathComponent("rec.zip"))
+        var box = try LinkOutbox(base: base)
+        let items = [
+            LinkOutbox.Item(kind: "drawing", name: "../現場A.jww", note: "指紋 abc", file: src.appendingPathComponent("現場A.jww")),
+            LinkOutbox.Item(kind: "record", name: "記録", file: src.appendingPathComponent("rec.zip")),
+        ]
+        let out = try box.add(items, wall: w, mono: 100)
+        XCTAssertEqual(out.catalog.items.map { $0.size }, [700_000, UInt64(rec.count)])
+        XCTAssertEqual(out.catalog.items[0].sums.count, 3)
+        XCTAssertEqual(out.catalog.items[0].note, "指紋 abc")
+        XCTAssertFalse(out.paired)
+        // 元のファイルは残る。置き場の中は決まった名前だけ（図面の名前を道に使わない）
+        XCTAssertTrue(FileManager.default.fileExists(atPath: src.appendingPathComponent("現場A.jww").path))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: base.appendingPathComponent(out.tid.hex).path)), ["item-0", "item-1", "job.json"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base.deletingLastPathComponent().appendingPathComponent("現場A.jww").path))
+        // 6 桁を確かめた。ここから 24 時間
+        let key = randomBytes(32)
+        try box.paired(out.tid, key: key, peer: "山田", wall: w + 2 * h, mono: 100 + 2 * h)
+        // アプリを開き直しても、続きの鍵・相手・中身が読める
+        box = try LinkOutbox(base: base)
+        let o = box.open(out.tid, wall: w + 3 * h, mono: 100 + 3 * h)
+        XCTAssertEqual(o?.key, key)
+        XCTAssertEqual(o?.peer, "山田")
+        XCTAssertEqual(o?.catalog, out.catalog)
+        XCTAssertEqual(try Data(contentsOf: o!.files[0]), d)
+        XCTAssertEqual(box.list(wall: w + 3 * h, mono: 100 + 3 * h).map { $0.paired }, [true])
+        XCTAssertEqual(box.list(wall: w + 3 * h, mono: 100 + 3 * h).first?.left ?? 0, 23 * h, accuracy: 1)
+        // 相手の端末に続きが残っていなかった：番号を変えて最初から。前の鍵は使わない
+        let again = try box.restart(out.tid, wall: w + 4 * h, mono: 100 + 4 * h)
+        XCTAssertNotEqual(again.tid, out.tid)
+        XCTAssertEqual(again.catalog.items, out.catalog.items)
+        XCTAssertNil(box.open(out.tid))
+        XCTAssertNil(box.open(again.tid, wall: w + 4 * h, mono: 100 + 4 * h)?.key)
+        XCTAssertEqual(try Data(contentsOf: box.open(again.tid, wall: w + 4 * h, mono: 100 + 4 * h)!.files[0]), d)
+        // 期限：確かめたときから 24 時間。過ぎたら、鍵も写しも消える
+        try box.paired(again.tid, key: key, peer: "山田", wall: w + 5 * h, mono: 100 + 5 * h)
+        XCTAssertEqual(box.list(wall: w + 28 * h, mono: 100 + 28 * h).count, 1)
+        XCTAssertEqual(box.list(wall: w + 29 * h + 1, mono: 100 + 29 * h + 1).count, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path), [])
+        // 端末の時計を戻しても延びない
+        let back = try box.add(items, wall: w, mono: 100)
+        XCTAssertNil(box.open(back.tid, wall: w - 3 * h, mono: 110))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path), [])
+        // 移して入れる・やめて消す
+        let moved = try box.add(items, move: true, wall: w, mono: 100)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: src.appendingPathComponent("現場A.jww").path))
+        box.remove(moved.tid)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path), [])
+        // 無いファイルを渡したら、書きかけを残さない
+        XCTAssertThrowsError(try box.add(items))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path), [])
+    }
+
+    // MARK: 道の選び直しと、遅いときの助言
+
+    func testPace() {
+        let mb: UInt64 = 1 << 20
+        XCTAssertEqual(LinkPace.order, [.direct, .noCell])
+        /// 1 秒ごとに rate（1 秒あたりのバイト数）で送ったときに出る助言を、出た時刻つきで集める
+        func run(_ p: inout LinkPace, from t0: Double, sent s0: UInt64, seconds: Int, rate: UInt64) -> [(Int, LinkPace.Advice)] {
+            var out: [(Int, LinkPace.Advice)] = []
+            var sent = s0
+            for n in 1...seconds {
+                sent += rate
+                let a = p.tick(sent: sent, at: t0 + Double(n))
+                if a != .none { out.append((n, a)) }
+            }
+            return out
+        }
+        // ルーター経由で遅い（1 秒に 0.3MB）：10 秒つづいたら、直接の道を 1 回試す
+        var p = LinkPace(total: 100 * mb)
+        p.begin(direct: false, at: 0, sent: 0)
+        var got = run(&p, from: 0, sent: 0, seconds: 14, rate: mb * 3 / 10)
+        XCTAssertEqual(got.map { $0.1 }, [.tryDirect])
+        XCTAssertTrue((10...12).contains(got[0].0), "\(got)")
+        XCTAssertEqual(p.switches, 1)
+        // 直接の道でつながらず、ルーター経由に戻った：もう 1 回だけ試す。行ったり来たりはしない
+        p.begin(direct: false, at: 20, sent: 4 * mb)
+        got = run(&p, from: 20, sent: 4 * mb, seconds: 60, rate: mb * 3 / 10)
+        XCTAssertEqual(got.filter { $0.1 == .tryDirect }.count, 1)
+        XCTAssertEqual(p.switches, 2)
+        var files = got.filter { $0.1 == .offerFile }.count
+        p.begin(direct: false, at: 100, sent: 20 * mb)
+        got = run(&p, from: 100, sent: 20 * mb, seconds: 60, rate: mb * 3 / 10)
+        XCTAssertEqual(got.filter { $0.1 == .tryDirect }.count, 0, "選び直しは 2 回まで")
+        // 直接の道を試しきっても長くかかると分かったら、ファイルにして渡す道も見せる（全部で 1 回だけ）
+        files += got.filter { $0.1 == .offerFile }.count
+        XCTAssertEqual(files, 1)
+        // ルーター経由でも速ければ、何もしない
+        p = LinkPace(total: 100 * mb)
+        p.begin(direct: false, at: 0, sent: 0)
+        XCTAssertEqual(run(&p, from: 0, sent: 0, seconds: 40, rate: 2 * mb).count, 0)
+        // 遅くても、残りが少なければ選び直さない（30 秒ぶんより少ない）
+        p = LinkPace(total: 5 * mb)
+        p.begin(direct: false, at: 0, sent: 0)
+        XCTAssertEqual(run(&p, from: 0, sent: 0, seconds: 15, rate: mb * 3 / 10).filter { $0.1 == .tryDirect }.count, 0)
+        // 遅いのが 10 秒つづかなければ選び直さない（とちゅうで速くなった）
+        p = LinkPace(total: 100 * mb)
+        p.begin(direct: false, at: 0, sent: 0)
+        var all = run(&p, from: 0, sent: 0, seconds: 7, rate: mb * 3 / 10)
+        all += run(&p, from: 7, sent: mb * 21 / 10, seconds: 5, rate: 3 * mb)
+        all += run(&p, from: 12, sent: mb * 171 / 10, seconds: 7, rate: mb * 3 / 10)
+        XCTAssertEqual(all.filter { $0.1 == .tryDirect }.count, 0)
+        // 直接の道で遅い：20 秒つづいたら「近づけてください」を 1 回。止めない・選び直さない
+        p = LinkPace(total: 100 * mb)
+        p.begin(direct: true, at: 0, sent: 0)
+        got = run(&p, from: 0, sent: 0, seconds: 60, rate: mb / 2)
+        XCTAssertEqual(got.filter { $0.1 == .comeCloser }.count, 1)
+        XCTAssertTrue((20...22).contains(got.first { $0.1 == .comeCloser }!.0), "\(got)")
+        XCTAssertEqual(got.filter { $0.1 == .tryDirect }.count, 0)
+        XCTAssertEqual(p.switches, 0)
+        // 残りが 3 分より長い：「このまま待つ」「ファイルにして渡す」を 1 回だけ見せる
+        p = LinkPace(total: 190 * mb)
+        p.begin(direct: true, at: 0, sent: 0)
+        got = run(&p, from: 0, sent: 0, seconds: 40, rate: mb / 2)
+        XCTAssertEqual(got.filter { $0.1 == .offerFile }.count, 1)
+        // 速さと残りの見込み
+        p = LinkPace(total: 100 * mb)
+        p.begin(direct: true, at: 0, sent: 10 * mb)
+        _ = run(&p, from: 0, sent: 10 * mb, seconds: 5, rate: 10 * mb)
+        XCTAssertEqual(p.rate(at: 5) ?? 0, Double(10 * mb), accuracy: 1)
+        XCTAssertEqual(p.left(at: 5) ?? 0, 4, accuracy: 0.01)
+        // 止まっている（1 バイトも進まない）ときも、こわれない
+        p = LinkPace(total: 100 * mb)
+        p.begin(direct: false, at: 0, sent: 0)
+        got = run(&p, from: 0, sent: 0, seconds: 15, rate: 0)
+        XCTAssertEqual(got.filter { $0.1 == .tryDirect }.count, 1)
+    }
+
     // MARK: 連続試行の制限
 
     func testGate() {
