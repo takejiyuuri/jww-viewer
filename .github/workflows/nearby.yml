@@ -1,0 +1,68 @@
+# 近くのミテハカールへ直接送るための通信の部品（1.7.0 段階 D、D-255）の自動検査。
+# 作業用の枝 feature/170-nearby* への push だけで動く。公開・送信はしない（権限は読むだけ、秘密の情報は使わない。公開リポジトリなので費用はかからない）。
+# **main に取り込む前に、このファイルの扱いを決めること**（未解決事項 I-146 と同じ管理）
+name: 近くへ送る部品の検査（作業用）
+
+on:
+  push:
+    branches: ['feature/170-nearby*']
+    paths: ['ios/LinkKit/**', '.github/workflows/nearby.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nearby-${{ github.ref }}
+  cancel-in-progress: true
+
+# 片方だけを流し直すとき：コミットの説明に [kit-only]（部品の検査だけ）か [repro-only]（前の作りでの再現だけ）と書く
+jobs:
+  kit:
+    name: 部品の検査（Mac）
+    if: ${{ !contains(github.event.head_commit.message, '[repro-only]') }}
+    # Codemagic の送信用ビルドと同じ世代の Xcode（27）で確かめる
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: 道具の版
+        run: |
+          sw_vers
+          swift --version
+      - name: 決まりと通信の検査
+        working-directory: ios/LinkKit
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log
+      - name: 結果のまとめ
+        if: always()
+        working-directory: ios/LinkKit
+        run: |
+          grep -E "Executed|passed \(|failed \(|error:|MB/秒|続きから|小さい送信|終了 |中断|引き継ぎ|実機の順番" test.log | tail -150 || true
+
+  repro:
+    name: I-150 の再現（実機で使った前の作り）
+    if: ${{ !contains(github.event.head_commit.message, '[kit-only]') }}
+    runs-on: xcode-27
+    timeout-minutes: 25
+    env:
+      # 実機の確認（2027-01-01）に使った確認用アプリの部品。枝 feature/170-linktest の先頭
+      OLD: a1d6545fbaeb8e1347d89ead177695ab27946301
+    steps:
+      - uses: actions/checkout@v4
+      - name: 前の作りを取り出して、再現の検査だけを足す
+        run: |
+          git fetch --depth 1 origin "$OLD"
+          git worktree add "$RUNNER_TEMP/old" FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/old" rev-parse HEAD)" = "$OLD"
+          cp ios/LinkKit/Tools/repro-i150/ReproI150Tests.swift ios/LinkKit/Tests/LinkKitTests/FreezeRelay.swift "$RUNNER_TEMP/old/linktest/Tests/LinkKitTests/"
+          git -C "$RUNNER_TEMP/old" status --short
+      - name: 前の作りで、実機の記録と同じ断られ方になるか
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/old/linktest"
+          swift test --filter ReproI150Tests 2>&1 | tee test.log
+      - name: 結果のまとめ
+        if: always()
+        run: |
+          grep -E "Executed|passed \(|failed \(|error:|I-150 再現" "$RUNNER_TEMP/old/linktest/test.log" | tail -40 || true
