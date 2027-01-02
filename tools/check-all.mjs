@@ -189,7 +189,9 @@ async function runOne(c, slot, round) {
   if (r.timedOut) failed.push(TIMEOUT);
   else if (r.code !== 0 && !failed.length) failed.push(STOPPED);
   const want = known.counts[c.name];
-  if (!update && want !== undefined && total < want) failed.push(`${FEWER}`);
+  // 切り替え「切」（VITE_NEARBY=off）で流すとき、近くへ送る画面の検査は「入口が出ないこと」だけを見るので、項目の数は比べない
+  const nearOff = process.env.VITE_NEARBY === 'off' && c.name === 'e2e-near';
+  if (!update && !nearOff && want !== undefined && total < want) failed.push(`${FEWER}`);
   return { name: c.name, code: r.code, sec, total, names: items.map((i) => i.name), failed, skipped: items.filter((i) => i.ok === null).map((i) => i.name), why: failed.includes(STOPPED) ? r.err.trim().split('\n').slice(0, 6).join('\n') : '' };
 }
 

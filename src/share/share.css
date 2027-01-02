@@ -53,7 +53,30 @@
 .rec-taken { background: rgba(53, 208, 127, 0.1); }
 .rec-sum-warn { color: #ffd166; }
 
+/* 近くのミテハカールへ直接送る（nearui.ts） */
+.near-entry {
+  appearance: none; box-sizing: border-box; width: 100%; margin-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 52px; padding: 9px 12px;
+  border: 1.5px solid var(--accent); border-radius: 14px; background: transparent; color: var(--fg); font: inherit; font-size: 16px; font-weight: 700;
+}
+.near-entry .sub { font-size: 12px; font-weight: 400; }
+.near-entry.hidden { display: none; }
+.near-entry:active { background: rgba(255, 255, 255, 0.06); }
+/* 送りかけ・受け取りかけの行：文が長いので、ボタンは文の下の段に右寄せで並べる */
+.share-row.near-kept { flex-wrap: wrap; row-gap: 6px; }
+.share-row.near-kept .share-text { flex: 1 0 100%; }
+.share-row.near-kept .share-text + * { margin-left: auto; }
+.near-digits { margin: 14px 0 4px; text-align: center; font-size: 44px; font-weight: 700; letter-spacing: 0.08em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.near-ask { margin: 14px 0 0; font-size: 16px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+.near-go { padding-bottom: 6px; }
+.near-nums { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.near-state { margin: 12px 0 0; font-size: 16px; font-weight: 700; line-height: 1.5; }
+.near-state.held { color: #ffd166; }
+.near-path { margin: 4px 0 0; font-size: 13px; min-height: 1.5em; }
+.share-bar.held i { background: #ffd166; }
+#share-panel .near-go .share-note:empty { display: none; }
+
 @media (orientation: landscape) and (max-height: 500px) {
+  .near-digits { margin-top: 4px; font-size: 34px; }
   #share-panel .sheet-head { padding-top: 6px; padding-bottom: 6px; }
   .share-foot { padding: 6px 12px 8px; }
   .share-foot .pill { min-height: 44px; }

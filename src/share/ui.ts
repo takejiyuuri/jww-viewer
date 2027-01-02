@@ -21,6 +21,8 @@ import { WebRecordStore } from '../records/webstore.ts';
 import type { RecentFile } from '../storage.ts';
 import { BOX_ALL, BoxFull, Inbox, type BoxDrawing, type BoxRecord } from './inbox.ts';
 import { cleanShared, cleanText, makePack, packName, safeName, type Pack, type Sender, type SharedRecord } from './pack.ts';
+import { drawingNote, keepText, nearDeps, recordsNote } from './near.ts';
+import { NearUi, type NearPart } from './nearui.ts';
 import { callName, loadMe, marksOf, myId, saveMe } from './people.ts';
 import { asFile, clearShared, download, nativeShare, webCanShare, webShare, type Sent } from './send.ts';
 import { sortIncoming, type Sorted } from './sort.ts';
@@ -73,7 +75,7 @@ interface Target {
   from: 'files' | 'records';
 }
 type What = 'both' | 'drawing' | 'records';
-type Way = 'share' | 'line' | 'save';
+type Way = 'share' | 'line' | 'save' | 'near';
 
 /** 届いた（または「受け取った記録」から入れようとしている）ひとまとまり */
 interface Batch {
@@ -135,6 +137,10 @@ export class ShareUi {
   private docs = new Map<string, DocSummary>();
   /** ゴミ箱で消した受け取った記録（一覧を閉じるまで戻せる） */
   private dropped: { d: BoxDrawing; list: BoxRecord[] }[] = [];
+  /** 近くのミテハカールへ直接送る画面（段階 D）。使えない（Web 版・切り替えが「切」）なら null のまま */
+  private near: NearUi | null = null;
+  /** 渡し方を選ぶ画面を出しているとき、その出し直し方 */
+  private choosing: (() => void) | null = null;
 
   constructor(host: ShareHost, session: RecordsSession, box?: Inbox) {
     this.host = host;
@@ -143,6 +149,38 @@ export class ShareUi {
     this.build();
     void clearShared();
     void this.refresh();
+    void nearDeps().then((deps) => {
+      if (!deps) return;
+      const h = this.host;
+      this.near = new NearUi(deps, {
+        show: (p, keep) => this.show(p, keep),
+        leave: () => this.leave(),
+        close: () => h.close(),
+        page: () => this.page,
+        hint: (t, ms) => h.hint(t, ms),
+        notice: (t, ms) => h.notice(t, ms),
+        fail: (m) => h.fail(m),
+        confirm: (t, a) => h.confirm(t, a),
+        whenDiscardOk: (then) => h.whenDiscardOk(then),
+        currentId: () => h.current()?.id ?? null,
+        find: (b) => this.find(b),
+        openFiles: () => h.openFiles(),
+        askName: (then) => this.askName(then),
+        changed: () => this.choosing?.(),
+        arrived: (pack, consented) => this.arrived(pack, true, consented),
+      });
+      el('btn-near-recv').classList.remove('hidden');
+    }, () => {});
+  }
+
+  /** 近くのミテハカールから受け取れるか（「ファイル」の一覧に入口を出すか） */
+  canReceiveNear(): boolean {
+    return this.near !== null;
+  }
+
+  /** 「近くから受け取る」を開く（段階 D の場面 3） */
+  receiveNear(): void {
+    void this.near?.receive();
   }
 
   // ---------- シート ----------
@@ -169,6 +207,9 @@ export class ShareUi {
       el(after).insertAdjacentHTML('afterend', `<button id="${id}" class="rec-saved hidden"><span>受け取った記録</span><span class="sub" data-n></span></button>`);
       el(id).addEventListener('click', () => void this.openBox(id === 'rec-box' ? 'records' : 'files'));
     }
+    // 近くのミテハカールから受け取る入口（段階 D）。使えるときだけ出す
+    el('btn-pick-file').insertAdjacentHTML('afterend', '<button id="btn-near-recv" class="near-entry hidden"><span>近くから受け取る</span><span class="sub">近くのミテハカールから、図面と記録を直接受け取ります</span></button>');
+    el('btn-near-recv').addEventListener('click', () => this.receiveNear());
     el('share-panel').addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
       if (b && !(b as HTMLButtonElement).disabled) this.page?.on?.[b.dataset.act!]?.(b.dataset.arg ?? '');
@@ -189,6 +230,7 @@ export class ShareUi {
 
   private show(p: Page, keepScroll = false): void {
     this.page = p;
+    this.choosing = null;
     el('share-title').textContent = p.title;
     el('btn-share-close').textContent = p.close ?? '閉じる';
     const body = el('share-body');
@@ -206,6 +248,7 @@ export class ShareUi {
     const p = this.page;
     if (!p) return;
     this.page = null;
+    this.choosing = null;
     this.work = null;
     this.dropped = [];
     el('share-name-dialog').classList.add('hidden');
@@ -216,6 +259,7 @@ export class ShareUi {
   /** 後始末をせずに、次のことへ進む */
   private leave(): void {
     this.page = null;
+    this.choosing = null;
     this.work = null;
     this.host.close();
   }
@@ -275,6 +319,8 @@ export class ShareUi {
   }
 
   private choose(t: Target, what: What = t.count === 0 ? 'drawing' : t.stored ? 'both' : 'records'): void {
+    // 用意している途中で「やめる」を押して戻ったときは、その用意の続きをしない
+    this.work = null;
     const noDrawing = t.partial ? '図面の一部だけを表示しているので、ここからは渡せません。元の図面のファイルを渡してください' : '図面が端末に残っていません。同じ図面を「ファイルから選ぶ」で開き直すと渡せます';
     const noRecords = 'この図面には、まだ計測の記録がありません';
     const pick = (v: What, main: string, sub: string, off: string): string => `<button class="share-row share-pick${what === v ? ' on' : ''}" data-act="what" data-arg="${v}" role="radio" aria-checked="${what === v}"${off ? ' disabled' : ''}>`
@@ -283,20 +329,27 @@ export class ShareUi {
     const file = `${esc(t.name)}（${sizeText(t.size)}）`;
     const ways: string[] = [];
     const can = isNative || webCanShare('a.zip');
+    const near = this.near?.entry() ?? null;
+    const again = (): void => this.choose(t, what);
+    if (near) ways.push(way('near', '近くのミテハカールへ', '相手にも、ミテハカールの「近くから受け取る」を開いてもらいます'));
     if (what === 'drawing') {
       if (isNative || webCanShare(safeName(t.name))) ways.push(way('share', 'AirDrop・メールなど', '図面のファイルをそのまま渡します'));
       if (can) ways.push(way('line', 'LINE', 'LINE で送れるように、ZIP にして渡します'));
     } else if (can) ways.push(way('share', 'AirDrop・LINE・メールなど', '1 つのファイル（ZIP）にして渡します'));
     if (!isNative) ways.push(way('save', 'ファイルとして保存', '保存したファイルを、メールや LINE などに付けて渡してください'));
     const me = loadMe();
+    // 送っている途中・送りかけ（段階 D の場面 10）
+    const busy = near?.sending ? line('近くのミテハカールへ送っている途中です', near.sending, '<button class="chip small" data-act="watch">見る</button>') : '';
+    const kept = (near?.pending ?? []).map((p) => line(`${p.peer === '' ? '相手' : `${esc(p.peer)}さん`}への送りかけがあります`, `${sizeText(p.total)}・${keepText(p.left, '送れます')}`,
+      `<button class="chip small" data-act="resume" data-arg="${p.tid}">続きから送る</button><button class="icon-btn recent-remove rec-act" data-act="forget" data-arg="${p.tid}" aria-label="送りかけを消す">${TRASH}</button>`).replace('class="share-row"', 'class="share-row near-kept"')).join('');
     this.show({
       title: '共有',
-      body: head('渡すもの') + '<div role="radiogroup" aria-label="渡すもの">'
+      body: busy + kept + head('渡すもの') + '<div role="radiogroup" aria-label="渡すもの">'
         + (t.count > 0 ? pick('both', '図面と記録', `${file}＋ 記録 ${t.count}件`, t.stored ? '' : noDrawing) : '')
         + pick('drawing', '図面だけ', t.count > 0 ? '記録は付けません' : file, t.stored ? '' : noDrawing)
         + pick('records', '記録だけ', '同じ図面を持っている人へ', t.count > 0 ? '' : noRecords) + '</div>'
         + head('渡し方') + ways.join('')
-        + (what !== 'records' && t.size > MAIL_MAX ? note(`大きい図面（${sizeText(t.size)}）なので、メールでは届かないことがあります。近くの人には AirDrop がおすすめです`) : '')
+        + (what !== 'records' && t.size > MAIL_MAX ? note(`大きい図面（${sizeText(t.size)}）なので、メールでは届かないことがあります。近くの人には${near ? '「近くのミテハカールへ」' : ' AirDrop '}がおすすめです`) : '')
         + (what !== 'drawing' && me.asked ? `<div class="share-row"><div class="share-text"><span class="share-sub">受け取った人に出る名前</span><span class="share-main">${me.name === '' ? '名前なし' : esc(me.name)}</span></div><button class="chip small" data-act="name">変える</button></div>` : ''),
       close: t.from === 'files' ? '戻る' : undefined,
       back: t.from === 'files' ? () => this.host.openFiles() : undefined,
@@ -307,8 +360,15 @@ export class ShareUi {
           if (what !== 'drawing' && !loadMe().asked) this.askName(() => void this.go(t, what, v as Way));
           else void this.go(t, what, v as Way);
         },
+        watch: () => this.near?.showSending(again),
+        resume: (tid) => {
+          const p = near?.pending.find((x) => x.tid === tid);
+          if (p) this.near?.resume(p, again);
+        },
+        forget: (tid) => this.host.confirm({ title: '送りかけを消しますか？', text: '相手の端末に届いた分は、期限が来ると消えます。あとで続きから送ることはできなくなります。', ok: '消す' }, () => void this.near?.drop(tid).then(again)),
       },
     });
+    this.choosing = again;
   }
 
   private async go(t: Target, what: What, way: Way): Promise<void> {
@@ -322,13 +382,19 @@ export class ShareUi {
     this.work = work;
     const bar = el('share-body').querySelector<HTMLElement>('.share-bar i')!;
     const progress = (n: number): void => { bar.style.width = `${Math.round(n * 100)}%`; };
-    let file: File;
+    let file: File = null!;
+    let parts: NearPart[] = [];
     let lost = 0;
     try {
       const drawing = what === 'records' ? null : await this.host.drawing(t.key, t.sample);
       if (off()) return;
       if (what !== 'records' && !drawing) throw new Error('図面を端末から読み出せませんでした。同じ図面を開き直してから、もう一度お試しください');
-      if (what === 'drawing') {
+      if (what === 'drawing' && way === 'near') {
+        // 元の図面のファイルそのままを、1 つの品として運ぶ。覚え書きに図面の指紋を付ける
+        const id = t.id ?? await drawingId(drawing!, off);
+        if (off() || !id) return;
+        parts = [{ kind: 'drawing', name: safeName(t.name), note: drawingNote(id), data: new Blob([drawing!]) }];
+      } else if (what === 'drawing') {
         const name = safeName(t.name);
         file = way === 'line' ? asFile(await makePack({ id: '', name, size: t.size, drawing, records: [], from: { name: '', id: '' } }, progress, off), packName({ name, drawing, records: [] })) : asFile(drawing!, name);
       } else {
@@ -347,7 +413,14 @@ export class ShareUi {
         if (records.length === 0) throw new Error('渡せる記録がありません');
         if (off()) return;
         const p = { id, name: t.name, size: t.size, drawing, records, from };
-        file = asFile(await makePack(p, progress, off), packName(p));
+        if (way === 'near') {
+          // 図面と記録を 1 つの ZIP にまとめず、2 つの品で運ぶ（図面は包み直さない。相手が同じ図面を持っていれば、図面は送らない）
+          const only = { ...p, drawing: null };
+          parts = [
+            ...(drawing ? [{ kind: 'drawing' as const, name: safeName(t.name), note: drawingNote(id), data: new Blob([drawing]) }] : []),
+            { kind: 'records', name: packName(only), note: recordsNote(p, records), data: await makePack(only, undefined, off) },
+          ];
+        } else file = asFile(await makePack(p, progress, off), packName(p));
       }
     } catch (e) {
       if (off() || e instanceof Cancelled) return;
@@ -357,6 +430,19 @@ export class ShareUi {
     }
     if (off()) return;
     const lostText = lost > 0 ? `。渡せない形の記録が ${lost}件あったので、入れていません` : '';
+    if (way === 'near') {
+      const near = this.near;
+      if (!near) return again();
+      try {
+        await near.send(parts, progress, off, again, () => void this.go(t, what, way));
+        if (!off() && lost > 0) this.host.hint(`渡せない形の記録が ${lost}件あったので、入れていません`, 5000);
+      } catch {
+        if (off()) return;
+        again();
+        this.host.hint('送る用意ができませんでした。空き容量をご確認のうえ、もう一度お試しください', 6000);
+      }
+      return;
+    }
     if (way === 'save') {
       download(file);
       this.leave();
@@ -389,16 +475,17 @@ export class ShareUi {
   // ---------- 届いた ----------
 
   /** 共有のファイルが届いた。返す Promise は、受け取り終えた・やめたときに決着する */
-  arrived(pack: Pack, agreed = false): Promise<void> {
+  arrived(pack: Pack, agreed = false, consented = false): Promise<void> {
     // 前に届いて、まだ答えていないものがあれば、それは「閉じた」にする
     if (this.page) this.closed();
     this.end();
     const settled = new Promise<void>((done) => { this.settle = done; });
-    void this.receive(pack, agreed);
+    void this.receive(pack, agreed, consented);
     return settled;
   }
 
-  private async receive(pack: Pack, agreed: boolean): Promise<void> {
+  /** consented：受け取ることに、もう同意している（近くのミテハカールから。「届きました」の画面をもう一度は出さない） */
+  private async receive(pack: Pack, agreed: boolean, consented = false): Promise<void> {
     const h = this.host;
     const b: Batch = { id: pack.id, name: pack.name, size: pack.size, from: pack.from, at: Date.now(), list: pack.placeable ? pack.records : [], bad: pack.bad, boxed: false };
     const work = this.work = {};
@@ -411,12 +498,18 @@ export class ShareUi {
     }
     if (h.current()?.id === b.id && b.list.length > 0) {
       // 同じ図面をもう開いているので、図面は開き直さずに、取り込む前の確認から始める
-      await this.proceed(b, false);
+      await this.proceed(b, consented);
       return;
     }
     const cur = h.current();
     const here = pack.drawing ? null : await this.find(b);
     if (this.work !== work) return;
+    if (consented) {
+      if (pack.drawing) void this.accept(b, pack.drawing);
+      else if (here) void this.acceptHere(b, here);
+      else void this.other(b);
+      return;
+    }
     const what = [
       pack.drawing ? line(esc(b.name), sizeText(b.size)) : '',
       b.list.length > 0 ? line(`計測の記録 ${b.list.length}件`, `${kinds(b.list)}${pack.drawing ? '' : `（図面：${esc(b.name)}）`}`) : '',
