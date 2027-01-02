@@ -15,33 +15,42 @@ CHUNKS=${SIM_CHUNKS:-75}   # 品 1 つ＝4MB × この数。品は 2 つ
 ITEM_MB=$((CHUNKS * 4))
 mkdir -p "$OUT"
 
+# 決まった秒数で終わらない simctl は止める（1 つが止まって、全体が待ち続けないように）
+sim() { local sec=$1; shift; perl -e 'alarm shift; exec @ARGV' "$sec" xcrun simctl "$@"; }
 pick() { xcrun simctl list devices available -j | python3 -c '
-import json, sys
-want = sys.argv[1]
+import json, re, sys
+want, like = sys.argv[1], sys.argv[2]
 best = None
 for rt, devs in json.load(sys.stdin)["devices"].items():
-    if "iOS" not in rt: continue
-    ver = [int(x) for x in rt.rsplit("iOS-", 1)[-1].split("-") if x.isdigit()]
+    m = re.search(r"\.iOS-(\d+)-(\d+)$", rt)   # 機種専用の特別な版は使わない
+    if not m: continue
+    ver = (int(m.group(1)), int(m.group(2)))
     for d in devs:
         if not d["name"].startswith(want): continue
-        rank = (ver, "mini" in d["name"] or "Pro Max" in d["name"])
+        rank = (re.fullmatch(like, d["name"]) is not None, ver)
         if best is None or rank > best[0]: best = (rank, d["udid"], d["name"], rt)
-if best: print(best[1]); print(best[2:], file=sys.stderr)' "$1"; }
-A=$(pick iPhone); B=$(pick iPad)
+if best: print(best[1]); print(best[2:], file=sys.stderr)' "$1" "$2"; }
+A=$(pick iPhone 'iPhone \d+ Pro'); B=$(pick iPad 'iPad mini.*')
 [ -z "$A" ] || [ -z "$B" ] && { echo "シミュレーターが 2 台そろいません"; exit 1; }
-for U in "$A" "$B"; do xcrun simctl boot "$U" 2>/dev/null || true; done
-xcrun simctl bootstatus "$A" -b; xcrun simctl bootstatus "$B" -b
+for U in "$A" "$B"; do sim 300 boot "$U" 2>/dev/null || true; done
+sim 600 bootstatus "$A" -b; sim 600 bootstatus "$B" -b
+echo "起動した"
 
 DA=; DB=
 fresh() { # アプリを入れ直す（前の回の図面・記録・送りかけを残さない）
-  for U in "$A" "$B"; do xcrun simctl terminate "$U" "$BUNDLE" 2>/dev/null; xcrun simctl uninstall "$U" "$BUNDLE" 2>/dev/null; xcrun simctl install "$U" "$APP"; done
-  DA=$(xcrun simctl get_app_container "$A" "$BUNDLE" data); DB=$(xcrun simctl get_app_container "$B" "$BUNDLE" data)
+  for U in "$A" "$B"; do sim 60 terminate "$U" "$BUNDLE" >/dev/null 2>&1; sim 120 uninstall "$U" "$BUNDLE" >/dev/null 2>&1; sim 300 install "$U" "$APP" || echo "入れられない $U"; done
+  DA=$(sim 60 get_app_container "$A" "$BUNDLE" data); DB=$(sim 60 get_app_container "$B" "$BUNDLE" data)
+  [ -n "$DA" ] && [ -n "$DB" ] || { echo "アプリの置き場が分からない"; exit 1; }
   mkdir -p "$DA/Documents" "$DB/Documents"
+  echo "  入れ直した"
 }
-launch() { printf '%s' "$3" > "$2/Documents/nearsim-mode.txt"; xcrun simctl launch "$1" "$BUNDLE" | awk '{print $NF}'; }
+launch() { printf '%s' "$3" > "$2/Documents/nearsim-mode.txt"; sim 120 launch "$1" "$BUNDLE" | awk '{print $NF}'; }
 stop() { kill -9 "$1" 2>/dev/null; sleep 0.6; }
-result() { for _ in $(seq "$3"); do [ -s "$1/Documents/nearsim-$2.json" ] && return 0; sleep 1; done; echo "== $2 の結果が来ません"; return 1; }
-shots() { xcrun simctl io "$A" screenshot "$OUT/$1-iphone.png" >/dev/null 2>&1; xcrun simctl io "$B" screenshot "$OUT/$1-ipad.png" >/dev/null 2>&1; }
+result() {
+  for _ in $(seq "$3"); do [ -s "$1/Documents/nearsim-$2.json" ] && return 0; sleep 1; done
+  echo "== $2 の結果が来ません。起きたことの終わりの 6 行："; tail -6 "$1/Documents/nearsim-log.txt" 2>/dev/null | cut -c1-400; return 1
+}
+shots() { sim 60 io "$A" screenshot "$OUT/$1-iphone.png" >/dev/null 2>&1; sim 60 io "$B" screenshot "$OUT/$1-ipad.png" >/dev/null 2>&1; }
 keep() { # $1 番号。結果と記録を残して、次の回のために結果を消す
   for f in "$DA"/Documents/nearsim-*.json; do [ -e "$f" ] && cp "$f" "$OUT/$1-iphone-$(basename "$f" | sed 's/^nearsim-//')"; done
   for f in "$DB"/Documents/nearsim-*.json; do [ -e "$f" ] && cp "$f" "$OUT/$1-ipad-$(basename "$f" | sed 's/^nearsim-//')"; done
@@ -87,8 +96,18 @@ say "== 1 画面から送る（iPhone → iPad）"
 fresh
 PB=$(launch "$B" "$DB" ui-recv); sleep 8
 PA=$(launch "$A" "$DA" ui-send)
-result "$DA" ui-send 240; result "$DB" ui-recv 120; sleep 1; shots 1
+echo "  2 台とも開いた（$PB・$PA）"
+result "$DA" ui-send 240 && result "$DB" ui-recv 120; sleep 1; shots 1
 stop "$PA"; stop "$PB"; keep 1
+GO=true
+if ! [ -s "$OUT/1-iphone-ui-send.json" ] || ! [ -s "$OUT/1-ipad-ui-recv.json" ]; then
+  GO=false
+  say "  1 が終わらなかったので、2〜5 は流さない（アプリの記録の終わりを残す）"
+  sim 180 spawn "$A" log show --last 8m --style compact --predicate 'process == "App"' 2>/dev/null | tail -200 > "$OUT/1-iphone-oslog.txt"
+  sim 180 spawn "$B" log show --last 8m --style compact --predicate 'process == "App"' 2>/dev/null | tail -200 > "$OUT/1-ipad-oslog.txt"
+fi
+
+if $GO; then
 
 say "== 2 画面から送る（iPad → iPhone）。6 桁のあと・「受け取る」の前に、受け取る側を強制終了"
 fresh
@@ -99,7 +118,7 @@ if result "$DA" ui-recv-hold 240; then
   say "  受け取る側（iPhone）を強制終了。届いている量 $(got "$DA")MB"
   stop "$PA"; sleep 2
   PA=$(launch "$A" "$DA" ui-recv)
-  result "$DB" ui-send 240; result "$DA" ui-recv 120; sleep 1; shots 2b
+  result "$DB" ui-send 240 && result "$DA" ui-recv 120; sleep 1; shots 2b
 fi
 stop "$PA"; stop "$PB"; keep 2
 
@@ -110,7 +129,7 @@ big() { # $1 番号 $2 説明 $3 途中ですること（関数の名前）
   PA=$(launch "$A" "$DA" "big-send:$CHUNKS")
   if result "$DA" big-send-digits 400; then
     "$3"
-    result "$DA" big-send 600; result "$DB" big-recv 300
+    result "$DA" big-send 600 && result "$DB" big-recv 300
   fi
   shots "$1"
   say "$(same "$DB")"
@@ -137,12 +156,12 @@ switch_apps() { # ほかのアプリ（設定）を前に出して、戻す。�
     [ -s "$DB/Documents/nearsim-big-recv.json" ] && break
     grown "$DB" $(( $(got "$DB") + 30 )) 60 || break
     local at; at=$(got "$DB")
-    if [ "$side" = B ]; then xcrun simctl launch "$B" com.apple.Preferences >/dev/null; else xcrun simctl launch "$A" com.apple.Preferences >/dev/null; fi
+    if [ "$side" = B ]; then sim 60 launch "$B" com.apple.Preferences >/dev/null; else sim 60 launch "$A" com.apple.Preferences >/dev/null; fi
     sleep 3
     local held; held=$(got "$DB")
     sleep 2
     say "  $([ "$side" = B ] && echo 受け取る側 || echo 送る側)をほかのアプリに切り替えた。切り替えた時 ${at}MB、3 秒後 ${held}MB、5 秒後 $(got "$DB")MB／$((ITEM_MB * 2))MB"
-    if [ "$side" = B ]; then xcrun simctl launch "$B" "$BUNDLE" >/dev/null; else xcrun simctl launch "$A" "$BUNDLE" >/dev/null; fi
+    if [ "$side" = B ]; then sim 60 launch "$B" "$BUNDLE" >/dev/null; else sim 60 launch "$A" "$BUNDLE" >/dev/null; fi
     n=$((n + 1))
   done
   say "  切り替えた回数 $n"
@@ -150,8 +169,9 @@ switch_apps() { # ほかのアプリ（設定）を前に出して、戻す。�
 big 3 "受け取っている途中で、受け取る側を強制終了 → 開き直して続きから" kill_receiver
 big 4 "送っている途中で、送る側を強制終了 → 開き直して続きから" kill_sender
 big 5 "送っている途中で、ほかのアプリに切り替えて戻す（受け取る側・送る側を代わる代わる）" switch_apps
+fi
 
-xcrun simctl shutdown "$A" || true; xcrun simctl shutdown "$B" || true
+sim 120 shutdown "$A" || true; sim 120 shutdown "$B" || true
 
 python3 - "$OUT" <<'PY'
 import json, os, re, sys

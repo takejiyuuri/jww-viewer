@@ -15,7 +15,7 @@ concurrency:
   group: nearby-${{ github.ref }}
   cancel-in-progress: true
 
-# コミットの説明に書く印：[kit-only]＝部品の検査だけ／[app-only]＝本体の組み立てだけ／[sim]＝シミュレーター 2 台どうしの検査も流す／[repro]＝直す前の作りでの I-150 の再現も流す
+# コミットの説明に書く印：[kit-only]＝部品の検査だけ／[app-only]＝本体の組み立てだけ／[sim]＝シミュレーター 2 台どうしの検査も流す／[again]＝強制終了と続きからの検査を 20 回くり返す（[sim] のときも）／[repro]＝直す前の作りでの I-150 の再現も流す
 jobs:
   kit:
     name: 部品の検査（Mac）
@@ -39,6 +39,21 @@ jobs:
         working-directory: ios/LinkKit
         run: |
           grep -E "Executed|passed \(|failed \(|error:|MB/秒|続きから|小さい送信|終了 |中断|引き継ぎ|実機の順番" test.log | tail -150 || true
+      # 順番のかね合いでまれにしか起きない失敗を見のがさないように、強制終了と続きからの検査だけを 20 回くり返す
+      - name: 強制終了と続きからの検査を 20 回くり返す
+        if: ${{ contains(github.event.head_commit.message, '[again]') || contains(github.event.head_commit.message, '[sim]') }}
+        working-directory: ios/LinkKit
+        run: |
+          bad=0
+          for i in $(seq 20); do
+            if swift test --skip-build --filter 'KilledAtEveryStage|ResumeWhilePreviousSessionIsFinishing|FieldCaseResumeWhileOldConnectionLingers|RestartBeforeConsentAsksAgain|AfterRestartReceiverMustAllow|ConsentAskedAgainWhenCutBeforeAnswer' > again.log 2>&1; then
+              echo "$i 回目 合格 $(grep -E "Executed [0-9]+ tests" again.log | tail -1 | sed 's/^[[:space:]]*//')"
+            else
+              bad=$((bad + 1)); echo "$i 回目 不合格"; grep -E "error:|failed \(" again.log | head -20
+            fi
+          done
+          echo "不合格の回数 $bad／20"
+          [ "$bad" = 0 ]
 
   repro:
     name: I-150 の再現（実機で使った前の作り）
